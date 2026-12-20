@@ -65,6 +65,7 @@ for (const [op, tasks] of Object.entries(examples)) {
         assert.doesNotMatch(result, /intentId/, task);
         if (state === "on" && op.startsWith("excel.drive.")) {
           const detail = await discovery.discover(grant, { op, locale }, {});
+          if (op === "excel.drive.range") assert.match(detail, /A1.*100.*100.*2500.*(?:formulas|fórmulas|数式)/);
           assert.match(detail, /Files\.ReadWrite/);
           assert.match(detail, /temporary session|sesión temporal|一時セッション/);
           assert.match(detail, /files\.drive\.root\.children\.list/);
@@ -88,6 +89,9 @@ for (const [op, tasks] of Object.entries(examples)) {
 // Interpreting a conflict cannot depend on which of the two rights happens
 // to be selected, or even visible. No lexical runner-up or reconnection.
 const declined = [
+  ["excel.drive.range", "excel.drive.worksheets", "Show the FY24 workbook in the file list", "Muestra el libro Q3 en la lista de archivos", "ファイル一覧で選択したブックFY24を表示"],
+  ["excel.drive.worksheets", "excel.drive.tables", "Get sheets and tables from the listed Excel workbook", "Ver hojas y tablas del libro de la lista de archivos", "ファイル一覧で選択したブックのシートとテーブルを表示"],
+  ["excel.drive.range", "excel.drive.worksheet", "Read A1:Z100 from the listed workbook", "Leer A1:B120 del libro de la lista de archivos", "ファイル一覧のブックのA1:C200の値を確認"],
   ["excel.drive.range", "excel.drive.table", "Read the table range in this Excel workbook from the file list", "Muestra el rango de la tabla del libro Excel de la lista de archivos", "ファイル一覧から選択したExcelブックのテーブル範囲を表示"],
   ["excel.drive.range", "excel.drive.tables", "Read table cells D4:E6 in the listed workbook", "Valores de B2:C6 de la tabla del libro de la lista de archivos", "ファイル一覧で選んだブックのテーブルのセル範囲B2:C6を確認"],
   ["teams.chatMessages", "teams.posts", "Show messages in a Teams chat or channel", "Mensajes del chat o del canal de Teams", "Teamsのチャットまたはチャネルのメッセージ一覧"],

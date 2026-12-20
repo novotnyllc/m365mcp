@@ -398,7 +398,7 @@ test("a large Excel series shares one explanation but keeps a separate checkbox 
 
 test("shared notebooks and private page text require separate, matching producer chains", () => {
   const shared = registered.filter(r => r.id.startsWith("onenote.shared"));
-  const personal = registered.filter(r => r.id.startsWith("onenote.") && !shared.includes(r));
+  const personal = registered.filter(r => r.id.startsWith("onenote.") && r.scopes.includes("Notes.Read"));
   const [text] = pick("onenote.text");
   assert.ok(shared.length && shared.every(r => r.readChoice.separate && r.scopes.includes("Notes.Read.All")));
   assert.ok(text.readChoice.separate);
@@ -415,7 +415,7 @@ test("shared notebooks and private page text require separate, matching producer
 test("shared OneNote metadata and personal page text never enable shared page text", async t => {
   const path = pick("onenote.sharedNotebooks", "onenote.sharedNotebookSections", "onenote.sharedPages");
   const [shared] = pick("onenote.sharedText");
-  const personal = registered.filter(r => r.id.startsWith("onenote.") && !r.id.startsWith("onenote.shared"));
+  const personal = registered.filter(r => r.id.startsWith("onenote.") && r.scopes.includes("Notes.Read"));
   const choices = [...path, ...personal, shared];
   assert.deepEqual(shared.requiresAny, [["onenote.sharedPages"]]);
   for (const missing of path) {

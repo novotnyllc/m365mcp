@@ -64,7 +64,7 @@ function fixture(t: TestContext) {
   return { grant, calls, replies, groups, selectedSite, reader, authorities };
 }
 
-test("held read choices preserve narrower owner access and reject malformed location contracts", async t => {
+test("separate read choices preserve narrower owner access and reject malformed location contracts", async t => {
   const { grant, calls, replies, reader } = fixture(t);
   const own = reads.find(r => r.right.id === "onenote.notebooks");
   assert.ok(own && extraReads.includes(own));
@@ -73,7 +73,7 @@ test("held read choices preserve narrower owner access and reject malformed loca
   assert.equal((await reader.read(grant, own.right.id, {})).items[0]?.displayName, "Research");
   assert.equal(locationReads.length, 30);
   for (const contract of locationReads) {
-    assert.ok(evidenceReads.includes(contract) && !extraReads.includes(contract));
+    assert.ok(evidenceReads.includes(contract) && extraReads.includes(contract));
     assert.deepEqual(contract.right.scopes, ["Notes.Read.All"]);
     const { en, es, ja } = contract.operation.label;
     assert.ok(en && es && ja);

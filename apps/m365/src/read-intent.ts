@@ -1,3 +1,6 @@
+import { a1 } from '@m365mcp/graph/src/workbook-selection.ts';
+import { maskValues } from './routing-policy.ts';
+
 // A preference only. Discovery applies it to already eligible reads after
 // checking intent. Never resolve a reference, infer access or return a result here.
 type Keys = ReadonlySet<string>;
@@ -469,13 +472,18 @@ function mail(text: string, keys: Keys) {
 // with a worksheet/table selected under another drive or lookup contract.
 function listedWorkbook(text: string, keys: Keys) {
   if (!keys.has('excel') && !keys.has('xlsx')) return;
+  text = maskValues(text);
   if (!/\b(?:file list(?:ing)?|listed (?:excel )?workbook|lista(?:do)? de (?:archivos|ficheros))\b|ファイル一覧/u.test(text)) return;
   if (keys.has('exactRoot') || keys.has('shared') || keys.has('sharepoint') ||
       /\b(?:by name|por nombre|font|fill|borders?|charts?|fuente|relleno|bordes?|graficos?)\b|名前で|フォント|罫線|グラフ/u.test(text)) return null;
   const table = keys.has('table') || /表(?:内)?の(?:セル|範囲|[a-z]{1,3}[1-9])/u.test(text);
   // The file-list flow binds addresses to a selected worksheet only.
   // A table reference is never an alternative owner for those cells.
-  if (/\b(?:ranges?|rangos?|[a-z]{1,3}[1-9]\d{0,6})\b|範囲/u.test(text))
+  // A lone identifier such as a quarter or fiscal year may name a
+  // workbook or sheet. Require a rectangle or explicit cell vocabulary.
+  const address = text.match(/\b[a-z]{1,3}[1-9]\d{0,6}:[a-z]{1,3}[1-9]\d{0,6}\b/gu);
+  if (address && (address.length !== 1 || !a1.safeParse(address[0]!.toUpperCase()).success)) return null;
+  if (address || /\b(?:cells?|ranges?|celdas?|rangos?)\b|セル|範囲/u.test(text))
     return table ? null : 'excel.drive.range';
   if (table === keys.has('worksheet')) return null;
   const singular = /\b(?:(?:this|that|selected|este|esta|esa|ese) (?:sheet|worksheet|table|hoja|tabla)|details?|detalles?)\b|(?:この|その|指定した)(?:ワーク)?(?:シート|テーブル)|詳細/u.test(text);

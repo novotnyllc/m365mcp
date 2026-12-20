@@ -33,6 +33,7 @@ const specificMetadata = new Map<string, string[]>([
   ["sharepoint.sites.views", ["incompleteData.missingDataBeforeDateTime"]],
   ["sharepoint.sites.weekViews", ["incompleteData.missingDataBeforeDateTime"]],
   ["calendar.personal.reminders", ["eventStartTime", "eventEndTime", "reminderFireTime"].flatMap(field => [field + ".dateTime", field + ".timeZone"])],
+  ["tasks.planner.requirements", ["checklist.lastModifiedDateTime", "references.lastModifiedDateTime"]],
   ["tasks.planner.personalActivity", ["lastAccessedInPastDay"]],
   ["mail.folders.delta", ["marker", "parentMarker"]],
   ["mail.messages.delta", ["marker"]],
@@ -85,6 +86,8 @@ const content = new Map<string, string[]>([
   ["people.profile.notes", ["displayName"]],
   ["mail.messages.delta", ["subject"]],
   ["mail.notes.delta", ["subject"]],
+  ["tasks.todo.attachmentText", ["text"]],
+  ["tasks.planner.requirements", ["checklist.title", "references.alias"]],
   ["tasks.planner.details", ["description", "checklist.title", "references.alias"]],
   ["tasks.planner.comments", ["text"]],
   ["teams.chat", ["topic"]],
@@ -114,6 +117,21 @@ const content = new Map<string, string[]>([
   ["people.contacts.folderImage", ["base64"]],
   ["people.profile.image", ["base64"]],
 ]);
+
+for (const location of ["groups", "sites", "me"]) {
+  const prefix = "onenote." + location + ".";
+  const sections = ["sectionGroups", "sections"];
+  const pages = ["pages"];
+  if (location !== "me") {
+    sections.push("notebookGroups", "notebookSections", "childGroups", "groupSections", "sectionGroup", "section");
+    pages.push("sectionPages", "page");
+  }
+  for (const name of sections) specificMetadata.set(prefix + name, ["parentNotebook.displayName", "parentSectionGroup.displayName"]);
+  for (const name of pages) {
+    specificMetadata.set(prefix + name, ["parentNotebook.displayName", "parentSection.displayName"]);
+    content.set(prefix + name, ["title"]);
+  }
+}
 
 for (const name of ["account", "addresses", "anniversaries", "notes", "webAccounts", "websites",
   "names", "emails", "phones", "positions", "education", "projects", "certifications", "awards", "interests",

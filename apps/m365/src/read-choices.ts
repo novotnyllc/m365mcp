@@ -1155,6 +1155,188 @@ export function programLabels(right: Right): Text {
   };
 }
 
+function withReference(impact: Text): Text {
+  return {
+    en: impact.en + " Results identify the item with a temporary reference instead of its Microsoft ID.",
+    es: impact.es + " Los resultados identifican el elemento mediante una referencia temporal en lugar de su identificador de Microsoft.",
+    ja: impact.ja + "項目の識別には Microsoft の ID の代わりに一時参照を返します。",
+  };
+}
+
+// A notebook name, a section and a page title have different exposure.
+// Use only the explicit selectors that can establish the requested location.
+const noteAccess = {
+  groups: {
+    title: { en: "Notebooks in a group", es: "Blocs de un grupo", ja: "グループのノートブック" },
+    source: {
+      en: "Only in one Microsoft 365 group you belong to directly.",
+      es: "Solo en un grupo de Microsoft 365 del que eres miembro directo.",
+      ja: "自分が直接所属する Microsoft 365 グループ 1 つに限ります。",
+    },
+  },
+  sites: {
+    title: { en: "Notebooks on a site", es: "Blocs de un sitio", ja: "サイトのノートブック" },
+    source: {
+      en: "Only on one verified SharePoint site in your organization.",
+      es: "Solo en un sitio de SharePoint verificado de tu organización.",
+      ja: "組織内で確認済みの SharePoint サイト 1 つに限ります。",
+    },
+  },
+  me: {
+    title: { en: "My own and shared notebooks", es: "Mis blocs propios y compartidos", ja: "自分と共有のノートブック" },
+    source: {
+      en: "This spans your own notebooks and those shared with you.",
+      es: "Abarca tus propios blocs y los que se han compartido contigo.",
+      ja: "自分のノートブックと自分に共有されたノートブックが対象です。",
+    },
+  },
+};
+const noteMetadata = {
+  book: {
+    en: "See notebook names, sharing status and dates.",
+    es: "Ver los nombres, el estado de uso compartido y las fechas de los blocs.",
+    ja: "ノートブックの名前、共有状態、日付を確認します。",
+  },
+  section: {
+    en: "See names, parent locations and modification dates.",
+    es: "Ver nombres, ubicaciones y fechas de modificación.",
+    ja: "名前、上位の場所、更新日を確認します。",
+  },
+  page: {
+    en: "See page titles, notebook and section names and dates. Page bodies and links are excluded.",
+    es: "Ver títulos de página, nombres de blocs y secciones y fechas. Se excluyen los enlaces y el cuerpo de la página.",
+    ja: "ページのタイトル、ノートブックとセクションの名前、日付を確認します。ページ本文やリンクは含みません。",
+  },
+};
+for (const [key, { title, source }] of Object.entries(noteAccess)) {
+  function register(names: string[], data: Text) {
+    const impact = {
+      en: data.en + " " + source.en + " Microsoft requires access to all notebooks you can read.",
+      es: data.es + " " + source.es + " Microsoft exige acceso a todos los blocs que puedes leer.",
+      ja: data.ja + source.ja + "Microsoft は閲覧可能なすべてのノートブックへのアクセスを要求します。",
+    };
+    for (const name of names) {
+      const identified = key !== "me" && ["notebooks", "sectionGroups", "sections", "pages", "notebook", "sectionGroup", "section", "page"].includes(name);
+      individual.set("onenote." + key + "." + name, { title, separate: true, impact: identified ? withReference(impact) : impact });
+    }
+  }
+  register(["sectionGroups", "sections"], noteMetadata.section);
+  register(["pages"], noteMetadata.page);
+  if (key !== "me") {
+    register(["notebook", "notebooks"], noteMetadata.book);
+    register(["notebookGroups", "notebookSections", "childGroups", "groupSections"], noteMetadata.section);
+    register(["sectionGroup", "section"], {
+      en: "See the name, parent location and dates of creation and modification.",
+      es: "Ver el nombre, la ubicación y las fechas de creación y modificación.",
+      ja: "名前、上位の場所、作成日と更新日を確認します。",
+    });
+    register(["sectionPages", "page"], noteMetadata.page);
+  }
+}
+independent(noteAccess.me.title, {
+  "onenote.me.recent": {
+    en: "See the names of recently accessed notebooks. A request can include notebooks you own. Microsoft requires access to all notebooks you can read.",
+    es: "Ver los nombres de los blocs usados recientemente. La consulta puede incluir tus propios blocs. Microsoft exige acceso a todos los blocs que puedes leer.",
+    ja: "最近使用したノートブックの名前を確認します。自分が所有するノートブックも指定できます。Microsoft は閲覧可能なすべてのノートブックへのアクセスを要求します。",
+  },
+});
+
+const termsAccess = {
+  en: " Microsoft requires access to the organization’s term stores.",
+  es: " Microsoft exige acceso a los almacenes de términos de la organización.",
+  ja: "Microsoft は組織の用語ストアへのアクセスを要求します。",
+};
+const terms = { en: "Global terminology", es: "Terminología global", ja: "グローバル用語" };
+function termChoices(prefix: "terms" | "taxonomy", names: string[], data: Text) {
+  const title = prefix === "terms" ? terms : topics.get("sharepoint.taxonomy")!.title;
+  const impact = { en: data.en + termsAccess.en, es: data.es + termsAccess.es, ja: data.ja + termsAccess.ja };
+  for (const name of names) {
+    const identified = !["languages", "relations", "termRelations", "branchRelations"].includes(name);
+    individual.set("sharepoint." + prefix + "." + name, { title, separate: true, impact: identified ? withReference(impact) : impact });
+  }
+}
+termChoices("terms", ["languages"], {
+  en: "See the general term store’s default and available languages.",
+  es: "Ver el idioma predeterminado y los idiomas disponibles en el almacén general.",
+  ja: "共通用語ストアの既定の言語と使用可能な言語を確認します。",
+});
+termChoices("terms", ["groups", "group"], {
+  en: "Check the name and scope of one global group found by exact name. Site and system groups are excluded.",
+  es: "Consultar el nombre y el ámbito de un grupo global por nombre exacto. Se excluyen los grupos del sitio y del sistema.",
+  ja: "完全一致で検索したグローバル グループ 1 件の名前と範囲を確認します。サイトとシステムのグループは除外します。",
+});
+termChoices("terms", ["sets", "set"], {
+  en: "See translated set names in the selected global group. An individual set can also show a creation date.",
+  es: "Ver los nombres traducidos de los conjuntos del grupo global elegido. Un conjunto individual puede incluir la fecha de creación.",
+  ja: "選択したグローバル グループ内のセット名を言語別に確認します。個別のセットには作成日も表示される場合があります。",
+});
+termChoices("terms", ["terms", "children", "term", "groupTerm"], {
+  en: "See labels, languages and available dates within one verified set of the named global group.",
+  es: "Ver etiquetas, idiomas y fechas disponibles en un conjunto verificado del grupo global indicado.",
+  ja: "指定したグローバル グループの確認済みセット 1 つに限り、ラベル、言語、記録された日付を確認します。",
+});
+termChoices("terms", ["relations", "termRelations"], {
+  en: "See only pin and reuse relationship types within a verified global set. Linked terms are excluded.",
+  es: "Ver solo los tipos de relación de fijación y reutilización en un conjunto global verificado. Se excluyen los términos vinculados.",
+  ja: "確認済みグローバル セット内の固定と再利用の関係だけを確認します。関連先の用語は含みません。",
+});
+termChoices("taxonomy", ["branch", "descendant"], {
+  en: "See child labels, languages and available dates within the selected site and term set.",
+  es: "Ver etiquetas, idiomas y fechas de los términos secundarios del sitio y conjunto elegidos.",
+  ja: "選択したサイトと用語セット内の下位用語のラベル、言語、記録された日付を確認します。",
+});
+termChoices("taxonomy", ["branchRelations"], {
+  en: "See only pin and reuse relationship types for one child term in the selected site and set. Linked terms are excluded.",
+  es: "Ver solo las relaciones de fijación y reutilización de un término secundario del sitio y conjunto elegidos, sin los términos vinculados.",
+  ja: "選択したサイトとセット内の下位用語 1 件の固定と再利用の関係だけを確認します。関連先の用語は含みません。",
+});
+
+independent({ en: "Team and channel access", es: "Acceso a equipos y canales", ja: "チームとチャネルへのアクセス" }, {
+  "teams.associatedTeams": {
+    en: "See team names, including teams hosting a channel shared with you. A result does not prove membership. Microsoft requires access to basic information about all teams.",
+    es: "Ver nombres de equipos, incluidos los que alojan canales compartidos contigo. Un resultado no acredita pertenencia. Microsoft exige acceso a los datos básicos de todos los equipos.",
+    ja: "自分に共有されたチャネルをホストするチームも含め、名前を確認します。表示されても所属の証明にはなりません。Microsoft は全チームの基本情報へのアクセスを要求します。",
+  },
+  "teams.myChannelAccess": {
+    en: "Check only your own access to one channel in a team you joined. Microsoft requires permission to read all channel memberships.",
+    es: "Comprobar solo tu propio acceso a un canal de un equipo al que perteneces. Microsoft exige permiso para leer los miembros de todos los canales.",
+    ja: "参加したチームのチャネル 1 件について、自分がアクセスできるかだけを確認します。Microsoft は全チャネルのメンバー情報の読み取りを要求します。",
+  },
+});
+independent({ en: "Chat participants", es: "Participantes del chat", ja: "チャット参加者" }, {
+  "teams.myChatMembers": {
+    en: "See names and roles, including guests, in one chat chosen from your chat list. Message text is excluded.",
+    es: "Ver nombres y roles, incluidos los de invitados, de un chat elegido de tu lista. No se leen los mensajes.",
+    ja: "自分のチャット一覧から選んだ 1 件の参加者の名前と役割を確認します。ゲストも含み、メッセージの本文は含みません。",
+  },
+});
+independent({ en: "Sharing in my OneDrive", es: "Uso compartido en mi OneDrive", ja: "自分の OneDrive の共有" }, {
+  "files.sharing.status": withReference({
+    en: "Check the sharing indicator for one item listed in your work OneDrive. A missing indicator does not prove the item is private.",
+    es: "Consultar el indicador de uso compartido de un elemento de la lista de tu OneDrive de trabajo. Su ausencia no garantiza que el elemento sea privado.",
+    ja: "職場用 OneDrive の一覧から選択した項目 1 件の共有表示を確認します。表示がなくても非公開とは限りません。",
+  }),
+  "files.sharing.roles": {
+    en: "See available read, write and owner roles for the checked item listed in your work OneDrive, including inherited roles. Results may be partial. Names and links are excluded.",
+    es: "Ver roles de lectura, escritura y propietario del elemento verificado en la lista de tu OneDrive de trabajo, incluidos los heredados. Los resultados pueden ser parciales. No se incluyen nombres ni enlaces.",
+    ja: "職場用 OneDrive の一覧で確認した項目の読み取り、書き込み、所有者の役割を継承分も含めて確認します。一部しか取得できない場合があります。名前やリンクは含みません。",
+  },
+});
+independent({ en: "To Do attachment content", es: "Contenido adjunto de To Do", ja: "To Do の添付内容" }, {
+  "tasks.todo.attachmentText": {
+    en: "Read one selected To Do attachment as UTF-8 plain text up to 4 KiB. Links and markup are rejected.",
+    es: "Leer un adjunto seleccionado de To Do de hasta 4 KiB como texto sin formato UTF-8. Se rechazan los enlaces y el marcado.",
+    ja: "To Do で選択した添付ファイル 1 件を最大 4 KiB の UTF-8 プレーンテキストとして読み取ります。リンクやマークアップは拒否します。",
+  },
+});
+independent({ en: "Planner completion requirements", es: "Requisitos para completar tareas en Planner", ja: "Planner の完了条件" }, {
+  "tasks.planner.requirements": {
+    en: "See reported approval requirements, checklist titles, required and checked flags, reference labels and types, and modification times for one Basic task. Other requirements may apply.",
+    es: "Ver requisitos de aprobación, títulos de la lista, marcas de obligatoriedad y finalización, etiquetas y tipos de referencia y fechas de modificación de una tarea básica. Puede haber otros requisitos.",
+    ja: "基本プランのタスク 1 件について、承認の要否、チェックリストの項目名と必須・完了の状態、参照ラベルと種類、更新日時を確認します。ほかの条件がある場合があります。",
+  },
+});
+
 const groupMailAccess = {
   en: " Administrator approval covers a broader set of group conversations. Only selected fields from your groups are available here.",
   es: " El administrador debe aprobar un acceso más amplio a las conversaciones de grupo. Aquí solo se devuelven los datos seleccionados de tus grupos.",
