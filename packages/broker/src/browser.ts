@@ -53,9 +53,9 @@ function offer(page: Pending): Offer {
 }
 
 export const browserSecurity = {
-  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://login.microsoftonline.com http://localhost:* http://127.0.0.1:*",
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   'X-Frame-Options': 'DENY',
-  'Referrer-Policy': 'no-referrer',
+  'Referrer-Policy': 'strict-origin',
   'X-Content-Type-Options': 'nosniff',
 };
 
@@ -119,7 +119,11 @@ export class Browser {
       <input type="hidden" name="csrf" value="${key}">${body}
       <button name="decision" value="cancel" formnovalidate>Cancel</button>
       <button name="decision" value="allow">${escape(label)}</button></form></main></html>`;
-    return this.#save(page, key, new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
+    const destination = page.intent.kind === 'connect' ? ' ' + new URL(page.intent.auth.redirect).origin : '';
+    return this.#save(page, key, new Response(html, { headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': browserSecurity['Content-Security-Policy'] + ' https://login.microsoftonline.com' + destination,
+    } }));
   }
 
   start(priorAccess?: string) {
