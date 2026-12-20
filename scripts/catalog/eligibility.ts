@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { documentedTemplateRequests, templateActivity } from "./eligibility-template.ts";
 import { administrativeAction } from "./eligibility-administration.ts";
+import { storeSetCount } from "./eligibility-platform.ts";
+import { embeddedAdministration } from "./eligibility-embedded.ts";
 import { generatedMutation } from "./eligibility-generated.ts";
 import { applicationData } from "./eligibility-application.ts";
 import type { Evidence, Source } from "./families.ts";
@@ -379,8 +381,8 @@ function assess(row: Source, input: Evidence, templates: ReadonlySet<string>): F
     }
   }
   const limit = resourceLimit({ path, version, method }) ?? applicationData(row, input.resourcePages) ??
-    administrativeAction(row, input, hint) ?? templateActivity(row, input, templates) ??
-    modelLimit(row, input.resourcePages);
+    administrativeAction(row, input, hint) ?? embeddedAdministration(row, input) ?? templateActivity(row, input, templates) ??
+    storeSetCount(row, input) ?? modelLimit(row, input.resourcePages);
   if (limit) return limit;
   if (pages.length) {
     return { kind: "pending", evidence: pages.join(", "), reason: scopes.length
