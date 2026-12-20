@@ -121,3 +121,23 @@ test("directory inventory and provisioning preserve bounded lookups and membersh
     assert.notEqual(family("GET", path)?.status, "excluded");
   }
 });
+
+test("the call delegation warning is beta-only and does not retire Teams calls or calendar delegates", async () => {
+  const { callDelegationNotice } = await import("./cross-workload.evidence.ts");
+  const body = "The call delegation APIs in Microsoft Graph beta are deprecated and will stop returning data on December 31, 2026. " +
+    "Don't use these APIs in new applications. Get-CsUserCallingSettings isn't a drop-in replacement for applications that require a Microsoft Graph REST API.";
+  callDelegationNotice(body);
+  for (const text of ["December 31, 2026", "Don't use", "Get-CsUserCallingSettings", "isn't a drop-in replacement"]) {
+    assert.throws(() => callDelegationNotice(body.replace(text, "")));
+  }
+  const path = "/me/communications/callSettings/delegates";
+  const row: Source = { topic: area.topic, kind: "operation", id: "beta:me.communications.callSettings.ListDelegates",
+    version: "beta", selector: "me", method: "GET", path, subgroup: "communications", scopes: ["CallDelegation.Read"],
+    operationId: "me.communications.callSettings.ListDelegates", grouped: [], unusual: false, body: false,
+    documentation: ["callsettings-list-delegates"], parameters: [] };
+  assert.equal(classify(area, row)?.status, "excluded");
+  assert.notEqual(family("GET", path)?.status, "excluded");
+  for (const other of ["/communications/calls", "/me/calendar/calendarPermissions", "/me/communications/newService"]) {
+    assert.notEqual(classify(area, { ...row, path: other })?.status, "excluded");
+  }
+});
