@@ -3,5 +3,7 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "dependencies": {}
+  "dependencies": {
+    "@m365mcp/broker": "*"
+  }
 }
