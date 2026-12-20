@@ -27,9 +27,12 @@ import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/p
 import { contactDetails, reads as people } from "./reads/people.ts";
 import { reads as sharepoint, pendingSiteReads } from "./reads/sharepoint.ts";
 import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
-import { reads as teams, pendingTeamsReads } from "./reads/teams.ts";
+import { reads as teams, pendingTeamsReads, heldTeamsReads } from "./reads/teams.ts";
 
-const pendingReads: readonly ReadContract[] = [...navigationReads];
+const pendingReads: readonly ReadContract[] = [
+  ...navigationReads,
+  ...heldTeamsReads,
+];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [

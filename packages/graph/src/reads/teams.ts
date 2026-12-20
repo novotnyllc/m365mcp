@@ -512,3 +512,41 @@ export const pendingTeamsReads: readonly ReadContract[] = [
     example: { ...tag.example, memberId: "selected" }, fields: { id: "id", displayName: textOrNull },
   }),
 ];
+
+// Evidence only. A shared-channel host does not confer a joined-team handle,
+// and a chat visibility reference cannot issue a contact or mention target.
+export const heldTeamsReads: readonly ReadContract[] = [
+  defineRead({
+    ...get, op: "teams.associatedTeams", topic: "teams.membership", target: "me",
+    label: { en: "List my associated teams", es: "Listar mis equipos asociados", ja: "自分に関連するチームを一覧表示" },
+    description: "List team names, including teams that host channels shared with you. This does not establish direct membership.",
+    terms: "associated teams shared channels hosts equipos asociados canales compartidos 関連チーム 共有チャネル",
+    scope: "Team.ReadBasic.All", path: "/me/teamwork/associatedTeams", operationId: "me.teamwork.ListAssociatedTeams",
+    documentation: "associatedteaminfo-list", skipSelect: true, skipTop: true, example: {}, fields: { displayName: "string" },
+  }),
+  defineRead({
+    ...get, ...myChat, op: "teams.myChatMembers", topic: "teams.chats",
+    label: { en: "List participants from my chat list", es: "Listar participantes de un chat de mi lista", ja: "自分のチャット一覧から参加者を一覧表示" },
+    description: "Show names and roles in one chat selected from your visibility list. Participants can include guests.",
+    terms: "chat participants roles members guests participantes roles invitados チャット 参加者 役割 ゲスト",
+    scope: "Chat.ReadBasic", path: "/me/chats/{chat-id}/members", operationId: "me.chats.ListMembers",
+    documentation: "chat-list-members", skipSelect: true, skipTop: true, fields: memberFields,
+  }),
+  defineRead({
+    ...get, ...channel, op: "teams.myChannelAccess", topic: "teams.membership", teamsSelf: true,
+    label: { en: "Check my channel access", es: "Comprobar mi acceso al canal", ja: "自分のチャネルへのアクセスを確認" },
+    description: "Check whether you can access one channel in a joined team. Microsoft requires permission to read channel membership.",
+    terms: "my channel access shared private acceso canal privado compartido チャネル アクセス 権限",
+    scope: "ChannelMember.Read.All", operationId: "teams.team.channels.channel.doesUserHaveAccess",
+    path: channelPath + "/doesUserHaveAccess(userId='@userId',tenantId='@tenantId',userPrincipalName='@userPrincipalName')",
+    documentation: "channel-doesuserhaveaccess", paging: "single", skipSelect: true, fields: { value: "boolean" },
+  }),
+  defineRead({
+    ...get, op: "teams.myLocale", topic: "teams.settings", target: "users", teamsSelf: true,
+    label: { en: "Check my Teams locale", es: "Consultar mi configuración regional de Teams", ja: "自分の Teams の地域設定を確認" },
+    description: "Show your language and region setting in Teams. Microsoft requires access to your Teams settings.",
+    terms: "my Teams locale language region idioma región configuración regional Teams 言語 地域 設定",
+    scope: "UserTeamwork.Read", path: "/users/{user-id}/teamwork", operationId: "users.GetTeamwork",
+    documentation: "userteamwork-get", paging: "single", skipSelect: true, example: {}, fields: { locale: "string" },
+  }),
+];

@@ -126,3 +126,40 @@ test("only the reviewed reply inline lookup can require a fifth reference", () =
     { consumes: { ...consumes, replyId: { ...consumes.replyId, from: ["teams.posts"] } } },
   ]) assert.throws(() => defineRead({ ...descriptor, ...change }));
 });
+
+test("the channel access function never accepts an alternate tenant, user selector or channel source", () => {
+  const access = {
+    ...common, op: "teams.myChannelAccess", target: "teams", teamsSelf: true,
+    operationId: "teams.team.channels.channel.doesUserHaveAccess", scope: "ChannelMember.Read.All",
+    documentation: "channel-doesuserhaveaccess", fields: { value: "boolean" },
+    path: "/teams/{team-id}/channels/{channel-id}/doesUserHaveAccess(userId='@userId',tenantId='@tenantId',userPrincipalName='@userPrincipalName')",
+    ids: { "team-id": "teamId", "channel-id": "channelId" }, args: { teamId: "guid", channelId: "teamsChannelId" },
+    consumes: {
+      teamId: { kind: "teams.team", from: ["teams.joined"] },
+      channelId: { kind: "teams.channel", from: ["teams.channels", "teams.primaryChannel"], parents: ["teamId"] },
+    },
+    example: { teamId: "12345678-1234-1234-1234-123456789abc", channelId: "19:example@thread.tacv2" },
+  } as const;
+  const read = defineRead(access);
+  const tid = "22345678-1234-1234-1234-123456789abc", oid = "32345678-1234-1234-1234-123456789abc";
+  for (const identity of [{ tid }, { oid }, { tid, oid: "not-guid" }, { oid, tid: "not-guid" }]) {
+    assert.throws(() => read.plan(access.example, identity), { code: "unavailable" });
+  }
+  for (const change of [
+    { teamsSelf: undefined }, { op: "teams.other" }, { scope: "ChannelMember.ReadWrite.All" },
+    { path: access.path.replace("@userId", oid) }, { fields: { value: "string" } as const },
+    { consumes: { ...access.consumes, channelId: { ...access.consumes.channelId, from: ["teams.incomingChannels"] } } },
+    { args: { ...access.args, userId: "guid" } as const },
+  ]) assert.throws(() => defineRead({ ...access, ...change }));
+});
+
+test("Teams settings require the private signed-in selector and an exact locale-only projection", () => {
+  const locale = { ...common, op: "teams.myLocale", target: "users", scope: "UserTeamwork.Read", teamsSelf: true,
+    path: "/users/{user-id}/teamwork", operationId: "users.GetTeamwork", documentation: "userteamwork-get",
+    example: {}, fields: { locale: "string" } } as const;
+  assert.throws(() => defineRead(locale).plan({}), { code: "unavailable" });
+  for (const change of [{ teamsSelf: undefined }, { scope: "User.Read.All" },
+    { path: "/me/teamwork" }, { fields: { locale: "string", userId: "string" } as const }]) {
+    assert.throws(() => defineRead({ ...locale, ...change }));
+  }
+});
