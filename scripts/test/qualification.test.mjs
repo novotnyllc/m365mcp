@@ -113,6 +113,16 @@ test("rejects configuration drift even if both bundles match", t => {
   }
 });
 
+test("a Graph operation can end in ResourcesContent without embedding a source map", t => {
+  const { module, run } = fixture(t);
+  module("backend", 'export default { operation: "me.onenote.GetResourcesContent" };');
+  run();
+  for (const token of ["sourcesContent", "SOURCESCONTENT", '"sourcesContent": [']) {
+    module("backend", "export default {}; /* " + token + " */");
+    assert.throws(run, /Embedded map/);
+  }
+});
+
 test("rejects inline maps, missing exports, extra modules and byte drift", t => {
   const { worker, put, module, run } = fixture(t);
   for (const source of [

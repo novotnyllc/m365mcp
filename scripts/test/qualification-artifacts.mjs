@@ -63,7 +63,7 @@ function checkModule(bytes, config) {
   const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   const suffix = "\n//# sourceMappingURL=" + config.manifest.mainModule + ".map";
   const code = source.trimEnd().endsWith(suffix) ? source.trimEnd().slice(0, -suffix.length) : source;
-  assert(!/sourceMappingURL|sourcesContent|["']mappings["']\s*:|data:application\/json/i.test(code), "Embedded map or source material");
+  assert(!/sourceMappingURL|\bsourcesContent\b|["']mappings["']\s*:|data:application\/json/i.test(code), "Embedded map or source material");
   const { metafile } = buildSync({
     stdin: { contents: code }, format: "esm", bundle: true, external: ["*"], write: false, metafile: true, logLevel: "silent",
     // Computed imports have no entry in the metafile.
