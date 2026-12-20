@@ -77,6 +77,31 @@ const inListType = child(inList, "contentType-id", "typeId", "id", "0x01", "shar
 const siteType = site + "/contentTypes/{contentType-id}";
 const listType = list + "/contentTypes/{contentType-id}";
 
+const layout = page + "/canvasLayout";
+const section = layout + "/horizontalSections/{section-id}";
+const inSection = child(inPage, "section-id", "sectionId", "id", "1", "sharepoint.pages.sections");
+const sectionFields = { id: "id", layout: "string", emphasis: text } as const;
+const width = { id: "id", width: "number" } as const;
+const progress = {
+  status: "string", type: text, percentageComplete: { optional: { nullable: "number" } },
+  createdDateTime: text, lastActionDateTime: text,
+} as const;
+const taxonomy = { ...base, ...inSite, topic: "sharepoint.taxonomy", scope: "TermStore.Read.All" };
+const store = site + "/termStore";
+const group = store + "/groups/{group-id}";
+const inGroup = child(inSite, "group-id", "groupId", "guid", guid, "sharepoint.taxonomy.groups");
+const groupFields = { id: "guid", displayName: "string", scope: text } as const;
+const localizedNames = [{ languageTag: "string", name: "string" }] as const;
+
+const set = store + "/sets/{set-id}";
+const term = set + "/terms/{term-id}";
+const inSetGroup = child(inGroup, "set-id", "setId", "guid", guid, "sharepoint.taxonomy.sets");
+const inSet = child(inSite, "set-id", "setId", "guid", guid, "sharepoint.taxonomy.set");
+const inTerm = child(inSet, "term-id", "termId", "guid", guid, "sharepoint.taxonomy.terms");
+const termSummary = {
+  labels: [{ name: "string", languageTag: "string", isDefault: "boolean" }], lastModifiedDateTime: text,
+} as const;
+
 export const reads: readonly ReadContract[] = [
   defineRead({
     ...sites, op: "sharepoint.sites.followed", target: "me", path: "/me/followedSites",
@@ -339,5 +364,141 @@ export const reads: readonly ReadContract[] = [
     label: { en: "Check a list content type field", es: "Consultar un campo del tipo de lista", ja: "リストのコンテンツタイプ列を確認" },
     description: "Check constraints and indexing for one field in a list content type.",
     terms: "list type field constraints campo tipo lista restricciones リスト タイプ 列 制限",
+  }),
+  defineRead({
+    ...pages, ...inPage, op: "sharepoint.pages.sections", path: layout + "/horizontalSections",
+    operationId: "v1.0:api/horizontalsection-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections",
+    documentation: "horizontalsection-list", fields: sectionFields, produces: produces("sharepoint.pages.sections"),
+    label: { en: "List page sections", es: "Ver secciones de página", ja: "ページのセクション一覧" },
+    description: "Read horizontal layouts and emphasis settings on a selected site page without web parts.",
+    terms: "page sections layout secciones página diseño ページ セクション レイアウト",
+  }),
+  defineRead({
+    ...pages, ...inSection, op: "sharepoint.pages.section", path: section, paging: "single",
+    operationId: "v1.0:api/horizontalsection-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}",
+    documentation: "horizontalsection-get", fields: sectionFields,
+    label: { en: "Check a page section", es: "Consultar una sección de página", ja: "ページのセクションを確認" },
+    description: "Check one horizontal section’s layout and emphasis without expanding its columns.",
+    terms: "section emphasis layout sección énfasis diseño セクション 強調 レイアウト",
+  }),
+  defineRead({
+    ...pages, ...inSection, op: "sharepoint.pages.columns", path: section + "/columns",
+    operationId: "v1.0:api/horizontalsectioncolumn-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}/columns",
+    documentation: "horizontalsectioncolumn-list", fields: width, produces: produces("sharepoint.pages.columns"),
+    label: { en: "List section column widths", es: "Ver anchos de columnas de sección", ja: "セクションの列幅一覧" },
+    description: "Read column widths in one horizontal page section without web part contents.",
+    terms: "page section columns widths columnas anchos sección página ページ セクション 列幅",
+  }),
+  defineRead({
+    ...pages, ...child(inSection, "column-id", "columnId", "id", "1", "sharepoint.pages.columns"),
+    op: "sharepoint.pages.column", path: section + "/columns/{column-id}", paging: "single",
+    operationId: "v1.0:api/horizontalsectioncolumn-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}/columns/{}",
+    documentation: "horizontalsectioncolumn-get", fields: width,
+    label: { en: "Check a section column width", es: "Consultar el ancho de una columna", ja: "セクションの列幅を確認" },
+    description: "Check the width of one column in the selected page section.",
+    terms: "page column width ancho columna página ページ 列幅",
+  }),
+  defineRead({
+    ...pages, ...inPage, op: "sharepoint.pages.verticalSection", path: layout + "/verticalSection", paging: "single",
+    operationId: "v1.0:api/verticalsection-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/verticalSection",
+    documentation: "verticalsection-get", fields: { emphasis: "string" },
+    label: { en: "Check a page side section", es: "Consultar la sección vertical", ja: "ページの垂直セクションを確認" },
+    description: "Check the emphasis setting of the selected page’s vertical section.",
+    terms: "vertical section emphasis sección vertical énfasis 垂直 セクション 強調",
+  }),
+  defineRead({
+    ...base, ...inSite, topic: "sharepoint.sites", op: "sharepoint.sites.progress", path: site + "/operations",
+    operationId: "sites.ListOperations", documentation: "site-list-operations", fields: progress,
+    label: { en: "Check site operation progress", es: "Ver progreso de operaciones del sitio", ja: "サイト操作の進捗を確認" },
+    description: "Read the status, progress and times of background operations on this site.",
+    terms: "site operation status progress estado progreso operaciones sitio サイト 操作 進捗",
+  }),
+  defineRead({
+    ...lists, ...inList, op: "sharepoint.lists.progress", path: list + "/operations",
+    operationId: "sites.lists.ListOperations", documentation: "list-list-operations", fields: progress,
+    label: { en: "Check list operation progress", es: "Ver progreso de operaciones de la lista", ja: "リスト操作の進捗を確認" },
+    description: "Read the status, progress and times of background operations in the selected list.",
+    terms: "list operation progress status lista progreso operaciones estado リスト 操作 進捗",
+  }),
+  defineRead({
+    ...taxonomy, op: "sharepoint.taxonomy.languages", path: store, paging: "single",
+    operationId: "sites.GetTermStore", documentation: "termstore-store-get",
+    fields: { defaultLanguageTag: "string", languageTags: ["string"] },
+    label: { en: "Check site term languages", es: "Consultar idiomas de términos del sitio", ja: "サイトの用語の言語を確認" },
+    description: "Read the default and available languages in this site’s term store.",
+    terms: "taxonomy term store languages taxonomía almacén términos idiomas 分類 用語ストア 言語",
+  }),
+  defineRead({
+    ...taxonomy, op: "sharepoint.taxonomy.groups", path: store + "/groups",
+    operationId: "sites.termStore.ListGroups", documentation: "termstore-list-groups",
+    fields: groupFields, produces: produces("sharepoint.taxonomy.groups"),
+    label: { en: "List site term groups", es: "Ver grupos de términos del sitio", ja: "サイトの用語グループ一覧" },
+    description: "Read term group names and scopes available through the selected site.",
+    terms: "taxonomy term groups taxonomía grupos términos 分類 用語グループ",
+  }),
+  defineRead({
+    ...taxonomy, ...inGroup, op: "sharepoint.taxonomy.group", path: group, paging: "single",
+    operationId: "sites.termStore.GetGroups", documentation: "termstore-group-get",
+    fields: { ...groupFields, createdDateTime: text },
+    label: { en: "Check a site term group", es: "Consultar un grupo de términos", ja: "サイトの用語グループを確認" },
+    description: "Check the name, scope and creation time of one term group in the selected site.",
+    terms: "taxonomy group scope taxonomía grupo ámbito 分類 グループ 範囲",
+  }),
+  defineRead({
+    ...taxonomy, ...inGroup, op: "sharepoint.taxonomy.sets", path: group + "/sets",
+    operationId: "sites.termStore.groups.ListSets", documentation: "termstore-group-list-sets",
+    fields: { id: "guid", localizedNames }, produces: produces("sharepoint.taxonomy.sets"),
+    label: { en: "List term sets in a group", es: "Ver conjuntos de términos del grupo", ja: "グループの用語セット一覧" },
+    description: "Read localized term set names in the selected site’s term group.",
+    terms: "term sets taxonomy language conjuntos términos taxonomía idioma 用語セット 分類 言語",
+  }),
+  defineRead({
+    ...taxonomy, ...inSetGroup, op: "sharepoint.taxonomy.set", path: set, paging: "single",
+    operationId: "sites.termStore.GetSets", documentation: "termstore-set-get",
+    termSet: true, ids: { ...inSite.ids, "set-id": "setId" }, matchArgs: { "parentGroup.id": "groupId" },
+    fields: { id: "guid", localizedNames, createdDateTime: text }, produces: produces("sharepoint.taxonomy.set"),
+    label: { en: "Check a site term set", es: "Consultar un conjunto de términos", ja: "サイトの用語セットを確認" },
+    description: "Check localized names and creation time of a term set under its original group and site.",
+    terms: "term set names localized conjunto términos nombres idiomas 用語セット 名前 言語",
+  }),
+  defineRead({
+    ...taxonomy, ...inSet, op: "sharepoint.taxonomy.terms", path: set + "/children",
+    operationId: "sites.termStore.sets.ListChildren", documentation: "termstore-term-list-children",
+    fields: { id: "guid", ...termSummary }, produces: produces("sharepoint.taxonomy.terms"),
+    label: { en: "List top-level terms", es: "Ver términos de primer nivel", ja: "最上位の用語一覧" },
+    description: "Read top-level labels, language tags and default names in the verified term set.",
+    terms: "taxonomy root terms labels etiquetas términos raíz 分類 用語 ラベル",
+  }),
+  defineRead({
+    ...taxonomy, ...inTerm, op: "sharepoint.taxonomy.term", path: term, paging: "single",
+    operationId: "sites.termStore.sets.GetTerms", documentation: "termstore-term-get",
+    fields: { id: "guid", ...termSummary, createdDateTime: text },
+    label: { en: "Check a term’s labels", es: "Consultar etiquetas de un término", ja: "用語のラベルを確認" },
+    description: "Check one term’s labels, default names and dates in the selected term set.",
+    terms: "term labels languages etiquetas término idiomas 用語 ラベル 言語",
+  }),
+  defineRead({
+    ...taxonomy, ...inTerm, op: "sharepoint.taxonomy.children", path: term + "/children",
+    operationId: "sites.termStore.sets.terms.ListChildren", documentation: "termstore-term-list-children",
+    fields: termSummary,
+    label: { en: "List narrower terms", es: "Ver términos secundarios", ja: "下位の用語一覧" },
+    description: "Read immediate child labels and languages under one top-level term.",
+    terms: "child terms hierarchy términos secundarios jerarquía 子用語 階層",
+  }),
+  defineRead({
+    ...taxonomy, ...inSet, op: "sharepoint.taxonomy.relations", path: set + "/relations",
+    operationId: "sites.termStore.sets.ListRelations", documentation: "termstore-term-list-relations",
+    fields: { relationship: "string" },
+    label: { en: "Check how a set reuses terms", es: "Ver cómo se reutilizan términos en el conjunto", ja: "用語セットの再利用関係を確認" },
+    description: "List pin and reuse relationship types directly under one set without following linked terms.",
+    terms: "set term relations pin reuse conjunto relaciones anclar reutilizar 用語セット 関係 ピン留め 再利用",
+  }),
+  defineRead({
+    ...taxonomy, ...inTerm, op: "sharepoint.taxonomy.termRelations", path: term + "/relations",
+    operationId: "sites.termStore.sets.terms.ListRelations", documentation: "termstore-term-list-relations",
+    fields: { relationship: "string" },
+    label: { en: "Check how a term is reused", es: "Consultar la reutilización de un término", ja: "用語の再利用関係を確認" },
+    description: "Read pin or reuse relationship types for one term without following other sites or sets.",
+    terms: "term reuse pin relations término reutilizar anclar relaciones 用語 再利用 ピン留め 関係",
   }),
 ];
