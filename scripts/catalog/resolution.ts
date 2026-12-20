@@ -363,6 +363,9 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
           if (proof.sourceId === stream) {
             const format = JSON.parse(second.preconditions).binary;
             assert(["docx", "pptx", "xlsx"].includes(format) && !formats.has(format), "duplicate or invalid document format");
+            assert.equal(second.transportId, "files.document." + format, "unexpected saved file authority");
+            assert.deepEqual(JSON.parse(second.preconditions).consumes, JSON.parse(proof.preconditions).consumes,
+              "different saved file producers");
             formats.add(format);
           } else if (mentions.has(proof.sourceId)) {
             assert.deepEqual([proof.transportId, second.transportId], mentions.get(proof.sourceId), "invalid mention pair");

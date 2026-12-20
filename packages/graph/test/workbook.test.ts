@@ -56,7 +56,7 @@ const sheets = defineRead(worksheet);
 const root = "https://graph.microsoft.com/v1.0/me/drive/items/book";
 const expected = root + "?%24select=id%2Cname%2Cfile%2Cfolder%2CremoteItem%2CparentReference%2CeTag%2Cpackage%2CcTag";
 const meta = { ...file, cTag: "content-v1" };
-const session = "opaque-session";
+const session = "cluster=opaque-session&session=abc%2B123";
 
 async function fixture(t: TestContext, driveType = "business", item = file) {
   const db = new DatabaseSync(":memory:");
@@ -185,4 +185,13 @@ test("withdrawal stops the next physical workbook call, including cleanup", asyn
   grant.recheck = () => { if (calls.length >= 4) throw Error("withdrawn"); };
   await assert.rejects(run(), /withdrawn/);
   assert.equal(calls.length, 4);
+});
+
+test("a workbook throttle cannot be bypassed to force session cleanup", async t => {
+  const { responses, calls, run } = await fixture(t);
+  responses[2] = () => new Response(null, { status: 429, headers: { "Retry-After": "60" } });
+  await assert.rejects(run(), { code: "throttled" });
+  await assert.rejects(run(), { code: "throttled" });
+  assert.equal(calls.length, 5);
+  assert.ok(calls.at(-1)?.url.includes("/worksheets?"));
 });
