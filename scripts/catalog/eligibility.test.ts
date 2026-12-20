@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { eligibility } from "./eligibility.ts";
+import { verifyRoutes } from "./eligibility-routes.ts";
+import { createHash } from "node:crypto";
 import { documentationSource, type Source } from "./families.ts";
 
 function operation(path: string, method = "GET", version = "v1.0"): Extract<Source, { kind: "operation" }> {
@@ -336,4 +338,75 @@ test("nested change notification requests preserve ordinary list, drive and unre
   assert.throws(() => result({ ...row, version: "v1.0", id: "v1.0:operation" }, { resourcePages }), /application evidence/);
   resourcePages.delete(target);
   assert.throws(() => result(row, { resourcePages }), /application evidence/);
+});
+
+test("resource-specific Teams application grants preserve membership, tabs and user permissions", () => {
+  const path = "/groups/{group-id}/team";
+  const resourcePages = new Map([
+    ["v1.0:resources/team.md", "A collection of permissions granted to apps to access the team."],
+    ["v1.0:resources/resourcespecificpermissiongrant.md", "Specifies the permission that a specific Microsoft Entra app has."],
+  ]);
+  const row = operation(path + "/permissionGrants");
+  assert.equal(result(row, { resourcePages }).evidence, [...resourcePages.keys()].join(", "));
+  for (const suffix of ["/members", "/tabs", "/permissions", "/permissionGrants/{other-id}", "/permissionGrants/{resourceSpecificPermissionGrant-id}/content"]) {
+    assert.equal(result(operation(path + suffix), { resourcePages }).kind, "pending");
+  }
+  resourcePages.delete("v1.0:resources/team.md");
+  assert.throws(() => result(row, { resourcePages }), /administration evidence/);
+});
+
+test("Teams migration needs the exact resource action, linked page and explicit denial", () => {
+  const api = "v1.0:api/channel-startmigration.md";
+  const target = "v1.0:resources/channel.md";
+  const row = operation("/teams/{team-id}/primaryChannel/startMigration", "POST");
+  const url = "https://learn.microsoft.com/graph/api/channel-startmigration?view=graph-rest-1.0";
+  const input = {
+    resourcePages: new Map([[target, "[Start migration](../api/channel-startmigration.md)"]]),
+    pageScopes: new Map([[api, []]]), unsupported: new Set([api]), operationEvidence: new Map([[row.id, { url }]]),
+  };
+  assert.equal(result(row, input).evidence, target + ", " + api);
+  for (const change of [{ scopes: ["ChannelMessage.Send"] }, { method: "GET" },
+    { path: "/teams/{team-id}/primaryChannel/messages" }, { path: "/teams/{team-id}/primaryChannel/completeMigration" },
+    { path: "/me/chats/{chat-id}/startMigration" }, { path: "/chats/{chat-id}/messages/delta()" }]) {
+    assert.equal(result({ ...row, ...change }, input).kind, "pending");
+  }
+  assert.equal(result(row, { ...input, unsupported: new Set() }).kind, "pending");
+  assert.equal(result(row, { ...input, pageScopes: new Map([[api, ["Other.Scope"]]]) }).kind, "pending");
+  assert.equal(result(row, { ...input, operationEvidence: new Map() }).kind, "pending");
+  input.resourcePages.set(target, "different method");
+  assert.throws(() => result(row, input), /administration evidence/);
+});
+
+test("Places administration targets building definitions and geometry, leaving all check-ins and lookups", () => {
+  const place = "/places/{place-id}";
+  const level = place + "/graph.building/map/levels/{levelMap-id}";
+  const resourcePages = new Map([
+    ["beta:resources/place.md", "Represents different space types within a tenant."],
+    ["beta:resources/levelmap.md", "defines the physical floor structure within a building."],
+  ]);
+  for (const path of [place, level]) {
+    assert.equal(result(operation(path, "PATCH", "beta"), { resourcePages }).kind, "excluded");
+    assert.equal(result(operation(path, "GET", "beta"), { resourcePages }).kind, "pending");
+  }
+  for (const path of [place + "/graph.building/checkIns", place + "/graph.room/checkIns",
+    "/me/settings/workHoursAndLocations", "/me/calendar/events", level + "/unknown"]) {
+    assert.equal(result(operation(path, "POST", "beta"), { resourcePages }).kind, "pending");
+  }
+  resourcePages.delete("beta:resources/levelmap.md");
+  assert.throws(() => result(operation(level, "PATCH", "beta"), { resourcePages }), /administration evidence/);
+});
+
+test("eligibility route digests bind typed owners, methods and all members independently of input order", () => {
+  const a = "beta operation POST /places";
+  const b = "v1.0 operation POST /places";
+  const digest = createHash("sha256").update(a + " place\n" + b + " place").digest("hex");
+  const routes = new Map([[b, "place"], [a, "place"]]);
+  verifyRoutes(routes, digest);
+  routes.delete(b);
+  assert.throws(() => verifyRoutes(routes, digest), /eligibility route/);
+  routes.set(b, "roomlist");
+  assert.throws(() => verifyRoutes(routes, digest), /eligibility route/);
+  routes.set(b, "place");
+  routes.set(a.replace("POST", "GET"), "place");
+  assert.throws(() => verifyRoutes(routes, digest), /eligibility route/);
 });

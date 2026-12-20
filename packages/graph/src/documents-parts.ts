@@ -148,6 +148,14 @@ function relationships(owner: string, xml: string, parts: Parts) {
   return links;
 }
 
+export function hiddenWordProperty(tag: SaxesTagNS) {
+  if (tag.uri !== word || !["vanish", "webHidden", "specVanish"].includes(tag.local)) return false;
+  const value = Object.values(tag.attributes).find(attr => attr.uri === word && attr.local === "val")?.value;
+  if (value === undefined || ["1", "true", "on"].includes(value)) return true;
+  requirePart(["0", "false", "off"].includes(value));
+  return false;
+}
+
 export function inspect(kind: DocumentKind, parts: Parts) {
   const xml = new Map<string, string>();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -180,7 +188,11 @@ export function inspect(kind: DocumentKind, parts: Parts) {
       const refs = relationships(owner, content, parts);
       if (owner === root) links = refs;
     } else {
-      walk(content, () => {});
+      // Word style inheritance is outside this reader. A hidden property in a
+      // separate part can change body visibility, even through a base style.
+      walk(content, ({ tag }) => {
+        if (kind === "docx" && name !== root) requirePart(!hiddenWordProperty(tag));
+      });
     }
   }
   return { get, links, partTypes };

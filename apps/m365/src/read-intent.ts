@@ -168,7 +168,7 @@ function teams(text: string, keys: Keys) {
   if (keys.has('channel') || keys.has('post')) {
     if (keys.has('reply')) return 'teams.replies';
     if (keys.has('post') || keys.has('message')) return 'teams.posts';
-    if (member) return keys.has('all') || /\b(all|todos|including)\b|全員|すべて/.test(text) ? 'teams.allChannelMembers' : 'teams.channelMembers';
+    if (member || keys.has('all')) return keys.has('all') || /\b(all|todos|including)\b|全員|すべて/.test(text) ? 'teams.allChannelMembers' : 'teams.channelMembers';
     if (keys.has('primary')) return 'teams.primaryChannel';
     if (keys.has('incoming') || keys.has('shared')) return 'teams.incomingChannels';
     return 'teams.channels';
@@ -246,10 +246,16 @@ function mail(text: string, keys: Keys) {
   }
   if (keys.has('category') && !keys.has('message') && !keys.has('flag') && !folder)
     return single || /\b(colou?r of|color de)\b|色は/.test(text) ? 'mail.categories.get' : 'mail.categories.list';
+  if (keys.has('attachment') && !folder &&
+      /\b(last modified|last change|modified date|this attachment|modificacion|este adjunto)\b|更新日時|最終更新|この添付/.test(text))
+    return 'mail.attachments.get';
   if (keys.has('attachment') && !/\b(has|have|contains|tiene|hay)\b|有無|あるか/.test(text))
     return folder ? 'mail.attachments.inFolder' : 'mail.attachments.list';
   if (folder) {
-    if (/\b(operations?|progress|operaciones?|progreso)\b|処理状況|進捗/.test(text)) return 'mail.folders.operations';
+    if (/\b(operations?|progress|operacion|operaciones|progreso)\b|処理状況|進捗|操作/.test(text))
+      return /\b(this|that|selected|specific|esta|esa|una)\s+(?:folder )?(?:operation|operacion)\b|(?:この|その|選択した)操作/.test(text)
+        ? 'mail.folders.operation' : 'mail.folders.operations';
+    if (/\b(subjects|subject lines|asuntos)\b|件名/.test(text)) return 'mail.folders.messages';
     if (keys.has('count') || keys.has('detail') && !keys.has('message')) return 'mail.folders.get';
     if (keys.has('message') && (keys.has('draft') || keys.has('status') || keys.has('category')))
       return single ? 'mail.folders.message' : 'mail.folders.messages';
@@ -284,11 +290,14 @@ export function readIntent(text: string, keys: Keys): string | undefined {
     /\b(onedrive|sharepoint|onenote)\b/.test(q) && has('message')) return;
   if (has('teams') || has('channel') || has('chat') && !has('mail') && !has('thread')) return teams(q, keys);
   if (has('calendar') || has('event') || has('schedule') || has('hours') && has('remote') || has('meetings') && has('view')) return calendar(q, keys);
-  if (has('mail') || has('message') || has('automatic') || has('subscription')) return mail(q, keys);
+  if (has('mail') || has('message') || has('automatic') || has('subscription') || has('rule')) return mail(q, keys);
   if (has('docx') && /\b(docx|document|documento|microsoft word)\b|ワード/.test(q)) return 'files.document.docx';
   if (has('pptx')) return 'files.document.pptx';
   if (has('xlsx') && /\b(saved|stored|guardado|guardados)\b|保存済/.test(q)) return 'files.document.xlsx';
   if (has('files') || has('drive')) {
+    if (/\b(search|find|locate|buscar?|encuentra|localiza)\b|検索|見つけ|探して/.test(q) &&
+        /\b(onedrive|files?|archivo|archivos|ficheros?)\b|ファイル/.test(q) && !has('version') && !has('detail'))
+      return 'files.drive.root.search';
     if (has('version') || has('history')) return 'files.drive.item.versions.list';
     if (has('range') && /\b(txt|bytes?|text file|archivo de texto)\b|テキストファイル|バイト/.test(q)) return 'files.textRange';
     if (has('root')) return 'files.drive.root.children.list';
