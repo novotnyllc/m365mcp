@@ -13,6 +13,7 @@ import { changes as people } from "@m365mcp/graph/src/changes/people.ts";
 import { peopleApproval } from "./approval-people.ts";
 import { changes as sites } from "@m365mcp/graph/src/changes/sharepoint.ts";
 import { siteApproval } from "./approval-sharepoint.ts";
+import { createRootWorkbook } from "@m365mcp/graph/src/changes/documents-xlsx.ts";
 import { changes as documents, homeChanges } from "@m365mcp/graph/src/changes/documents.ts";
 import { changes as excel } from "@m365mcp/graph/src/changes/excel.ts";
 import { changes as meetings } from "@m365mcp/graph/src/changes/meetings.ts";
@@ -217,7 +218,7 @@ export function approvedChange(change: ChangeContract): ApprovedChange {
   if (filingAction(change.right.id)) return filingApproval(change);
   if (meetings.includes(change)) return meetingApproval(change);
   if (excel.includes(change)) return excelApproval(change);
-  if (documents.includes(change) || homeChanges.includes(change)) return documentApproval(change);
+  if (documents.includes(change) || homeChanges.includes(change) || change === createRootWorkbook) return documentApproval(change);
   if (people.includes(change)) return peopleApproval(change);
   if (sites.includes(change)) return siteApproval(change);
   if (notes.includes(change)) return notesApproval(change);

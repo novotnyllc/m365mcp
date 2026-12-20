@@ -156,6 +156,7 @@ function compile(action: DocumentChangeSpec["documentAction"]) {
       contentType: uploadContentType, storedMime: mime[format], status: create ? 201 : 200, requiresRights, preflights }),
   });
   const consequence = copy ? "Create one new file with the reviewed text bytes. Keep the source unchanged. Later source edits and version history are excluded. An existing name must stop the upload." :
+    format === "xlsx" ? "Create one new workbook with the listed text and integers on the Data sheet. No formulas. The upload requests failure on an existing name. If the service ignores this condition, it could replace an existing file." :
     create ? "Create one new file in this folder. An existing name must stop the upload." :
     "Replace the entire file after one literal text edit. Unsaved changes are not included. A concurrent edit may be lost if the service ignores the version condition." +
       (format === "text" ? "" : " The Office package is rebuilt and layout may change.");

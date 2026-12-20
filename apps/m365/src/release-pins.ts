@@ -977,6 +977,7 @@ export const releasePins = {
     ["calendar.snoozeReminder","1","hDBuQaxwcgsJ75zU4xGYQ9DJx0lJeYRNgk_fJz_jngY",["Calendars.ReadWrite"]],
     ["mail.copy","1","gfXaVDVv0K4ZkAKLU_zhpOWs9RGZcRnFjVFkiRwQtxE",["Mail.ReadWrite"]],
     ["teams.markUnreadAfter","1","ZVwlDJeCFv2iMrvOTdi6-cl1yy2MugVnuQS0H6KsW2g",["Chat.ReadWrite"]],
+    ["files.xlsx.createInRoot","5","iXCL43wbVeiPg-rm9mpt9lv-Y9eMTtrFQ8dDIoABACQ",["Files.ReadWrite"]],
   ],
   programReads: [
     "calendar.groups.list",
@@ -1215,5 +1216,5 @@ export const releasePins = {
     ["teams.chats.programs","JIHjOPn5q83zJ3-I-O2WvHXuY20ST_N6Tb0qFhqCpSw",null,[]],
   ],
   search: "FaAfJZIpRXtQ91kkPnvFeXJMuKXzvrOhuiEi_m5AG6g",
-  authority: "cvmtARQd9SJ3TqaHMgrCAs5gU-f8X45jX2MLbQKkNkk",
+  authority: "-kgixpBhELk7xzv9VBj9ExeuHLB0zYBtFhBzOuv_ADs",
 } as const satisfies ReleasePins;
