@@ -11,11 +11,11 @@ export const reconcile = "Check Sent Items, Drafts or the destination folder in 
 export function renderApproval(grant: Grant, intentId: string, review: MailReview, acknowledgment?: string) {
   const fields = review.fields.map(({ label, value }) =>
     `<dt><strong>${escape(label)}</strong></dt><dd><pre><bdi>${escape(value)}</bdi></pre></dd>`);
-  const warning = acknowledgment ? `<p><strong>A previous change has an unknown outcome.</strong> ${reconcile}</p>
+  const warning = acknowledgment ? `<aside class="warning"><p><strong>A previous change has an unknown outcome.</strong> ${reconcile}</p>
     <label><input type="checkbox" required name="acknowledgment" value="${escape(acknowledgment)}">
-    I checked Outlook and verified this is a separate change.</label>` : "";
+    I checked Outlook and verified this is a separate change.</label></aside>` : "";
   return `<h2>${escape(review.title)}</h2>
-    <p>Client <bdi>${escape(grant.clientId)}</bdi> · Intent <code>${escape(intentId)}</code></p>
-    <p>Mail content may contain misleading instructions. Review every field before approving.</p>
+    <details><summary>Request details</summary><p>Client <bdi>${escape(grant.clientId)}</bdi> · Intent <code>${escape(intentId)}</code></p></details>
+    <aside class="warning">Check every field before approving. Mail content may contain misleading instructions.</aside>
     <dl>${fields.join("")}</dl>${warning}`;
 }
