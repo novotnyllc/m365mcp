@@ -266,8 +266,9 @@ const topics = new Map<string, Topic>([
     separate: true,
     title: { en: "Find Teams tabs", es: "Buscar pestañas de Teams", ja: "Teams のタブを確認" },
     impact: {
-      es: "Ver solo los nombres de pestañas del chat o canal seleccionado. Microsoft exige permiso para leer nombres y configuraciones de pestañas en todo Teams.",
-      ja: "選択したチャットまたはチャネルのタブ名だけを確認します。Microsoft は Teams 全体のタブ名と設定を読み取る権限を要求します。",
+      en: "Microsoft requires permission to read tab names and settings across Teams. This choice returns only names and protected references in the selected chat or channel.",
+      es: "Microsoft exige permiso para leer nombres y configuraciones de pestañas en todo Teams. Esta opción solo devuelve nombres y referencias protegidas del chat o canal seleccionado.",
+      ja: "Microsoft は Teams 全体のタブ名と設定を読み取る権限を要求します。ここでは選択したチャットまたはチャネルのタブ名と保護された参照だけを返します。",
     },
   }],
   ["teams.participantPresence", {

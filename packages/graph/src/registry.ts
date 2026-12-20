@@ -1,9 +1,10 @@
 import type { ChangeContract } from "./change.ts";
-import { changes as calendarChanges } from "./changes/calendar.ts";
+import { changes as calendarChanges, reminderChanges } from "./changes/calendar.ts";
 import { homeChanges } from "./changes/documents.ts";
 import { changes as workbookChanges } from "./changes/excel.ts";
 import { copy, reviewedActions } from "./changes/mail-actions.ts";
 import { changes as mailChanges, disableRule } from "./changes/mail.ts";
+import { changes as meetingChanges } from "./changes/meetings.ts";
 import { changes as noteChanges } from "./changes/onenote.ts";
 import { changes as peopleChanges } from "./changes/people.ts";
 import { changes as siteChanges } from "./changes/sharepoint.ts";
@@ -19,15 +20,17 @@ import { groupDirectoryReads, groupMailReads, groupMembership } from "./reads/ma
 import { memberLookup, sharedInboxReads } from "./reads/mail-shared.ts";
 import { reads as mail } from "./reads/mail.ts";
 import { eventReadContracts, reads as meetings } from "./reads/meetings.ts";
-import { reads as onenote } from "./reads/onenote.ts";
+import { reads as onenote, resourceReads } from "./reads/onenote.ts";
 import { profileReads, profileSelectors, profileVisibility } from "./reads/people-profile.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/people-shared.ts";
 import { contactDetails, reads as people } from "./reads/people.ts";
-import { reads as sharepoint } from "./reads/sharepoint.ts";
+import { reads as sharepoint, pendingSiteReads } from "./reads/sharepoint.ts";
 import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
-import { reads as teams } from "./reads/teams.ts";
+import { reads as teams, pendingTeamsReads } from "./reads/teams.ts";
 
-const pendingReads: readonly ReadContract[] = [...pendingCalendarReads];
+const pendingReads: readonly ReadContract[] = [
+  ...pendingCalendarReads, ...resourceReads, ...pendingSiteReads, ...pendingTeamsReads,
+];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [
@@ -52,5 +55,7 @@ export const extraChanges: readonly ChangeContract[] = Object.freeze([
   ...homeChanges, ...workbookChanges,
 ]);
 
-// Include the independent copy contract for source verification only.
-export const evidenceChanges: readonly ChangeContract[] = Object.freeze([...extraChanges, copy]);
+// Additional contracts here are for source verification only.
+export const evidenceChanges: readonly ChangeContract[] = Object.freeze([
+  ...extraChanges, copy, ...reminderChanges, ...meetingChanges,
+]);
