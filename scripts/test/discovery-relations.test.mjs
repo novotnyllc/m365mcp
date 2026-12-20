@@ -7,6 +7,26 @@ import { operations } from "@m365mcp/graph/src/catalog.ts";
 // Contrast similar language for state inspection and mutation, and for
 // relationships in both directions. No prompt is generated from a contract.
 const relations = [
+  ["mail.createDraft", "Get a message ready for Pat but leave it in Drafts", "Déjame listo un correo para Ana sin mandarlo todavía", "田中さん宛てのメールの下書きを用意して"],
+  ["mail.editDraft", "Polish the message I left in Drafts", "Reescribe el texto del borrador anterior", "保存してある下書きの文面を整えて"],
+  ["mail.createReply", "Draft an answer to the message I just got", "Deja lista la respuesta a este mensaje", "このメールの返答案を用意して"],
+  ["mail.move", "Refile this email into Archive", "Lleva este correo a la carpeta Archivo", "このメールをアーカイブへ移動したい"],
+  ["mail.folders.createChild", "Make a folder inside my inbox", "Abre una carpeta nueva dentro de la bandeja de entrada", "受信トレイの中に新しいフォルダーを作って"],
+  ["mail.messages.organize", "Unflag that mail", "Desmarca ese correo para que deje de tener seguimiento", "このメッセージのフラグを解除して"],
+  ["mail.unsubscribe", "Cancel future deliveries of this newsletter", "Anula la suscripción de este mensaje", "この差出人からのメールは配信解除して"],
+  ["mail.recall", "Try to undo the email I already sent", "Intenta deshacer el envío de este correo", "さっき送ったメールを取り戻したい"],
+  ["calendar.appointment", "Put time on my calendar for a solo work session", "Bloquea una hora de mi agenda para trabajar a solas", "自分の予定表に作業時間を確保して"],
+  ["calendar.invite", "Arrange a meeting and send the invites", "Organiza una reunión e invita al equipo", "会議を開いて参加者を招待して"],
+  ["calendar.rescheduleMeeting", "Shift the next instance of my weekly meeting to Friday", "Cambia solo la hora de la próxima reunión que organicé", "定例会議の次の回だけ時刻を変更して"],
+  ["calendar.tentativelyAccept", "Reply maybe to my calendar invitation", "Marca como provisional mi asistencia a la reunión", "会議の招待を仮で承諾して"],
+  ["calendar.decline", "Say no to this meeting invitation", "Di que no a esta invitación de calendario", "招待に欠席と返答して"],
+  ["tasks.todo.completeTask", "Tick off this To Do task", "Da por hecha la tarea de To Do", "To Doのタスクを完了扱いにして"],
+  ["tasks.todo.renameTask", "Call the To Do task Packing instead", "Ponle a esta tarea de To Do el nombre Equipaje", "To Doのタスク名を荷造りにして"],
+  ["tasks.planner.completeTask", "Mark this Planner task 100 percent complete", "Marca la tarea de Planner como finalizada", "Plannerでタスクを完了に変更して"],
+  ["tasks.planner.postComment", "Leave a note in the comments of my Planner task", "Añade un comentario en la tarea seleccionada de Planner", "Plannerの作業にコメントを入れて"],
+  ["teams.mentionReply", "Reply in the channel and tag Alex", "Responde a la publicación y etiqueta a Juan", "チャネルの投稿にメンション付きで返信して"],
+  ["teams.forwardPost", "Pass this Teams channel post along to a chat", "Comparte esta publicación del canal en otro chat", "チャネルの投稿を他のチャットに転送して"],
+  ["teams.unreactPost", "Remove my thumbs up from the Teams channel post", "Quita el me gusta de la publicación del canal", "チャネル投稿へのいいねを解除して"],
   ["files.drive.root.search", "Search my OneDrive for files named report", "Encuentra archivos en mi unidad de OneDrive", "OneDriveでファイル名を検索して"],
   ["onenote.sharedText", "Read the body of a page in a shared notebook", "Lee el texto de una página del bloc compartido", "共有ノートブックのページの本文を読んで"],
   ["mail.attachments.get", "When did this email attachment last change?", "¿Cuál es la fecha de modificación de este adjunto del mensaje?", "このメールの添付ファイルの更新日時は？"],
@@ -84,6 +104,8 @@ test("direction of relationships and reading state versus changing it", async ()
 test("an unsupported child operation cannot be replaced with a parent or a sibling change", async () => {
   const catalog = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
   for (const task of [
+    "Make a list of available categories", "The mail is ready", "The task is ready for review",
+    "Make a list of days on which we have a meeting", "Add a contact to my email group",
     "Create a OneNote folder", "Añade una carpeta en OneNote", "OneNoteのフォルダを追加して",
     "Add a reminder to my To Do task", "Add an attachment to my Planner task", "Create an Outlook contact",
     "Set up a new Outlook inbox rule", "Add a forwarding rule to my mail", "Create a calendar in Outlook",
