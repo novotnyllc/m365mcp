@@ -269,7 +269,8 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   }
   if (mode === "--families") return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: families(areas, sources) };
   const linked = new Map([...siteLinks, ...calendarLinks].map(link => [link.source.id, link.source]));
-  const groups = families(areas, [...sources.map(s => linked.get(s.id) ?? s), ...resourceSources]);
+  const reviewed = { ...evidence, sources: sources.map(s => linked.get(s.id) ?? s) };
+  const groups = families(areas, [...reviewed.sources, ...resourceSources]);
 
   const reads = trustedReads(extraReads);
   const transports = [...reads, ...trustedChanges(extraChanges, reads)];
@@ -278,7 +279,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const resourceIds = new Set(resourceSources.map(s => s.id));
   const resourceDecisions = all.filter(d => resourceIds.has(d.sourceId));
   assert.equal(resourceDecisions.length, resourceSources.length, "incomplete resource accounting");
-  const decisions = resolvePending(all.filter(d => d.kind !== "reuse" && !resourceIds.has(d.sourceId)), evidence, available);
+  const decisions = resolvePending(all.filter(d => d.kind !== "reuse" && !resourceIds.has(d.sourceId)), reviewed, available);
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
   if (mode === "--groups") return {
