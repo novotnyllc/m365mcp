@@ -92,7 +92,8 @@ export const reads: readonly ReadContract[] = [
     description: "Show names and roles of direct members in the selected channel.",
     terms: "direct channel members miembros directos del canal チャネル 直接メンバー",
     scope: "ChannelMember.Read.All", path: "/teams/{team-id}/channels/{channel-id}/members",
-    operationId: "teams.channels.ListMembers", documentation: "channel-list-members", fields: memberFields,
+    operationId: "teams.channels.ListMembers", documentation: "channel-list-members",
+    fields: { id: "id", ...memberFields }, produces: { field: "id", kind: "teams.channelMember" },
   }),
   defineRead({
     ...get, ...channel, op: "teams.allChannelMembers", topic: "teams.membership",
@@ -119,7 +120,8 @@ export const reads: readonly ReadContract[] = [
     description: "Show names and roles in one of your chats.",
     terms: "chat participants participantes del chat チャット 参加者", scope: "Chat.ReadBasic",
     path: "/chats/{chat-id}/members", operationId: "chats.ListMembers", documentation: "chat-list-members",
-    skipSelect: true, skipTop: true, fields: memberFields,
+    skipSelect: true, skipTop: true, fields: { id: "id", ...memberFields },
+    produces: { field: "id", kind: "teams.chatMember" },
   }),
   defineRead({
     ...get, ...chat, op: "teams.chatMessages", topic: "teams.chats",
@@ -127,7 +129,8 @@ export const reads: readonly ReadContract[] = [
     description: "Show message types and creation, modification and deletion times in one of your chats.",
     terms: "chat messages timestamps mensajes de chat fechas チャット メッセージ 日時", scope: "Chat.Read",
     path: "/chats/{chat-id}/messages", operationId: "chats.ListMessages", documentation: "chat-list-messages",
-    skipSelect: true, pagingKey: "$skiptoken", matchArgs: { chatId: "chatId" }, fields: messageFields,
+    skipSelect: true, pagingKey: "$skiptoken", matchArgs: { chatId: "chatId" },
+    fields: { id: "id", ...messageFields }, produces: { field: "id", kind: "teams.chatMessage" },
   }),
   defineRead({
     ...get, ...channel, op: "teams.posts", topic: "teams.channels",
@@ -136,7 +139,7 @@ export const reads: readonly ReadContract[] = [
     terms: "channel posts threads publicaciones del canal hilos チャネル 投稿 スレッド",
     scope: "ChannelMessage.Read.All", path: "/teams/{team-id}/channels/{channel-id}/messages",
     operationId: "teams.channels.ListMessages", documentation: "channel-list-messages",
-    skipSelect: true, pagingKey: "$skiptoken", matchArgs: channelIdentity,
+    skipSelect: true, pagingKey: "$skiptoken", channelToken: true, matchArgs: channelIdentity,
     fields: { id: "id", ...messageFields }, produces: { field: "id", kind: "teams.post" },
   }),
   defineRead({
@@ -149,6 +152,7 @@ export const reads: readonly ReadContract[] = [
     args: { ...channel.args, messageId: "id" }, ids: { ...channel.ids, "chatMessage-id": "messageId" },
     example: { ...channel.example, messageId: "1610000000000" },
     consumes: { ...channel.consumes, messageId: { kind: "teams.post", from: ["teams.posts"], parents: ["teamId", "channelId"] } },
-    skipSelect: true, matchArgs: { ...channelIdentity, replyToId: "messageId" }, fields: messageFields,
+    skipSelect: true, matchArgs: { ...channelIdentity, replyToId: "messageId" },
+    fields: { id: "id", ...messageFields }, produces: { field: "id", kind: "teams.reply" },
   }),
 ];
