@@ -109,6 +109,44 @@ test("Full static selection and review across language and display preferences",
   }
 });
 
+test("Search counts disclosed choices even when all require administrator approval", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const reads = rights.filter(r => r.effect === "read" && !r.mode && !r.requiresAny && !r.requiresRights &&
+    !r.requiresEligible && r.scopes.length && !r.scopes.includes("User.Read")).slice(0, 30);
+  const permitted = reads.map(r => r.id);
+  for (const locale of ["en-US", "es-ES", "ja-JP"]) {
+    for (const onlyPending of [false, true]) {
+      await t.test(locale + (onlyPending ? " all pending" : " one pending"), async t => {
+        const pending = onlyPending ? [...new Set(reads.flatMap(r => r.scopes)), "Mail.Send"] : ["Mail.Send"];
+        const { page } = await picker(t, browser, {
+          rights, permitted: [...permitted, "mail.send"], viewport: narrow, locale, pending,
+        });
+        await page.locator(allow).click();
+        assert.equal(await page.locator(".pick-pending li").count(), onlyPending ? 31 : 1);
+        assert.equal(await page.locator('input[name="right"]').count(), onlyPending ? 0 : 30);
+        assert.equal(await page.locator(allow).count(), onlyPending ? 0 : 1);
+        const search = page.getByRole("searchbox");
+        assert.ok(await search.isVisible());
+        await tabTo(page, search);
+        const send = label("mail.send", locale);
+        await page.keyboard.insertText(send);
+        await page.keyboard.press("Enter");
+        assert.deepEqual(await page.locator(".pick-pending li:visible").allTextContents(), [send]);
+        assert.equal(await page.getByRole("checkbox").count(), 0);
+        if (onlyPending) await snapshot(page, locale + "-all-pending", search);
+        await page.keyboard.press("Escape");
+        assert.equal(await search.inputValue(), "");
+        assert.deepEqual(await selected(page), []);
+      });
+    }
+  }
+  const { page } = await picker(t, browser, { rights, permitted, viewport: narrow });
+  await page.locator(allow).click();
+  assert.equal(await page.locator('input[name="right"]').count(), 30);
+  assert.equal(await page.getByRole("searchbox").count(), 0);
+});
+
 test("Search discloses only matching administrator-pending labels and never selects them", async t => {
   const browser = await launch();
   t.after(() => browser.close());
