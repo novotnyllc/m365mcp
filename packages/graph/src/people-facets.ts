@@ -90,7 +90,7 @@ function checkEntry(name: string, entity: string, row: unknown) {
 
 // Text labels on profiles are user-supplied. A site URL, mailbox or raw
 // object ID in a label would defeat the narrower projection.
-function checkFacetLabels(item: Record<string, unknown>) {
+export function checkFacetLabels(item: Record<string, unknown>) {
   function label(key: string, value: unknown) {
     if (typeof value === "string") {
       visible(value !== item.id && value.length <= 256);

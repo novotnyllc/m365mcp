@@ -40,7 +40,8 @@ export function profilePair(first: Exclude<Resolution, { kind: "excluded" }>, se
     assert(original.sharedResource === "people" && !original.produces);
     assert.deepEqual(original.sharedSelect, ["allowedAudiences"]);
     assert.deepEqual(original.consumes, { userId: { kind: "people.member", from: ["people.directory.member"] } });
-    assert.deepEqual(JSON.parse(second.preconditions), { ...original, produces: { field: "id", kind: selector } });
+    assert.deepEqual(JSON.parse(second.preconditions), { ...original, produces: { field: "id", kind: selector },
+      ...(name === "skills" && { profileContentType: "application/json" }) });
     const label = name === "positions" ? { detail: { nullable: { jobTitle: text } } } :
       name === "education" ? { institution: { nullable: display } } : display;
     assert.deepEqual(JSON.parse(second.projection), { id: "id", ...label });

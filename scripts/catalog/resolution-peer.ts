@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "../../packages/graph/src/reads/calendar-shared.ts";
-import { facetReads } from "../../packages/graph/src/reads/people-facets.ts";
+import { facetReads, profileSummaries } from "../../packages/graph/src/reads/people-facets.ts";
 import { photoReads } from "../../packages/graph/src/reads/people-photo.ts";
 import { memberLookup, sharedPeopleReads } from "../../packages/graph/src/reads/people-shared.ts";
 import { directory, type sharedMailEvidence } from "./resolution-shared-mail.ts";
 
 const issuers = { people: memberLookup.transport, calendar: calendarMemberLookup.transport };
-const reviewed = new Map([memberLookup, calendarMemberLookup, ...sharedCalendarReads, ...pendingSharedCalendarReads, ...sharedPeopleReads, ...facetReads,
+const reviewed = new Map([memberLookup, calendarMemberLookup, ...sharedCalendarReads, ...pendingSharedCalendarReads, ...sharedPeopleReads, ...facetReads, ...profileSummaries.filter(r => r.operation.topic === "people.colleague"),
   ...photoReads.filter(read => read.operation.topic === "people.colleague")]
   .map(({ transport }) => [transport.id, transport]));
 

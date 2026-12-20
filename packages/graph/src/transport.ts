@@ -4,6 +4,7 @@ import { isReadContract, type ReadContract } from "./contracts.ts";
 import { GraphError, id as graphId, object, operations, plan, rights } from "./mail.ts";
 import { issueMail, resolveMail } from "./mail-references.ts";
 export { mailItemKey } from "./mail-references.ts";
+import { profileContentType } from "./people-summary.ts";
 import { outlookDeltaLink, outlookNextLink } from "./outlook-delta.ts";
 import { mailDeltaLink, mailNextLink } from "./mail-delta.ts";
 import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
@@ -260,7 +261,7 @@ export class MailReader {
         if (media?.range) headers.set("Range", media.range);
         const { body } = step;
         if (workbook?.session) headers.set("Workbook-Session-Id", workbook.session);
-        if (body !== undefined) headers.set("Content-Type", "application/json");
+        if (body !== undefined || profileContentType(right)) headers.set("Content-Type", "application/json");
         if (step.mailDeltaPrefer) headers.set("Prefer", step.mailDeltaPrefer);
         if (right === read.id && step.single) headers.set("Prefer", 'outlook.body-content-type="text"');
         const controller = new AbortController();

@@ -1,4 +1,5 @@
 import { defineRead, type ReadContract } from "../contracts.ts";
+import { profileSummarySpecs } from "../people-summary.ts";
 import { colleagueFacets } from "../people-facets.ts";
 
 type Choice = [en: string, es: string, ja: string, fields: string];
@@ -85,3 +86,19 @@ export const facetReads: readonly ReadContract[] = colleagueFacets().flatMap(({ 
       description: "For one verified colleague, read " + fields + " from entries visible to the organization or everyone." + scope });
   });
 });
+
+const [self, colleague] = profileSummarySpecs();
+export const profileSummaries: readonly ReadContract[] = [
+  defineRead({
+    ...self, source: "Profile", example: {},
+    label: { en: "Check my profile names and skills", es: "Consultar nombres y aptitudes de mi perfil", ja: "自分のプロフィールの表示名とスキルを確認" },
+    description: "Read up to ten display names and ten skill names from your profile. Larger or incomplete summaries are withheld.",
+    terms: "profile names skills nombres aptitudes perfil 表示名 スキル プロフィール",
+  }),
+  defineRead({
+    ...colleague, source: "Profile", example: { userId: "11111111-1111-4111-8111-111111111111" },
+    label: { en: "Check a colleague’s names and skills", es: "Consultar nombres y aptitudes de un colega", ja: "同僚の表示名とスキルを確認" },
+    description: "Read up to ten display names and ten skill names for one verified colleague. Every entry must be visible to the organization or everyone. Larger or incomplete summaries are withheld.",
+    terms: "colleague profile names skills colega nombres aptitudes 同僚 表示名 スキル",
+  }),
+];

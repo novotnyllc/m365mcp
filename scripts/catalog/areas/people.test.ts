@@ -125,7 +125,7 @@ test("organization-wide counts, sync and read-only directory changes preserve ta
 
 test("each selected colleague read retains its delegated permission and separate member rechecks", () => {
   const colleagues = resolutions.filter(proof => proof.kind !== "excluded" && proof.transportId.startsWith("people.colleague."));
-  assert.equal(colleagues.length, 44);
+  assert.equal(colleagues.length, 45);
   for (const proof of colleagues) {
     assert(proof.kind === "selected" || proof.kind === "alternate");
     assert.equal(proof.scope, proof.path.includes("/photo") ? "ProfilePhoto.Read.All" :

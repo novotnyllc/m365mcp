@@ -26,6 +26,9 @@ export function assertPeoplePages(version: string, page: (slug: string) => strin
       body.includes("`@odata.deltaLink`") && body.includes("`$deltatoken`"), "review continuation " + slug);
   }
   if (version === "beta") {
+    for (const slug of ["profile-get", "profile-list-accounts", "profile-list-names", "profile-list-skills", "personname-get", "skillproficiency-get"]) {
+      assert(/\|\s*Content-Type\s*\|\s*application\/json\. Required\./.test(page(slug)), "review profile request header " + slug);
+    }
     const profile = page("profile-get");
     assert(profile.includes("GET /me/profile\nGET /users/{id | userPrincipalName}/profile") &&
       profile.includes("using the $expand and $select query parameters to retrieve partial information from a user's profile") &&

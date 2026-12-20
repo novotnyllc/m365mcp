@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/people.ts";
 import { colleagueFacets } from "../../../packages/graph/src/people-facets.ts";
-import { facetReads } from "../../../packages/graph/src/reads/people-facets.ts";
+import { facetReads, profileSummaries } from "../../../packages/graph/src/reads/people-facets.ts";
 import { photoReads } from "../../../packages/graph/src/reads/people-photo.ts";
 import { personalPeopleReads } from "../../../packages/graph/src/reads/people-personal.ts";
 import { profileReads, profileSelectors, profileVisibility } from "../../../packages/graph/src/reads/people-profile.ts";
@@ -343,6 +343,14 @@ export function assertEvidence(input: Evidence) {
         "review personal People route and permission " + page + " " + request);
     }
   }
+  const summary = beta("profile");
+  assert(summary?.includes("[personName](personname.md) collection") &&
+    summary.includes("[skillProficiency](skillproficiency.md) collection"), "review profile summary relationships");
+  for (const { transport } of profileSummaries) {
+    const page = "beta:api/profile-get.md";
+    assert(input.apiRequests?.get(page)?.has("GET " + transport.path.replace("{user-id}", "{}")) &&
+      input.pageScopes.get(page)?.includes(transport.scope), "review profile summary source");
+  }
   for (const { list, item, entity } of colleagueFacets()) {
     const type = entity.toLowerCase();
     const resource = beta(type);
@@ -443,7 +451,7 @@ export const area: Area = {
   ],
 };
 
-const selections = new Map([...reads, ...facetReads, ...photoReads, ...personalPeopleReads, ...contactDetails, ...sharedPeopleReads, ...profileReads, ...profileVisibility].map(({ transport }) => [
+const selections = new Map([...reads, ...profileSummaries, ...facetReads, ...photoReads, ...personalPeopleReads, ...contactDetails, ...sharedPeopleReads, ...profileReads, ...profileVisibility].map(({ transport }) => [
   transport.operationId.includes(":") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
@@ -518,6 +526,7 @@ function personalResolutions(): Resolution[] {
 export const resolutions: readonly Resolution[] = [
   ...personalResolutions(),
   ...colleagueResolutions(),
+  ...profileSummaries.map(({ transport: t, right }) => primary("beta:" + t.operationId, right.description)),
   ...photoReads.flatMap(({ transport: t, right }) => {
     const id = t.operationId.includes(":") ? t.operationId : t.version + ":" + t.operationId;
     const owner = t.target === "me" ? "User.Read applies to the signed-in user. " :

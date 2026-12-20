@@ -1,4 +1,4 @@
-import { facetReads } from "../../src/reads/people-facets.ts";
+import { facetReads, profileSummaries } from "../../src/reads/people-facets.ts";
 import { colleagueFacets } from "../../src/people-facets.ts";
 import { jpeg } from "./people-jpeg.ts";
 import { photoReads } from "../../src/reads/people-photo.ts";
@@ -17,7 +17,7 @@ const lookup = "people.directory.member";
 const locate = "people.shared.folder";
 const list = "people.shared.contacts";
 const detail = "people.shared.contact";
-const reads = [...facetReads, ...photoReads, groupMembership, memberLookup, ...sharedPeopleReads, inboxLookup];
+const reads = [...profileSummaries, ...facetReads, ...photoReads, groupMembership, memberLookup, ...sharedPeopleReads, inboxLookup];
 const identity = { tid: "11111111-1111-4111-8111-111111111111", oid: "22222222-2222-4222-8222-222222222222" };
 const member = {
   id: "33333333-3333-4333-8333-333333333333", displayName: "Sample", mail: "sample@example.test",
@@ -57,12 +57,14 @@ function setup(t: TestContext) {
     dispatch(id, prepare) { rights.push(id); return prepare("synthetic")(); },
   };
   const requests: URL[] = [];
+  const types: (string | null)[] = [];
   const replies: object[] = [];
   t.mock.method(globalThis, "fetch", async (req: Request) => {
     assert.equal(req.method, "GET");
     const url = new URL(req.url);
     assert.equal(url.origin, "https://graph.microsoft.com");
     requests.push(url);
+    types.push(req.headers.get("Content-Type"));
     const reply = replies.shift();
     assert(reply, "unexpected request");
     return reply instanceof Response ? reply : Response.json(reply);
@@ -82,7 +84,7 @@ function setup(t: TestContext) {
     assert.deepEqual(page.items, [{ id: folderId }]);
     return { ...peer, folderId };
   }
-  return { reader, grant, requests, replies, rights, select, verify, stored };
+  return { reader, grant, requests, replies, rights, select, verify, stored, types };
 }
 
 test("shared contacts recheck membership and folder rights on both sides of every contact read", async t => {
@@ -378,7 +380,7 @@ const labels: Record<string, [object, object]> = {
 };
 
 test("each collaboration record requires its own protected selector, the same member and a currently visible entry", async t => {
-  const { reader, grant, replies, requests, select } = setup(t);
+  const { reader, grant, replies, requests, select, types } = setup(t);
   const peer = await select();
   const another = await select(other);
   const privateData = { webUrl: "PRIVATE", userPrincipalName: "PRIVATE", address: "PRIVATE", number: "PRIVATE",
@@ -397,6 +399,7 @@ test("each collaboration record requires its own protected selector, the same me
     const row = { id: "LabelId=", "@odata.type": "#microsoft.graph." + entity, allowedAudiences: "organization", ...privateData };
     replies.push(member, { value: [{ ...row, ...label }] }, member);
     const page = await reader.read(grant, list.op, peer);
+    assert.equal(types.at(-2), ["names", "account", "skills"].includes(name) ? "application/json" : null);
     const entryId = ref(page);
     assert.deepEqual(page.items, [{ id: entryId, ...label }]);
     const args = { ...peer, entryId };
@@ -412,6 +415,7 @@ test("each collaboration record requires its own protected selector, the same me
     replies.push(member, record, member);
     const result = await reader.read(grant, item.op, args);
     assert.deepEqual(result.items, [{ id: entryId, ...detail }]);
+    assert.equal(types.at(-2), ["names", "skills"].includes(name) ? "application/json" : null);
     assert.equal(requests.at(-2)?.pathname, "/beta/users/" + member.id + "/profile/" + name + "/LabelId%3D");
     assert.equal(requests.at(-2)?.searchParams.get("$select"), ["id", ...Object.keys(detail), "allowedAudiences"].join(","));
     for (const invalid of [{ ...record, allowedAudiences: "me" }, { ...record, id: "Other" }]) {
@@ -450,4 +454,49 @@ test("private audiences, personal channels and identifiers cannot become colleag
   const selected = ref(await reader.read(grant, "people.colleague.skills.select", peer));
   replies.push(member, { ...defaults, collaborationTags: ["PRIVATE"], proficiency: "expert" }, member);
   await assert.rejects(reader.read(grant, "people.colleague.skills.detail", { ...peer, entryId: selected }));
+});
+
+test("summary expands only names and skills with no nested continuation, identifiers or hidden peer audiences", async t => {
+  const { reader, grant, replies, requests, select, rights, types } = setup(t);
+  const selection = await select();
+  for (const choice of profileSummaries) {
+    assert(evidenceReads.includes(choice) && !extraReads.includes(choice));
+    const op = choice.right.id;
+    const peer = choice.transport.target === "users";
+    const args = peer ? selection : {};
+    const audience = peer ? "organization" : "me";
+    const name = { displayName: "Sample", allowedAudiences: audience, id: "PRIVATE", first: "PRIVATE" };
+    const skill = { displayName: "Writing", allowedAudiences: audience, proficiency: "PRIVATE" };
+    const profile = { id: "PRIVATE", names: [name], skills: [skill], notes: [{ displayName: "PRIVATE" }] };
+    const submit = (row: object) => {
+      replies.push(...(peer ? [member, row, member] : [row]));
+      return reader.read(grant, op, args);
+    };
+    const page = await submit(profile);
+    assert.deepEqual(page.items, [{ names: [{ displayName: name.displayName }], skills: [{ displayName: skill.displayName }] }]);
+    const url = requests.at(peer ? -2 : -1)!;
+    assert.equal(url.pathname, peer ? "/beta/users/" + member.id + "/profile" : "/beta/me/profile");
+    const fields = peer ? "displayName,allowedAudiences" : "displayName";
+    assert.deepEqual([...url.searchParams], [["$select", "id"], ["$expand", "names($select=" + fields + "),skills($select=" + fields + ")"]]);
+    assert.equal(types.at(peer ? -2 : -1), "application/json");
+    if (peer) {
+      assert.deepEqual(rights.slice(-3), [lookup, op, lookup]);
+      assert.deepEqual(types.slice(-3), [null, "application/json", null]);
+      for (const allowedAudiences of ["family", "me", undefined]) {
+        await assert.rejects(submit({ ...profile, skills: [skill, { ...skill, allowedAudiences }] }));
+      }
+      replies.push(member, profile, other);
+      await assert.rejects(reader.read(grant, op, args));
+    }
+    for (const patch of [{ "names@odata.nextLink": "PRIVATE" }, { names: Array(11).fill(name) },
+      { skills: [{ ...skill, "@removed": {} }] }, { names: [{ ...name, displayName: member.mail }] },
+      { skills: null }, { "@odata.type": "#microsoft.graph.user" }]) {
+      await assert.rejects(submit({ ...profile, ...patch }));
+    }
+    const before = requests.length;
+    for (const extra of [{ fields: "notes" }, { userId: other.id }, { "$expand": "phones" }]) {
+      await assert.rejects(reader.read(grant, op, { ...args, ...extra }));
+    }
+    assert.equal(requests.length, before);
+  }
 });
