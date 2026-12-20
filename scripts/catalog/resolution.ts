@@ -70,6 +70,7 @@ export function trustedChanges(entries: readonly unknown[], reads: readonly Tran
     }
     assert.deepEqual(right.scopes, [transport.scope], "mismatched change scope");
     assert.deepEqual(JSON.parse(transport.preconditions).preflights, preflights, "preflight binding drift");
+    assert.equal(entry.requiresProof, preflights.length > 0, "inconsistent preflight requirement");
     const limits = JSON.stringify([1, transport, guidance, operation.label.en]);
     assert.equal(right.limits, createHash("sha256").update(limits).digest("base64url"), "change limits drift");
     return { ...transport, preflights };
@@ -104,6 +105,18 @@ function checkRoute(source: Source, transport: Transport) {
   "transport route mismatch");
 }
 
+// The change compiler pins each body, document and location. Keep the cited
+// minimum GET permission distinct from the sole write right on that contract.
+const mailbox = new Map<string, [string, string, string | null]>([
+  ["v1.0:me.CreateMailFolders", ["mail.folders.create", "Mail.ReadWrite", null]],
+  ["v1.0:me.outlook.CreateMasterCategories", ["mail.categories.create", "MailboxSettings.ReadWrite", null]],
+  ["beta:me.mailFolders.CreateChildFolders", ["mail.folders.createChild", "Mail.ReadWrite", "Mail.ReadWrite"]],
+  ["beta:me.UpdateMailFolders", ["mail.folders.rename", "Mail.ReadWrite", "Mail.ReadWrite"]],
+  ["v1.0:me.UpdateNotes", ["mail.notes.rename", "ShortNotes.ReadWrite", "ShortNotes.ReadWrite"]],
+  ["beta:me.UpdateMessages", ["mail.messages.organize", "Mail.ReadWrite", "Mail.Read"]],
+  ["v1.0:me.outlook.UpdateMasterCategories", ["mail.categories.recolor", "MailboxSettings.ReadWrite", "MailboxSettings.Read"]],
+]);
+
 const routine = new Map([
   ["POST", ["create", "create or assign"]],
   ["PATCH", ["update", "edit or complete", "edit, complete, move or reassign"]],
@@ -122,7 +135,11 @@ function verifyBinding(binding: Binding, proof: Exclude<Resolution, { kind: "exc
       assert(fixed === undefined && guard === "etag" && proof.scope === "Tasks.ReadWrite" && proof.documentation === "plannerplan-update",
         "unverified Planner rename");
     }
-    assert(proof.familyEffect === group.effect && (rename || routine.get(proof.method)?.includes(group.effect)),
+    const mail = mailbox.get(source.id);
+    const eligible = group.topic === "Mail"
+      ? mail && group.effect === "write" && mail[0] === transport.id && mail[1] === transport.scope
+      : rename || routine.get(proof.method)?.includes(group.effect);
+    assert(proof.familyEffect === group.effect && eligible,
       "unreviewed change effect");
   } else {
     assert(proof.familyEffect === undefined && group.effect === "read" && transport.effect === "read",
@@ -237,6 +254,13 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     verifyBinding(binding, proof, entry.transport, entry.anchor);
     const { transport } = entry;
     if ("role" in transport && entry.anchor.source.id === proof.sourceId) {
+      const scope = mailbox.get(proof.sourceId)?.[2];
+      if (scope === null) {
+        assert(proof.preflights?.length === 0 && transport.preflights.length === 0 &&
+          transport.method === "POST" && JSON.parse(transport.preconditions).guard === "create",
+        "expected explicit direct creation");
+        return;
+      }
       assert(proof.preflights?.length === 1 && transport.preflights.length === 1, "missing or duplicate preflight");
       const [read] = transport.preflights;
       const [review] = proof.preflights;
@@ -244,7 +268,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         read.authority === transport.id && review.transportId === read.id && text(review.reason) &&
         review.consumer === transport.operationId && read.consumer === review.consumer &&
         read.effect === "read" && read.method === "GET" && read.paging === "single" &&
-        read.scope === transport.scope && read.version === transport.version && read.target === transport.target,
+        read.scope === (scope ?? transport.scope) && read.version === transport.version && read.target === transport.target,
       "incorrect preflight binding");
       const get = members.get(review.sourceId);
       assert(get && get.group.status === "review" && get.group.effect === "read" && get.source.topic === binding.source.topic &&
