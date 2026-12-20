@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, review, type Source } from "../families.ts";
-import { area } from "./sharepoint.ts";
+import { reads } from "../../../packages/graph/src/reads/sharepoint.ts";
+import { trustedReads } from "../resolution.ts";
+import { area, resolutions } from "./sharepoint.ts";
 
 function operation(method: string, path: string, documentation: readonly string[] = [], version = "v1.0"): Source {
   return {
@@ -109,4 +111,49 @@ test("unknown owners, segments and methods stay unclassified", () => {
   for (const row of unknown) assert.equal(classify(area, row), undefined, row.id);
   assert.throws(() => review(area, [operation("GET", site + "/unknown")]), /unclassified/);
   assert.equal(classify(area, { ...operation("GET", site + "/lists"), topic: "OneNote" }), undefined);
+});
+
+test("each SharePoint read has a distinct right, an exact source and a complete producer chain", () => {
+  const contracts = trustedReads(reads);
+  const byId = new Map(reads.map(entry => [entry.operation.op, entry]));
+  assert.equal(new Set(resolutions.map(r => r.sourceId)).size, resolutions.length);
+  for (const transport of contracts) {
+    assert.equal(transport.method, "GET");
+    assert.equal(transport.scope, "Sites.Read.All");
+    const { path, version, operationId } = transport;
+    const sourceId = operationId.startsWith(version + ":api/") ? operationId : version + ":" + operationId;
+    const selected = resolutions.find(r => r.sourceId === sourceId);
+    assert(selected && (selected.kind === "selected" || selected.kind === "omission"));
+    assert.equal(selected.transportId, transport.id);
+    assert.equal(selected.path, selected.kind === "omission" ? path.replace(/\{[\w-]+\}/g, "{}") : path);
+    assert.equal(selected.documentation, transport.documentation);
+    const read = byId.get(transport.id);
+    assert(read);
+    const rules = read.references?.consumes ?? {};
+    const { ids = {} } = JSON.parse(transport.preconditions);
+    assert.deepEqual(Object.keys(rules).sort(), Object.values(ids).sort());
+    for (const rule of Object.values(rules)) {
+      for (const from of rule.from) {
+        const producer = byId.get(from)?.references;
+        assert(producer?.produces);
+        assert.equal(producer.produces.kind, rule.kind);
+        if (rule.global) assert.equal(path, "/sites/{site-id}");
+        else assert.deepEqual([...(rule.parents ?? [])].sort(), [...producer.parents].sort());
+      }
+    }
+    if (read.references?.produces?.kind === "sharepoint.site") {
+      assert.equal(JSON.parse(transport.preconditions).tenantSite, true);
+    }
+  }
+});
+
+test("stable and beta SharePoint pairs preserve selector, scope, authority, projection and paging", () => {
+  for (const alias of resolutions) {
+    if (alias.kind !== "alternate") continue;
+    assert.equal(alias.version, "beta");
+    const sourceId = alias.sourceId.replace(/^beta:/, "v1.0:");
+    const primary = resolutions.find(r => r.sourceId === sourceId);
+    assert(primary && (primary.kind === "selected" || primary.kind === "omission"));
+    assert.deepEqual(alias, { ...primary, kind: "alternate", version: "beta", sourceId: alias.sourceId, reason: alias.reason });
+  }
 });
