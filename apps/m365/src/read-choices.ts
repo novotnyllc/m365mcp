@@ -205,7 +205,7 @@ const topics = new Map<string, Topic>([
   }],
   ["teams.membership", {
     title: { en: "Find teams and members", es: "Buscar equipos y miembros", ja: "チームとメンバーを探す" },
-    impact: { es: "Ver datos de equipos o miembros a los que tienes acceso.", ja: "アクセスできるチームやメンバーの情報を表示します。" },
+    impact: { es: "Ver los nombres de los equipos y, según la acción, nombres y roles de miembros con acceso directo o a través de un canal compartido.", ja: "チーム名を確認します。操作によっては、直接または共有チャネル経由でアクセスするメンバーの名前と役割も表示します。" },
   }],
   ["teams.presence", {
     title: { en: "Check availability", es: "Consultar disponibilidad", ja: "プレゼンスを確認" },
@@ -223,6 +223,14 @@ const topics = new Map<string, Topic>([
 
 // Content and broader searches are separate decisions even where the provider scope and topic also cover metadata.
 const individual = new Map<string, Topic>([
+  ["teams.chat", {
+    separate: true,
+    title: { en: "Read a chat topic", es: "Leer el tema de un chat", ja: "チャットのトピックを読む" },
+    impact: {
+      es: "Ver el tema, el tipo de chat y si está oculto en tu lista. No se incluye el texto de los mensajes.",
+      ja: "チャットのトピック、種類と自分の一覧で非表示かどうかを確認します。メッセージ本文は取得しません。",
+    },
+  }],
   ["files.drive.root.search", {
     separate: true,
     title: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },
@@ -281,7 +289,14 @@ const individual = new Map<string, Topic>([
   }],
 ]);
 
+const inlineItems = {
+  es: "Ver referencias a elementos insertados y sus tipos de contenido si están disponibles, sin descargar los elementos ni leer el mensaje.",
+  ja: "埋め込み項目の参照と、取得できる場合はその種類を表示します。項目のダウンロードやメッセージ本文の取得は行いません。",
+};
 const actionImpacts = new Map<string, Topic["impact"]>([
+  ["teams.chatHosted", inlineItems],
+  ["teams.postHosted", inlineItems],
+  ["teams.replyHosted", inlineItems],
   ["people.reporting.directReports", {
     es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
     ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
