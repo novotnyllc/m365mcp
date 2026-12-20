@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
+import { officeReads, textDownload, textRange } from "@m365mcp/graph/src/reads/files.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { rights } from "@m365mcp/graph/src/catalog.ts";
@@ -182,4 +183,36 @@ test("unsubscribe needs a message reference, reading, sending and removal as fou
   const grant = await f.connect(ids);
   const result = await (await f.call(grant.access_token)).json();
   assert.deepEqual(result.rights.sort(), ids.sort());
+});
+
+test("file browsing never opts into byte ranges, downloads or any saved Office format", async t => {
+  const roots = pick("files.drives.list", "files.drive.root.children.list");
+  const contracts = [textRange, textDownload, ...officeReads];
+  const individual = readChoices(contracts);
+  assert.deepEqual(individual.map(r => r.id), [
+    "files.textRange", "files.textDownload", "files.document.docx", "files.document.pptx", "files.document.xlsx",
+  ]);
+  assert.ok(!select(individual).includes('name="right"'));
+  const options = [...roots, ...individual];
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(options, { language, selected: roots.map(r => r.id) });
+    for (const [i, row] of individual.entries()) {
+      const { operation } = contracts[i];
+      assert.ok(row.readChoice.separate);
+      assert.ok(html.split("<input").some(input => input.startsWith(' type="checkbox"') &&
+        input.includes(`name="right" value="${row.id}"`) && input.includes('data-access="individual"')));
+      assert.ok(!html.includes(`value="${row.id}" checked`));
+      const { label, description } = describeChoice(row, language);
+      assert.equal(label, operation.label[language]);
+      assert.notEqual(description, describeChoice(roots[1], language).description);
+      assert.deepEqual(Object.keys(operation.args.properties).sort(),
+        i < 2 ? ["driveId", "driveItemId", "length", "offset"] : ["driveId", "driveItemId"]);
+      assert.match(operation.result, i < 2 ? /base64/ : /truncated/);
+    }
+  }
+  const f = configure(t, options);
+  const one = await f.review([...roots, individual[2]].map(r => r.id));
+  const page = await one.text();
+  assert.ok(page.includes('data-stage="review"') && page.includes("Read Word document"));
+  assert.ok(!page.includes("PowerPoint") && !page.includes("Excel") && !page.includes("Download text range"));
 });
