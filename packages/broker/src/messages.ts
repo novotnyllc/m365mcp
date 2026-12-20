@@ -46,6 +46,7 @@ const en = {
   unavailable: 'Request unavailable', invalid: 'This request is no longer valid', outage: 'The service is unavailable',
   invalidHelp: 'The request may have expired, been used already or no longer match your account.',
   outageHelp: 'We couldn’t verify the result. Close this window and return to your client.',
+  removalReminder: 'If you confirmed any removals, they still apply even if the replacement failed.',
   recovery: `For sign-in, start again in ${clientName}. For a change, check the receipt before taking any further action.`,
 };
 
@@ -91,6 +92,7 @@ const es: Messages = {
   unavailable: 'Solicitud no disponible', invalid: 'Esta solicitud ya no es válida', outage: 'El servicio no está disponible',
   invalidHelp: 'La solicitud puede haber caducado, haberse usado ya o no corresponder a tu cuenta.',
   outageHelp: 'No pudimos verificar el resultado. Cierra esta ventana y vuelve a tu cliente.',
+  removalReminder: 'Si confirmaste la eliminación de algún permiso, seguirá eliminado aunque haya fallado la sustitución de la conexión.',
   recovery: `Para iniciar sesión, vuelve a empezar en ${clientName}. Si solicitaste un cambio, comprueba el recibo antes de continuar.`,
 };
 
@@ -134,6 +136,7 @@ const ja: Messages = {
   unavailable: '要求を処理できません', invalid: 'この要求は無効です', outage: 'サービスを利用できません',
   invalidHelp: '要求が期限切れ、使用済み、またはアカウントと一致しない可能性があります。',
   outageHelp: '結果を確認できませんでした。このウィンドウを閉じてクライアントに戻ってください。',
+  removalReminder: 'アクセス権の削除を確定した場合、接続の置き換えに失敗しても、その権限は削除されたままです。',
   recovery: `サインインは ${clientName} からやり直してください。変更を要求した場合は、次の操作に進む前に処理結果を確認してください。`,
 };
 
