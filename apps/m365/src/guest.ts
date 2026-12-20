@@ -2,6 +2,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import variant from "@jitl/quickjs-wasmfile-release-sync";
 import { newQuickJSWASMModuleFromVariant, newVariant } from "quickjs-emscripten-core";
 import quickjs from "./quickjs.wasm";
+import { disposeRPC } from "./program-rpc.ts";
 
 // Runs inside QuickJS. Only the interpreter compiles source, as the body of a
 // strict async function with no access to this closure. No native host objects
@@ -12,12 +13,14 @@ const bootstrap = String.raw`source => {
   const { isArray } = Array;
   const { isFinite } = Number;
   const PromiseClass = Promise;
-  const execute = (async () => {}).constructor("read", '"use strict";\n' + source);
+  const compile = (async () => {}).constructor;
   for (const fn of [function(){}, async function(){}, function*(){}, async function*(){}]) {
-    Object.defineProperty(getPrototypeOf(fn), "constructor", { value: undefined, configurable: false });
+    Object.defineProperty(getPrototypeOf(fn), "constructor", { value: undefined, configurable: false, writable: false });
   }
-  delete globalThis.eval;
-  delete globalThis.Function;
+  for (const name of ["eval", "Function", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction"]) {
+    if (!delete globalThis[name] || name in globalThis) throw 0;
+  }
+  const execute = compile("read", '"use strict";\n' + source);
 
   function encode(value, limit) {
     const text = stringify(value, function (key, item) {
@@ -62,10 +65,15 @@ const bootstrap = String.raw`source => {
   };
 }`;
 
+// Burn the isolate before the first await, even if initialization or compilation fails.
+let spent = false;
 export default class extends WorkerEntrypoint {
   async run(read: (value: string) => Promise<string>, source: string): Promise<string> {
     let fuel: WebAssembly.Global | undefined;
+    const calls: Promise<string>[] = [];
     try {
+      if (spent) return "";
+      spent = true;
       const memory = new WebAssembly.Memory({ initial: 256, maximum: 256 });
       const sync = "default" in variant ? variant.default : variant;
       const engine = await newQuickJSWASMModuleFromVariant(newVariant(sync, {
@@ -123,7 +131,9 @@ export default class extends WorkerEntrypoint {
         state.dispose();
         if (text.startsWith("?")) {
           if (pending.length >= 2 || text.length > 4097) throw Error();
-          pending.push(read(text.slice(1)).catch(() => undefined));
+          const call = read(text.slice(1));
+          calls.push(call);
+          pending.push(call.catch(() => undefined));
         } else if (text.startsWith("{") && pending.length === 0) {
           step.dispose();
           vm.dispose();
@@ -144,6 +154,8 @@ export default class extends WorkerEntrypoint {
       // A trapped module is terminal. Discard the entire instance without
       // re-entering WASM for cleanup. Only the injected debit can set this bit.
       return fuel && fuel.value < 0n ? "fuel" : "";
+    } finally {
+      disposeRPC(...calls, read);
     }
   }
 }

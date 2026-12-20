@@ -23,15 +23,17 @@ Merge these fields into a private copy of the Worker config for the synthetic en
 {
   "worker_loaders": [{ "binding": "LOADER" }],
   "vars": {
-    "PROGRAMS_VERIFIED": "true",
+    "PROGRAMS_VERIFIED": "c0334a6e0ec027a03b78c63688ea17630266b60d38b369dbf3d6307a41005dcb",
     "PROGRAMS_MONTHLY_LIMIT": "20"
   }
 }
 ```
 
-1. Confirm a missing binding, missing verification or invalid limit leaves execution unavailable. Verify direct reads still work. Use the synthetic fixture to check that two successive runs cannot share a canary and that network, caches, logs, environment access and module loading fail. Check platform diagnostics for canaries.
+The verification value must exactly match the [metered binary digest](../apps/m365/src/program-version.ts). A previous boolean flag cannot enable execution. The digest selects the qualified interpreter build. It does not authenticate the host, configuration or account. Requalify changes to any of those components even if the interpreter stays the same.
+
+1. Confirm a missing binding, missing or mismatched digest or invalid limit leaves execution unavailable. Verify direct reads still work. Use the synthetic fixture to check that two successive runs cannot share a canary and that network, caches, logs, environment access and module loading fail. Check platform diagnostics for canaries.
 2. Verify CPU-bound programs stop on the fuel counter before the deadline, idle programs stop, abandoned calls close, and disconnection, revocation and timeout prevent delayed reads. Include renewal in flight. Compare direct and guest pagination, including incomplete results. Verify normal reads during shutdown and a subsequent guest after cleanup. Confirm failed launches count toward the budget, including across restart.
-3. Only after those checks pass and the cost ceiling is authorized, include the binding and verification flag in the qualified private deployment. Explicitly set a decimal monthly limit from `"1"` to `"1000"`. The single authority reserves one run at a time across connections. Its SQLite counter uses UTC months and includes failed launches. This limits admissions. Cloud costs also depend on usage and pricing.
+3. Only after those checks pass and the cost ceiling is authorized, include the binding and verification flag in the qualified private deployment. Explicitly set a decimal monthly limit from `"1"` to `"1000"`. Begin with a single invited user. One authority shares a single active slot and a UTC monthly reservation counter across all its connections. Other runs are throttled while that slot is occupied. The authority waits for the SQLite reservation to persist, then rechecks cancellation, deadline and grant before launch. Reservations include failed launches and are never refunded. Split the approved ceiling across staging, production and any probes. Each authority has a separate counter and cannot enforce the combined account ceiling. Cloud costs also depend on usage and pricing.
 4. In [tenant policy](setup.md), allow `mail.programs` alongside `mail.read` only for approved tenants. The program option asks for no Microsoft permission of its own. Selecting it alone grants no mailbox access. Users must select **Read mail** and **Run JavaScript on mail** on the intended connection and refresh the client's tool list. Preserve any other needed selections when reconnecting. Removing either permission blocks runs.
 
 If a probe fails or runtime conditions change, omit the verification flag and remove the loader binding until requalified. Policy changes can invalidate revisions, cursors and pending approvals. Rediscover before further reads. Check existing receipts before considering any change.
@@ -55,15 +57,15 @@ Each fresh isolate gets one revocable read capability and no account selector. T
 | Per-run limit | Bound |
 | --- | --- |
 | UTF-8 code | 8,192 bytes |
-| Wall time | 5 seconds |
+| Host deadline including reservation | 5 seconds |
 | Interpreter fuel | 24,000,000 units |
-| Configured platform CPU and subrequests | 50 ms and 10 |
+| Requested platform CPU and subrequests | 50 ms and 10 |
 | Read calls and provider attempts including retries | 8 each, 2 concurrent reads |
 | Read input including operation and cursor | 4,096 bytes |
 | Aggregate page data | 131,072 bytes |
 | JSON return value including any proposal | 12,288 bytes |
 
-Return `{data}` or `{data, proposal: {op, args, intentId}}`. A proposal needs a separate right and a fresh intent ID from the requested change's operation details. The host closes the guest before validating a proposal through the ordinary approval flow. Only the user can approve the exact change. A proposed receipt does not indicate completion. Check `{"status":"<intentId>"}` and never automatically retry an uncertain change.
+Return `{data}` or `{data, proposal: {op, args, intentId}}`. A proposal needs a separate right and a fresh intent ID from the requested change's operation details. The host revokes reads and closes RPC before validating a proposal through the ordinary approval flow. Only the user can approve the exact change. A proposed receipt does not indicate completion. Check `{"status":"<intentId>"}` and never automatically retry an uncertain change.
 
 ## Interpreter and budgets
 
@@ -71,14 +73,16 @@ Programs run in [QuickJS](https://bellard.org/quickjs/) compiled to WebAssembly,
 
 The build installs `quickjs-emscripten-core` and `@jitl/quickjs-wasmfile-release-sync` at 0.32.0 from npm. [A build step](../scripts/meter-quickjs.mjs) accepts the interpreter binary only at a pinned SHA-256 digest, rewrites it with Binaryen 132.0.0 and checks the digest of the result. Binaryen is a build tool and stays out of the Worker. No binary is checked in. Licenses are listed in the [third-party notices](../THIRD-PARTY-NOTICES.md).
 
-Two independent mechanisms bound computation.
+The interpreter budget and platform limits apply at different levels.
 
 | Mechanism | Enforced by | Behavior |
 | --- | --- | --- |
-| Fuel counter | Instructions added to the interpreter binary | Deterministic. Each run starts with 24,000,000 units and cannot add more. Reaching zero traps the interpreter and the run fails. |
-| CPU and subrequest limits | Cloudflare, from the 50 ms and 10 configured on each launch | Set by the platform. [Cloudflare allows some CPU overruns](https://developers.cloudflare.com/workers/platform/limits/#cpu-time), so the cutoff has no exact position. |
+| Fuel counter | Instructions added to the interpreter binary | Deterministic. Each run starts with 24,000,000 units and cannot add more. A debit below zero traps the interpreter and fails the run. At exactly zero the next positive debit traps. |
+| CPU and subrequest limits | Cloudflare, with 50 ms and 10 requested on each launch | [Cloudflare allows some CPU overruns](https://developers.cloudflare.com/workers/platform/limits/#cpu-time), so the cutoff has no exact position. |
 
-The counter charges each function entry, loop iteration and block continuation inside the interpreter, and each byte of a bulk memory operation. The charge covers startup, parsing, built-in functions, asynchronous resumes, serialization and cleanup. Units belong to this build and have no conversion to CPU milliseconds. The same program consumes the same fuel on every run. Its CPU time still varies with the machine.
+The counter charges each function entry, loop iteration and block continuation inside the interpreter, and each byte of a bulk memory operation. The charge covers WebAssembly initialization code, parsing, built-in functions, asynchronous resumes, serialization and normal interpreter cleanup. Native Worker startup, host JavaScript and RPC run outside the counter. Units belong to this build and have no conversion to CPU milliseconds. Input data, control flow and the number of jobs can change fuel use.
+
+The trusted entrypoint accepts one invocation per isolate, including failed initialization. It removes code-generation globals and constructor links before compiling the program. Cancellation revokes the read capability, aborts the program's pending requests and disposes RPC handles. The host drops any late result. Disposal does not prove immediate termination or erasure. A new run can overlap residual work from a canceled run after the host releases its slot. Any remaining interpreter work still has only its original fuel, memory and turn budgets. The host cannot force an exact cutoff for native work or recall an already dispatched request.
 
 The entrypoint also fixes these sizes for each run.
 
