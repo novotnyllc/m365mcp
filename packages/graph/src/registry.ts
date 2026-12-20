@@ -1,6 +1,7 @@
 import type { ChangeContract } from "./change.ts";
 import { changes as calendarChanges, reminderChanges } from "./changes/calendar.ts";
 import { homeChanges } from "./changes/documents.ts";
+import { createRootWorkbook } from "./changes/documents-xlsx.ts";
 import { changes as workbookChanges } from "./changes/excel.ts";
 import { copy, draftActions, reviewedActions } from "./changes/mail-actions.ts";
 import { changes as mailChanges, disableRule } from "./changes/mail.ts";
@@ -10,10 +11,10 @@ import { changes as peopleChanges } from "./changes/people.ts";
 import { changes as siteChanges } from "./changes/sharepoint.ts";
 import { changes as taskChanges } from "./changes/tasks.ts";
 import { changes as teamChanges } from "./changes/teams.ts";
-import type { ReadContract } from "./contracts.ts";
+import { defineRead, type ReadContract } from "./contracts.ts";
 import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "./reads/calendar-shared.ts";
 import { reads as calendar, pendingCalendarReads } from "./reads/calendar.ts";
-import { reads as excel } from "./reads/excel.ts";
+import { reads as excel, booleanCalculations, dateCalculations, textCalculations } from "./reads/excel.ts";
 import { locationReads, navigationReads } from "./reads/file-locations.ts";
 import { reads as files, driveRootGet, rootByName, officeReads, textDownload } from "./reads/files.ts";
 import { mailDeltaReads } from "./reads/mail-delta.ts";
@@ -28,12 +29,15 @@ import { contactDetails, reads as people } from "./reads/people.ts";
 import { reads as sharepoint, pendingSiteReads } from "./reads/sharepoint.ts";
 import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams, pendingTeamsReads } from "./reads/teams.ts";
+import { driveWorkbookSpecs } from "./workbook-drive.ts";
 
-const pendingReads: readonly ReadContract[] = [...navigationReads];
+const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
+const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textCalculations];
+const pendingReads: readonly ReadContract[] = typedCalculations;
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [
-  ...pendingCalendarReads, ...resourceReads, ...pendingSiteReads, ...pendingTeamsReads, ...locationReads,
+  ...pendingCalendarReads, ...resourceReads, ...pendingSiteReads, ...pendingTeamsReads, ...locationReads, ...navigationReads, ...driveWorkbooks,
   personalActivity, membershipPlans,
   groupMembership, ...groupMailReads,
   calendarMemberLookup, ...sharedCalendarReads, ...pendingSharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
@@ -52,10 +56,10 @@ export const extraReads = Object.freeze(evidenceReads.filter(read =>
   read !== textDownload && !pendingReads.includes(read)));
 export const extraChanges: readonly ChangeContract[] = Object.freeze([
   ...calendarChanges, ...mailChanges, disableRule, ...reviewedActions, ...noteChanges, ...peopleChanges, ...siteChanges, ...taskChanges, ...teamChanges,
-  ...homeChanges, ...workbookChanges,
+  ...homeChanges, ...workbookChanges, ...draftActions,
 ]);
 
 // Additional contracts here are for source verification only.
 export const evidenceChanges: readonly ChangeContract[] = Object.freeze([
-  ...extraChanges, copy, ...draftActions, ...reminderChanges, ...meetingChanges,
+  ...extraChanges, createRootWorkbook, copy, ...reminderChanges, ...meetingChanges,
 ]);

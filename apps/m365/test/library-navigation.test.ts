@@ -7,13 +7,14 @@ import { programSupported } from "../src/program-policy.ts";
 import { readChoices } from "../src/read-choices.ts";
 import { release } from "../src/release-selection.ts";
 
-test("library navigation has localized, independent metadata choices held outside runtime and programs", () => {
+test("library navigation has localized, independent metadata choices available only through direct grants", () => {
   const reviewed = readChoices(navigationReads);
   assert.equal(reviewed.length, 9);
   for (const contract of navigationReads) {
     const { id } = contract.right;
     assert.ok(evidenceReads.includes(contract));
-    assert.ok(!extraReads.includes(contract) && !release.rights.some(r => r.id === id));
+    assert.ok(extraReads.includes(contract) && release.reads.includes(contract));
+    assert.ok(!release.programReads.includes(contract));
     assert.equal(programSupported(contract), false);
     const choice = reviewed.find(c => c.id === id)!;
     assert.ok(choice.readChoice.separate && !choice.readChoice.content);

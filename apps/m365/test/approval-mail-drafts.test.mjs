@@ -4,6 +4,7 @@ import { oid } from "@m365mcp/broker/test/flow.mjs";
 import { draftActions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { evidenceChanges, extraChanges } from "@m365mcp/graph/src/registry.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
+import { release } from "../src/release-selection.ts";
 import { describeChoice } from "../src/consent.ts";
 import { setup } from "./effect-fixture.mjs";
 
@@ -71,7 +72,13 @@ for (const change of draftActions) {
   const op = change.right.id;
   const reply = op === "mail.createReplyAll";
   test(op + " saves exactly one approved draft with ordinary read authority and a complete plain-text quote", async t => {
-    assert.ok(evidenceChanges.includes(change) && !extraChanges.some(c => c.right.id === op));
+    assert.ok(evidenceChanges.includes(change) && extraChanges.includes(change));
+    assert.ok(release.changes.some(c => c.change === change));
+    const rights = release.rights.filter(r => r.id === op || r.id === "mail.read");
+    assert.equal(release.canPropose({ rights }, op), true);
+    assert.equal(release.canPropose({ rights }, "mail.send"), false);
+    assert.equal(release.canPropose({ rights }, reply ? "mail.createForward" : "mail.createReplyAll"), false);
+    for (const right of rights) assert.equal(release.canPropose({ rights: [right] }, op), false);
     assert.deepEqual(change.requiresRights, ["mail.read"]);
     assert.deepEqual(change.right.scopes, ["Mail.ReadWrite"]);
     assert.throws(() => approvedChange({ ...change }));

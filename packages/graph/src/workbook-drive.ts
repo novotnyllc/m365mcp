@@ -20,7 +20,7 @@ export function driveHelpers(consumer: string, authority: string) {
   ] as const;
 }
 
-// Deliberately unregistered. A separate issuer prevents reuse of a default-drive
+// A separate issuer prevents reuse of a default-drive
 // worksheet or table handle even when the provider IDs happen to match.
 export function driveWorkbookSpecs(): ReadSpec[] {
   const base = {
@@ -47,21 +47,21 @@ export function driveWorkbookSpecs(): ReadSpec[] {
   } as const;
   return [
     { ...base, op: "excel.drive.worksheets", path: root + "worksheets", operationId: resource + "ListWorksheets",
-      label: { en: "List worksheets", es: "Ver hojas", ja: "ワークシート一覧" },
+      label: { en: "List sheets in a workbook from the file list", es: "Ver hojas de un libro de la lista de archivos", ja: "ファイル一覧から選んだブックのシート一覧" },
       documentation: "workbook-list-worksheets", fields: sheetFields, produces: { field: "id", kind: "excel.drive.worksheet" } },
     { ...base, op: "excel.drive.tables", path: root + "tables", operationId: resource + "ListTables",
-      label: { en: "List tables", es: "Ver tablas", ja: "テーブル一覧" },
+      label: { en: "List tables in a workbook from the file list", es: "Ver tablas de un libro de la lista de archivos", ja: "ファイル一覧から選んだブックのテーブル一覧" },
       documentation: "table-list", fields: tableFields, produces: { field: "id", kind: "excel.drive.table" } },
     { ...sheet, op: "excel.drive.worksheet", path: worksheet, operationId: resource + "GetWorksheets",
-      label: { en: "Get worksheet details", es: "Ver detalles de la hoja", ja: "ワークシートの詳細" },
+      label: { en: "Check a sheet in a workbook from the file list", es: "Consultar una hoja de un libro de la lista de archivos", ja: "ファイル一覧から選んだブックのシートの詳細" },
       documentation: "worksheet-get", fields: sheetFields },
     { ...base, op: "excel.drive.table", paging: "single", path: table, operationId: resource + "GetTables",
-      label: { en: "Get table details", es: "Ver detalles de la tabla", ja: "テーブルの詳細" },
+      label: { en: "Check a table in a workbook from the file list", es: "Consultar una tabla de un libro de la lista de archivos", ja: "ファイル一覧から選んだブックのテーブルの詳細" },
       documentation: "table-get", fields: tableFields, example: { ...base.example, tableId: "99" },
       ids: { ...base.ids, "workbookTable-id": "tableId" }, args: { ...base.args, tableId: "id" },
       consumes: { ...base.consumes, tableId: { kind: "excel.drive.table", from: ["excel.drive.tables"], parents } } },
     { ...sheet, op: "excel.drive.range", topic: "excel.ranges", path: worksheet + "/" + addressSegment,
-      label: { en: "Read cell values and formulas", es: "Leer valores y fórmulas", ja: "セルの値と数式を読む" },
+      label: { en: "Read a cell range in a workbook from the file list", es: "Leer un rango de un libro de la lista de archivos", ja: "ファイル一覧から選んだブックのセル範囲を読む" },
       operationId: action + "worksheets.workbookWorksheet.range-b0fa", documentation: "worksheet-range",
       args: { ...sheet.args, address: "a1" }, example: { ...sheet.example, address: "A1:B2" },
       fields: { address: "string", rowCount: "number", columnCount: "number", cellCount: "number",
