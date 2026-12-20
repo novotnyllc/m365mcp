@@ -55,7 +55,25 @@ test("a selected user cannot stand in for a shared folder grant", () => {
   }
   assert.equal(decide("GET /me/contactFolders/{}/contacts")?.reason, undefined);
   assert.equal(decide("GET " + folder + "/contacts/{}/photo")?.reason, undefined);
-  assert(!resolutions.some(proof => proof.kind !== "excluded" && proof.path.startsWith("/users/")));
+  const shared = resolutions.filter(proof => proof.kind !== "excluded" && proof.path.includes("/contactFolders") && proof.target === "users");
+  assert.equal(shared.length, 3);
+  for (const proof of shared) {
+    assert(proof.kind === "omission");
+    assert.equal(proof.documentation, "outlook-get-shared-contacts-folders");
+    assert.equal(proof.scope, "Contacts.Read.Shared");
+    assert.equal(proof.method, "GET");
+    assert.equal(proof.sourceId, "v1.0:concepts/" + proof.documentation + ".md#GET " + proof.path);
+    const controls = JSON.parse(proof.preconditions);
+    assert.deepEqual(controls.consumes.userId, { kind: "people.member", from: ["people.directory.member"] });
+    assert.equal(controls.sharedHelpers[0].authority, "people.directory.member");
+    if (proof.path === folder) {
+      assert.deepEqual(JSON.parse(proof.projection), { id: "id" });
+      assert.equal(controls.args.knownFolder, "id");
+    } else {
+      assert.equal(controls.sharedHelpers[1].authority, "people.shared.folder");
+      assert.deepEqual(controls.matchArgs, { parentFolderId: "folderId" });
+    }
+  }
 });
 
 test("approved contacts changes have no directory target, delivery, sharing or unguarded deletion", () => {
@@ -102,5 +120,22 @@ test("organization-wide counts, sync and read-only directory changes preserve ta
   }
   for (const path of ["/contacts/{}/manager", "/contacts/{}/memberOf", "/contacts/{}/directReports", "/me/contacts"]) {
     assert.notEqual(decide("GET " + path)?.status, "excluded");
+  }
+});
+
+test("each selected colleague read retains its delegated permission and separate member rechecks", () => {
+  const colleagues = resolutions.filter(proof => proof.kind !== "excluded" && proof.transportId.startsWith("people.colleague."));
+  assert.equal(colleagues.length, 15);
+  for (const proof of colleagues) {
+    assert(proof.kind === "selected" || proof.kind === "alternate");
+    assert.equal(proof.scope, proof.path.endsWith("/photo") ? "ProfilePhoto.Read.All" :
+      proof.path.endsWith("/directReports") ? "User.ReadBasic.All" : "User.Read.All");
+    assert.equal(proof.effect, "read");
+    assert.match(proof.path, /^\/users\/\{user-id\}\//);
+    const controls = JSON.parse(proof.preconditions);
+    assert.equal(controls.sharedResource, "people");
+    assert.deepEqual(controls.consumes.userId, { kind: "people.member", from: ["people.directory.member"] });
+    assert.equal(controls.sharedHelpers[0].authority, "people.directory.member");
+    assert.equal(controls.sharedHelpers[0].scope, "User.Read.All");
   }
 });
