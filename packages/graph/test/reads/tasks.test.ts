@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { groupMembership } from "../../src/reads/mail-groups.ts";
 import { membershipPlans, personalActivity, reads } from "../../src/reads/tasks.ts";
-import { evidenceReads, extraReads } from "../../src/registry.ts";
+import { evidenceReads } from "../../src/registry.ts";
 import { reads as teams } from "../../src/reads/teams.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
 
@@ -525,9 +525,13 @@ test("group plan delta checks group ownership, original issuer and the exact ODa
   }
 });
 
-test("offline activity counts only returned references and strips plan identifiers and historical titles", async t => {
+test("personal activity counts only returned references and strips plan identifiers and historical titles", async t => {
   assert.ok(evidenceReads.includes(personalActivity));
-  assert.ok(!extraReads.includes(personalActivity));
+  assert.equal(personalActivity.right.id, "tasks.planner.personalActivity");
+  assert.equal(personalActivity.transport.authority, personalActivity.right.id);
+  assert.deepEqual(personalActivity.right.scopes, ["Tasks.Read"]);
+  assert.equal(personalActivity.right.requiresAny, undefined);
+  assert.equal(personalActivity.references, undefined);
   const { reader, grant, respond, calls } = fixture(t);
   const actor = { ...grant, identity: { ...grant.identity, oid: team.id } };
   const op = personalActivity.right.id;
@@ -560,7 +564,20 @@ test("offline activity counts only returned references and strips plan identifie
 
 test("membership plans recheck direct Microsoft 365 group membership around the protected read", async t => {
   assert.ok(evidenceReads.includes(membershipPlans));
-  assert.ok(!extraReads.includes(membershipPlans));
+  assert.equal(membershipPlans.right.id, "tasks.planner.membershipPlans");
+  assert.equal(membershipPlans.transport.authority, membershipPlans.right.id);
+  assert.deepEqual(membershipPlans.right.scopes, ["Tasks.Read"]);
+  assert.deepEqual(membershipPlans.right.requiresAny, [["mail.groups.memberships"]]);
+  assert.deepEqual(groupMembership.right.scopes, ["GroupMember.Read.All"]);
+  const proof = JSON.parse(membershipPlans.transport.preconditions);
+  assert.deepEqual(proof.consumes, { groupId: { kind: "mail.group", from: ["mail.groups.memberships"] } });
+  assert.equal(proof.taskContainer, "basicGroup");
+  assert.equal(proof.groupMail, true);
+  assert.deepEqual(proof.groupMailHelpers, [{
+    operationId: "me.ListMemberOf", method: "GET", version: "v1.0", path: "/me/memberOf",
+    documentation: "user-list-memberof", scope: "GroupMember.Read.All", authority: "mail.groups.memberships",
+    body: null, select: ["id", "groupTypes"], top: 999, consumer: "groups.planner.ListPlans",
+  }]);
   const { reader, grant, respond, calls } = fixture(t);
   const op = membershipPlans.right.id;
   const group = { "@odata.type": "#microsoft.graph.group", id: team.id, displayName: "Design", groupTypes: ["Unified"] };
