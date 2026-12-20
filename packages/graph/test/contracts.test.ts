@@ -672,3 +672,104 @@ test("projected IDs must be sealed or restored from the verified terminal input"
     }
   }
 });
+
+test("calendar group windows keep group, calendar and series references separate", () => {
+  const calendarGroupId = { kind: "calendar.group", from: ["calendar.groups.list"] };
+  const calendarId = { kind: "calendar.groupOwned", from: ["calendar.groups.calendars"], parents: ["calendarGroupId"] };
+  const eventId = { kind: "calendar.groupEvent", from: ["calendar.groups.events", "calendar.groups.view"],
+    parents: ["calendarGroupId", "calendarId"] };
+  const path = "/me/calendarGroups/{calendarGroup-id}/calendars/{calendar-id}";
+  const view = {
+    ...calendarView, op: "calendar.groups.view", version: "v1.0", scope: "Calendars.ReadBasic",
+    operationId: "me.calendarGroups.calendars.ListCalendarView", path: path + "/calendarView",
+    documentation: "calendar-list-calendarview", produces: { field: "id", kind: "calendar.groupEvent" },
+    ids: { "calendarGroup-id": "calendarGroupId", "calendar-id": "calendarId" }, consumes: { calendarGroupId, calendarId },
+    args: { ...calendarView.args, calendarGroupId: "id", calendarId: "id" },
+    example: { ...windowArgs, calendarGroupId: "G", calendarId: "C" },
+  } as const;
+  const occurrences = {
+    ...view, op: "calendar.groups.instances", operationId: "me.calendarGroups.calendars.events.ListInstances",
+    path: path + "/events/{event-id}/instances", documentation: "event-list-instances",
+    ids: { ...view.ids, "event-id": "eventId" }, args: { ...view.args, eventId: "id" },
+    produces: { field: "id", kind: "calendar.groupInstance" }, consumes: { ...view.consumes, eventId },
+    example: { ...view.example, eventId: "E" },
+  } as const;
+  for (const spec of [view, occurrences]) {
+    const compiled = defineRead(spec);
+    assert.throws(() => compiled.references?.parse(spec.example), { code: "invalid_arguments" });
+    const step = compiled.plan(spec.example);
+    assert.equal(step.url.searchParams.get("startDateTime"), windowArgs.startDateTime);
+    assert.equal(step.url.pathname, "/v1.0/me/calendarGroups/G/calendars/C/" + (spec === view ? "calendarView" : "events/E/instances"));
+    assert.throws(() => defineRead({ ...spec, calendarWindow: undefined }));
+    assert.throws(() => defineRead({ ...spec, consumes: { ...spec.consumes, calendarId: { ...calendarId, parents: [] } } }));
+  }
+});
+
+test("work hours only interpolate bounded UTC timestamps into the fixed function", () => {
+  const time = { dateTime: "string", timeZone: "string" } as const;
+  const hours = { ...calendarView, version: "v1.0", op: "calendar.work.occurrences", scope: "Calendars.Read",
+    operationId: "me.settings.workHoursAndLocations.occurrencesView", documentation: "workhoursandlocationssetting-occurrencesview",
+    path: "/me/settings/workHoursAndLocations/occurrencesView(startDateTime='{startDateTime}',endDateTime='{endDateTime}')",
+    example: { ...windowArgs, startDateTime: "2026-06-01T00:00:00Z" }, produces: undefined,
+    fields: { start: time, end: time, workLocationType: "string" } } as const;
+  const read = defineRead(hours);
+  const { url } = read.plan(hours.example);
+  assert.equal(url.pathname, "/v1.0/me/settings/workHoursAndLocations/occurrencesView(startDateTime='2026-06-01T00:00:00Z',endDateTime='2026-06-01T01:00:00Z')");
+  assert.deepEqual(Object.fromEntries(url.searchParams), { $select: "start,end,workLocationType", $top: "5" });
+  for (const endDateTime of ["2026-06-01T01:00:00+00:00", "2026-06-01T02:00:00Z')", "2026-07-03T01:00:00Z"]) {
+    assert.throws(() => read.plan({ ...hours.example, endDateTime }), { code: "invalid_arguments" });
+  }
+  assert.throws(() => defineRead({ ...hours, path: hours.path.replace("occurrencesView", "other") }));
+  assert.throws(() => defineRead({ ...hours, fields: { ...hours.fields, recurrenceId: "string" } }));
+});
+
+test("site search accepts literal words and only returns sites with current tenant evidence", () => {
+  const tid = "12345678-1234-4321-8123-123456789abc";
+  const siteId = "example.sharepoint.com," + tid + "," + tid;
+  const text = { optional: { nullable: "string" } } as const;
+  const spec = {
+    ...template, op: "sharepoint.sites.search", target: "sites", path: "/sites", args: { query: "text" }, ids: {},
+    operationId: "sites.site.ListSite", documentation: "site-search", scope: "Sites.Read.All", version: "v1.0",
+    tenantSite: true, siteSearch: true, filter: undefined, example: { query: "Team 東京" },
+    produces: { field: "id", kind: "sharepoint.site" },
+    fields: { id: "siteId", displayName: text, name: text, lastModifiedDateTime: text },
+  } as const;
+  const compiled = defineRead(spec);
+  const { project, url } = compiled.plan(spec.example, { tid });
+  assert.deepEqual(Object.fromEntries(url.searchParams), { search: "Team 東京",
+    $select: "id,displayName,name,lastModifiedDateTime,sharepointIds", $top: "5" });
+  const ids = { siteId: tid, webId: tid, tenantId: tid };
+  assert.deepEqual(project({ id: siteId, sharepointIds: ids, webUrl: "hidden" }), { id: siteId });
+  assert.throws(() => project({ id: siteId, sharepointIds: { ...ids, tenantId: "other" } }), { code: "provider_error" });
+  for (const query of ["", "a", "aa  bb", "aa*", "aa or bb", "path:x", "ab?x", "a#b", "ＡＢ", "AND", "a".repeat(81)]) {
+    assert.throws(() => compiled.plan({ query }), { code: "invalid_arguments" });
+  }
+  assert.throws(() => defineRead({ ...spec, tenantSite: undefined }));
+  assert.throws(() => defineRead({ ...spec, siteSearch: undefined }));
+  assert.throws(() => defineRead({ ...spec, fields: { ...spec.fields, webUrl: "string" } }));
+});
+
+test("an item title selects one fixed column under site, list and item proofs", () => {
+  const guid = "12345678-1234-4321-8123-123456789abc";
+  const site = "example.sharepoint.com," + guid + "," + guid;
+  const siteId = { kind: "sharepoint.site", from: ["sharepoint.sites.followed", "sharepoint.sites.root", "sharepoint.sites.get"] };
+  const listId = { kind: "sharepoint.lists.list", from: ["sharepoint.lists.list"], parents: ["siteId"] };
+  const itemId = { kind: "sharepoint.items.list", from: ["sharepoint.items.list"], parents: ["siteId", "listId"] };
+  const spec = {
+    ...template, op: "sharepoint.items.title", target: "sites", path: "/sites/{site-id}/lists/{list-id}/items/{listItem-id}",
+    operationId: "sites.lists.GetItems", documentation: "listitem-get", version: "v1.0", scope: "Sites.Read.All",
+    args: { siteId: "siteId", listId: "guid", itemId: "listItemId" },
+    ids: { "site-id": "siteId", "list-id": "listId", "listItem-id": "itemId" }, consumes: { siteId, listId, itemId },
+    listTitle: true, paging: "single", filter: undefined, example: { siteId: site, listId: guid, itemId: "7" },
+    fields: { id: "listItemId", fields: { Title: { nullable: "string" } } },
+  } as const;
+  const compiled = defineRead(spec);
+  const { url, project } = compiled.plan(spec.example);
+  assert.deepEqual(Object.fromEntries(url.searchParams), { $select: "id", $expand: "fields(select=Title)" });
+  assert.deepEqual(project({ id: "7", fields: { Title: "Meeting", Notes: "hidden" } }), { id: "7", fields: { Title: "Meeting" } });
+  assert.throws(() => project({ id: "8", fields: { Title: null } }), { code: "provider_error" });
+  assert.throws(() => compiled.references?.parse(spec.example), { code: "invalid_arguments" });
+  assert.throws(() => defineRead({ ...spec, listTitle: undefined }));
+  assert.throws(() => defineRead({ ...spec, consumes: { ...spec.consumes, siteId: { ...siteId, from: ["sharepoint.sites.search"] } } }));
+  assert.throws(() => defineRead({ ...spec, fields: { ...spec.fields, fields: { Title: "string", Notes: "string" } } }));
+});

@@ -387,3 +387,57 @@ test("drive search encodes one bounded literal, binds paging to it and excludes 
   drift = true;
   await assert.rejects(reader.read(grant, pinned.op, input), { code: "provider_error" });
 });
+
+test("business roots require the selected own drive before I/O and a current local realm before sealing", async t => {
+  const { rootChecks, rootEvidence } = await import("../src/file-evidence.ts");
+  const own = defineRead({ ...spec, op: "files.drives.list", ownDrive: true, path: "/me/drives",
+    fields: { id: "driveId" }, produces: { field: "id", kind: "files.drive" } });
+  const driveId = { kind: "files.drive", from: ["files.drives.list"] };
+  const pinned = {
+    ...spec, op: "files.drive.root.get", scope: "Files.Read", path: "/me/drive/root",
+    operationId: "v1.0:api/driveitem-get.md#GET /me/drive/root", documentation: "driveitem-get", paging: "single",
+    fields: { id: "driveItemId" }, produces: { field: "id", kind: "files.driveRoot" },
+    rootEvidence: true, localItem: true, matchArgs: { "parentReference.driveId": "driveId" },
+    args: { driveId: "driveId" }, example: { driveId: "b!drive" }, consumes: { driveId },
+  } as const;
+  const root = defineRead(pinned);
+  for (const change of [{ rootEvidence: undefined }, { localItem: undefined }, { matchArgs: undefined },
+    { path: "/me/drive" }, { scope: "Files.ReadWrite" }, { produces: { field: "id", kind: "files.driveItem" } },
+    { consumes: { driveId: { ...driveId, global: true } } }, { fields: { ...pinned.fields, name: "string" } }] as const) {
+    assert.throws(() => defineRead({ ...pinned, ...change }));
+  }
+  const tid = "11111111-2222-3333-4444-555555555555";
+  const ids = { tenantId: tid, siteId: tid, webId: tid, listId: "22222222-2222-3333-4444-555555555555" };
+  const row = { id: "root", root: {}, folder: {}, parentReference: { driveId: "b!drive" }, sharepointIds: ids };
+  let change = {};
+  const { reader, grant, saved, urls } = fixture(t, [own, root], url => {
+    if (url.pathname === "/v1.0/me/drives") return Response.json({ value: ["personal", "drive", "other"].map(name =>
+      ({ id: "b!" + name, driveType: name === "personal" ? "personal" : "business", owner: { user: { id: "subject" } } })) });
+    assert.equal(url.pathname, "/v1.0/me/drive/root");
+    assert.deepEqual(Object.fromEntries(url.searchParams), { $select: rootChecks.join(",") });
+    return Response.json({ ...row, ...change });
+  });
+  grant.identity.tid = tid;
+  const [personal, drive, other] = (await reader.read(grant, own.operation.op, {})).items;
+  await assert.rejects(reader.read(grant, pinned.op, pinned.example), { code: "invalid_arguments" });
+  await assert.rejects(reader.read(grant, pinned.op, { driveId: personal?.id }), { code: "unavailable" });
+  assert.equal(urls.length, 1);
+  for (change of [{ shared: {} }, { root: null }, { parentReference: { driveId: "b!other" } },
+    { sharepointIds: { ...ids, tenantId: ids.listId } }]) {
+    await assert.rejects(reader.read(grant, pinned.op, { driveId: drive?.id }), { code: "provider_error" });
+  }
+  assert.equal(saved.size, 1);
+  change = {};
+  const page = await reader.read(grant, pinned.op, { driveId: drive?.id });
+  const input = { driveId: drive?.id, parentId: page.items[0]?.id };
+  const consumes = { driveId, parentId: { kind: "files.driveRoot", from: [pinned.op], parents: ["driveId"] } };
+  assert.match(String(input.parentId), referencePattern);
+  assert.doesNotMatch([...saved.values()].join(), /sharepointIds|22222222-2222/);
+  const proof = await reader.resolveChange(grant, consumes, input);
+  assert.equal(proof.roots.get("parentId"), rootEvidence(row, tid, "b!drive"));
+  assert.ok(proof.roots.has("parentId"));
+  assert.equal(proof.expiresAt, pageExpiry(page));
+  await assert.rejects(reader.resolveChange(grant, consumes, { ...input, driveId: other?.id }), { code: "invalid_arguments" });
+  grant.rights = [root.right];
+  assert.throws(() => proof.recheck(), { code: "unavailable" });
+});
