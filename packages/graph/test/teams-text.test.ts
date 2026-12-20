@@ -163,3 +163,24 @@ test("Teams settings require the private signed-in selector and an exact locale-
     assert.throws(() => defineRead({ ...locale, ...change }));
   }
 });
+
+test("user chat messages can never become an arbitrary user or delegated Inbox read", () => {
+  const spec = {
+    ...message, op: "teams.userMessage", teamsSelf: true, target: "users", path: "/users/{user-id}" + message.path,
+    operationId: "users.chats.GetMessages", consumes: {
+      chatId: { kind: "teams.chat", from: ["teams.chatViews"] },
+      messageId: { kind: "teams.userMessage", from: ["teams.userMessages"], parents: ["chatId"] },
+    },
+  } as const;
+  const identity = { oid: "52345678-1234-4123-8123-123456789abc", tid: "42345678-1234-4123-8123-123456789abc" };
+  const read = defineRead(spec);
+  assert.throws(() => read.plan(spec.example));
+  assert.throws(() => read.plan(spec.example, { ...identity, oid: "unverified" }));
+  assert.equal(read.plan(spec.example, identity).project(raw).text, "Hello you\nRead this.");
+  for (const change of [
+    { teamsSelf: undefined }, { teamsText: undefined }, { path: "/users/{user-id}/messages/{message-id}" },
+    { path: spec.path + "/content" }, { scope: "Mail.Read.Shared" }, { matchArgs: undefined },
+    { consumes: message.consumes }, { source: "Mail" }, { args: { ...spec.args, userId: "guid" } as const },
+    { fields: { ...spec.fields, webUrl: "string" } as const },
+  ]) assert.throws(() => defineRead({ ...spec, ...change }));
+});

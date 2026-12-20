@@ -116,12 +116,14 @@ test("unexpected verbs, parents, actions and documentation-only paths fail close
 test("reviewed read pairs preserve authority, projection and request shape across versions", () => {
   const reads = resolutions.filter(r => r.kind !== "excluded" && r.kind !== "alias" && r.effect === "read");
   const selected = reads.filter(r => r.kind === "selected");
-  assert.equal(selected.length, 49);
+  assert.equal(selected.length, 58);
   const stableOnly = ["teams.tags", "teams.tagMembers"];
   assert.equal(reads.length, selected.length * 2 - stableOnly.length);
   for (const route of selected) {
     assert.ok(route.kind === "selected");
-    const { kind, version, sourceId, reason, ...proof } = route;
+    const { kind, version, sourceId, reason, siblings, ...proof } = route;
+    if (proof.transportId === "teams.members") assert.deepEqual(siblings?.map(s => s.transportId), ["teams.members.select"]);
+    else assert.equal(siblings, undefined);
     assert.equal(kind, "selected");
     assert.equal(version, "v1.0");
     assert.ok(reason.length > 0);
@@ -132,6 +134,18 @@ test("reviewed read pairs preserve authority, projection and request shape acros
       assert.equal(proof.scope, "Presence.Read.All");
       assert.deepEqual(JSON.parse(proof.preconditions).consumes,
         { userId: { kind: "teams.participant", from: ["teams.chatMember"], global: true } });
+    } else if (proof.transportId === "teams.participantTeams") {
+      assert.equal(proof.path, "/users/{user-id}/joinedTeams");
+      assert.equal(proof.scope, "Team.ReadBasic.All");
+      assert.deepEqual(JSON.parse(proof.preconditions).consumes,
+        { userId: { kind: "teams.participant", from: ["teams.chatMember"], global: true } });
+    } else if (proof.transportId.startsWith("teams.user")) {
+      assert.ok(proof.path.startsWith("/users/{user-id}/chats/{chat-id}"));
+      const pre = JSON.parse(proof.preconditions);
+      assert.equal(pre.teamsSelf, true);
+      assert.equal(pre.args.userId, undefined);
+      assert.deepEqual(pre.consumes.chatId, { kind: "teams.chat", from: ["teams.chatViews"] });
+      assert.equal(proof.scope, proof.path.includes("/messages") ? "Chat.Read" : "Chat.ReadBasic");
     } else if (proof.transportId === "teams.myLocale") {
       assert.equal(proof.path, "/users/{user-id}/teamwork");
       assert.equal(proof.scope, "UserTeamwork.Read");

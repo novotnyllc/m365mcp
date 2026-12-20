@@ -34,11 +34,15 @@ export function validateLookup(spec: ReadSpec, authority: string, kind: string) 
 }
 
 export function sharedMailPolicy(spec: ReadSpec, bound: Set<string>) {
+  // validateTeams has already checked the exact route and signed-in account
+  // binding. Chat messages are not Outlook messages.
+  const chatMessages = spec.method === "GET" && spec.teamsSelf && spec.source === "Teams" &&
+    /^\/users\/\{user-id\}\/chats\/\{chat-id\}\/messages(?:\/|$)/.test(spec.path);
   const protectedKind = (kind?: string) => kind?.startsWith("mail.shared");
   if (!spec.op.startsWith("mail.shared.") && !protectedKind(spec.produces?.kind) &&
       !Object.values(spec.consumes ?? {}).some(rule => protectedKind(rule.kind)) &&
       !("sharedMailbox" in spec || "sharedMailboxMember" in spec) && spec.scope !== "Mail.Read.Shared" &&
-      !(spec.target === "users" && (/\/(?:mailfolders|messages)\b/i.test(spec.path) ||
+      !(spec.target === "users" && (!chatMessages && /\/(?:mailfolders|messages)\b/i.test(spec.path) ||
         spec.path === "/users" && spec.scope !== "User.ReadBasic.All" && !("sharedMember" in spec)))) return;
   requireSpec(spec.method === "GET" && spec.version === "v1.0" && spec.target === "users" &&
     !spec.skipTop && !spec.skipSelect && !spec.pagingKey && !spec.expandParent && spec.produces?.field === "id");

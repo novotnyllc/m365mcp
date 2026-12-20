@@ -682,7 +682,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (cells) checkCells(cells, row, args.address);
       if (spec.documentation === "chatmessage-list-hostedcontents" || spec.documentation === "chatmessagehostedcontent-get") checkHostedType(row);
       if (spec.method === "GET" && spec.teamsUser) tenantParticipant(row, identity?.tid);
-      if (op === "teams.myLocale" || op === "teams.associatedTeams" || op === "teams.myChatMembers") checkTeamsView(row, op);
+      if (spec.source === "Teams") checkTeamsView(row, op, identity?.tid);
       const item = fields.project(sharing ? sharingRow(row, sharing.status) : taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
       if (spec.method === "GET" && spec.tenantSite) {

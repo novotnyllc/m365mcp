@@ -398,8 +398,8 @@ const tag = {
 const tagPath = "/teams/{team-id}/tags/{teamworkTag-id}";
 const tagFields = { id: "id", displayName: "string", memberCount: "number" } as const;
 
-function hostedItem(parent: typeof chatMessage | typeof post | typeof reply,
-  issuer: "teams.chatHosted" | "teams.postHosted" | "teams.replyHosted") {
+function hostedItem(parent: typeof chatMessage | typeof post | typeof reply | typeof accountMessage,
+  issuer: "teams.chatHosted" | "teams.postHosted" | "teams.replyHosted" | "teams.userHosted") {
   return {
     ...get, ...parent, paging: "single", skipSelect: true, documentation: "chatmessagehostedcontent-get",
     args: { ...parent.args, hostedId: "id" }, ids: { ...parent.ids, "chatMessageHostedContent-id": "hostedId" },
@@ -548,5 +548,110 @@ export const heldTeamsReads: readonly ReadContract[] = [
     terms: "my Teams locale language region idioma región configuración regional Teams 言語 地域 設定",
     scope: "UserTeamwork.Read", path: "/users/{user-id}/teamwork", operationId: "users.GetTeamwork",
     documentation: "userteamwork-get", paging: "single", skipSelect: true, example: {}, fields: { locale: "string" },
+  }),
+];
+
+// These transports are held for offline catalog verification. A /users chat
+// route derives its user from the signed-in account. Its child references
+// stay separate from both the /me and the /chats authorities.
+const accountChat = {
+  ...get, ...myChat, target: "users", teamsSelf: true, skipSelect: true, scope: "Chat.ReadBasic", topic: "teams.chats",
+} as const;
+const accountMessage = {
+  ...accountChat, scope: "Chat.Read", args: chatMessage.args, ids: chatMessage.ids, example: chatMessage.example,
+  consumes: { ...myChat.consumes, messageId: { kind: "teams.userMessage", from: ["teams.userMessages"], parents: ["chatId"] } },
+} as const;
+const userPath = "/users/{user-id}/chats/{chat-id}";
+const userMessagePath = userPath + "/messages/{chatMessage-id}";
+
+export const familyTeamsReads: readonly ReadContract[] = [
+  defineRead({
+    ...get, ...joined, op: "teams.members.select", topic: "teams.membership",
+    label: { en: "Select a team member", es: "Seleccionar un miembro del equipo", ja: "チームのメンバーを選択" },
+    description: "List names to select a member in one team you joined. Microsoft requires access to team membership across your organization.",
+    terms: "select team member elegir miembro del equipo チーム メンバー 選択", scope: "TeamMember.Read.All",
+    path: "/teams/{team-id}/members", operationId: "teams.ListMembers", documentation: "team-list-members",
+    fields: { id: "id", displayName: textOrNull }, produces: { field: "id", kind: "teams.member" },
+  }),
+  defineRead({
+    ...get, ...joined, op: "teams.member", topic: "teams.membership",
+    label: { en: "Check a team member’s roles", es: "Consultar los roles de un miembro del equipo", ja: "チームメンバーの役割を確認" },
+    description: "Check one selected member’s name and roles in a team you joined. Microsoft requires access to team membership across your organization.",
+    terms: "team member roles guest owner roles miembro equipo invitado propietario チーム メンバー 役割",
+    scope: "TeamMember.Read.All", path: "/teams/{team-id}/members/{conversationMember-id}",
+    operationId: "teams.GetMembers", documentation: "team-get-members", paging: "single", skipSelect: true,
+    args: { ...joined.args, memberId: "id" }, ids: { ...joined.ids, "conversationMember-id": "memberId" },
+    consumes: { ...joined.consumes, memberId: { kind: "teams.member", from: ["teams.members.select"], parents: ["teamId"] } },
+    example: { ...joined.example, memberId: "selected" }, fields: { id: "id", ...memberFields },
+  }),
+  defineRead({
+    ...get, op: "teams.participantTeams", topic: "teams.membership", target: "users",
+    label: { en: "List a chat participant’s teams", es: "Listar los equipos de un participante del chat", ja: "チャット参加者の所属チームを一覧表示" },
+    description: "Show team names and archive status for a verified participant in your organization. This can reveal membership in teams you have not joined.",
+    terms: "participant joined teams membership participante equipos pertenencia チャット 参加者 所属チーム",
+    scope: "Team.ReadBasic.All", path: "/users/{user-id}/joinedTeams", operationId: "users.ListJoinedTeams",
+    documentation: "user-list-joinedteams", skipSelect: true, skipTop: true,
+    args: { userId: "guid" }, ids: { "user-id": "userId" },
+    consumes: { userId: { kind: "teams.participant", from: ["teams.chatMember"], global: true } },
+    example: { userId: "00000000-0000-4000-8000-000000000003" },
+    fields: { displayName: "string", isArchived: { nullable: "boolean" } },
+  }),
+  defineRead({
+    ...accountChat, op: "teams.userChat", paging: "single",
+    label: { en: "Check my chat type and dates", es: "Consultar el tipo y las fechas de mi chat", ja: "自分のチャットの種類と日時を確認" },
+    description: "Show the selected chat’s type, creation date and last update for your signed-in account.",
+    terms: "chat type created updated tipo fechas chat チャット 種類 作成 更新",
+    path: userPath, operationId: "users.GetChats", documentation: "chat-get",
+    fields: { id: "teamsChatId", chatType: "string", createdDateTime: textOrNull, lastUpdatedDateTime: textOrNull },
+  }),
+  defineRead({
+    ...accountChat, op: "teams.userChatMembers", skipTop: true,
+    label: { en: "Select a participant in my chat", es: "Seleccionar un participante de mi chat", ja: "自分のチャットの参加者を選択" },
+    description: "List names to select a participant in a chat for your signed-in account. Participants can include guests.",
+    terms: "chat select participant names elegir participante chat チャット 参加者 選択",
+    path: userPath + "/members", operationId: "users.chats.ListMembers", documentation: "chat-list-members",
+    fields: { id: "id", displayName: textOrNull }, produces: { field: "id", kind: "teams.userChatMember" },
+  }),
+  defineRead({
+    ...accountChat, op: "teams.userChatMember", paging: "single",
+    label: { en: "Check a participant’s roles in my chat", es: "Consultar los roles de un participante de mi chat", ja: "自分のチャットの参加者の役割を確認" },
+    description: "Check the selected participant’s name and roles in one chat for your signed-in account.",
+    terms: "chat participant roles roles participante chat チャット 参加者 役割",
+    path: userPath + "/members/{conversationMember-id}", operationId: "users.chats.GetMembers", documentation: "chat-get-members",
+    args: { ...myChat.args, memberId: "id" }, ids: { ...myChat.ids, "conversationMember-id": "memberId" },
+    consumes: { ...myChat.consumes, memberId: { kind: "teams.userChatMember", from: ["teams.userChatMembers"], parents: ["chatId"] } },
+    example: { ...myChat.example, memberId: "selected" }, fields: { id: "id", ...memberFields },
+  }),
+  defineRead({
+    ...accountChat, op: "teams.userMessages", scope: "Chat.Read",
+    label: { en: "Select a message in my chat", es: "Seleccionar un mensaje de mi chat", ja: "自分のチャットのメッセージを選択" },
+    description: "List message types and dates in one chat for your signed-in account. Microsoft requires access to chat messages.",
+    terms: "chat messages dates type mensajes fechas tipo チャット メッセージ 日時",
+    path: userPath + "/messages", operationId: "users.chats.ListMessages", documentation: "chat-list-messages",
+    pagingKey: "$skiptoken", matchArgs: { chatId: "chatId" }, fields: { id: "id", ...messageFields },
+    produces: { field: "id", kind: "teams.userMessage" },
+  }),
+  defineRead({
+    ...accountMessage, ...messageContent, op: "teams.userMessage",
+    label: { en: "Read a selected message in my chat", es: "Leer un mensaje seleccionado de mi chat", ja: "自分のチャットで選択したメッセージを読む" },
+    description: "Read one message’s text, dates, mention labels and attachment names and types for your signed-in account. Omit links and files.",
+    terms: "chat message mentions attachment names mensaje chat menciones adjuntos チャット 本文 メンション 添付",
+    path: userMessagePath, operationId: "users.chats.GetMessages", matchArgs: { chatId: "chatId" },
+  }),
+  defineRead({
+    ...accountMessage, ...hostedContent, op: "teams.userHosted",
+    label: { en: "List inline items in my chat message", es: "Listar elementos insertados en un mensaje de mi chat", ja: "自分のチャットメッセージの埋め込み項目を一覧表示" },
+    description: "List protected references to inline items in a selected message without downloading media. Microsoft requires access to chat messages.",
+    terms: "chat inline references elementos insertados chat チャット 埋め込み 項目",
+    path: userMessagePath + "/hostedContents", operationId: "users.chats.messages.ListHostedContents",
+    produces: { field: "id", kind: "teams.userHosted" },
+  }),
+  defineRead({
+    ...hostedItem(accountMessage, "teams.userHosted"), op: "teams.userHostedItem", topic: "teams.chats",
+    label: { en: "Check an inline item in my chat", es: "Comprobar un elemento insertado de mi chat", ja: "自分のチャットの埋め込み項目を確認" },
+    description: "Check that one inline item still exists in the selected message. Return its protected reference without downloading media.",
+    terms: "chat inline item check comprobar elemento insertado chat チャット 埋め込み 確認",
+    scope: "Chat.Read", path: userMessagePath + "/hostedContents/{chatMessageHostedContent-id}",
+    operationId: "users.chats.messages.GetHostedContents",
   }),
 ];
