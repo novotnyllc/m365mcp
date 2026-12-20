@@ -515,7 +515,10 @@ export function defineRead(descriptor: ReadSpec) {
   }) : undefined;
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
   const select = new Set(sharing?.select ?? deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
-  if (op === "tasks.planner.self.rosterPlans") select.add("container");
+  if (op === "tasks.planner.self.rosterPlans") {
+    select.delete("rosterId");
+    select.add("container");
+  }
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
   if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   const expandParent = spec.method === "GET" ? (termSet ? "parentGroup" : spec.expandParent) : undefined;
@@ -676,6 +679,10 @@ export function defineRead(descriptor: ReadSpec) {
       }
       if (planner) checkPlannerParent(planner, row, args);
       if (taskContainer) checkTaskContainer(taskContainer, row, args);
+      if (op === "tasks.planner.self.rosterPlans") {
+        row = { title: property(row, ["title"]), createdDateTime: property(row, ["createdDateTime"]),
+          rosterId: property(row, ["container", "containerId"]) };
+      }
       if (spec.method === "GET" && spec.customContactFolder && property(row, ["wellKnownName"]) !== null) {
         throw new GraphError("provider_error");
       }
@@ -698,7 +705,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (op === "teams.myLocale" || op === "teams.associatedTeams" || op === "teams.myChatMembers") checkTeamsView(row, op);
       const item = fields.project(sharing ? sharingRow(row, sharing.status) : taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
-      if (spec.method === "GET" && spec.taskSelf) projectTaskSelf(op, item, row);
+      if (spec.method === "GET" && spec.taskSelf) projectTaskSelf(op, item);
       if (spec.method === "GET" && spec.tenantSite) {
         const ids = property(row, ["sharepointIds"]);
         const [, site, web] = String(item.id).toLowerCase().split(",");

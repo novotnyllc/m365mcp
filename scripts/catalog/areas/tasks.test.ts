@@ -132,7 +132,7 @@ test("Tasks evidence binds every read to one primary and keeps alternate version
       assert.ok(["plannergroup-list-plans", "planneruser-get", "plannerplan-delta", "planneruser-list-plans_v2", "planneruser-list-tasks_v2", "teamschannelplanner-list-plans", "plannergroup-list-plans_v2", "teamschannelplanner-list-plans_v2",
         "plan-get", "plan-list-buckets", "plan-list-tasks", "task-get", "planneruser-list-mydaytasks", "plannergoal-get", "plannerplan-list-goals", "plannerplan-list-historyitems",
         "plannerbucket-delta", "plannerplan-getusagerights", "plannertask-delta", "plannertask-get", "planneruser-list-favoriteplans", "planneruser-list-recentplans", "plannertask-list-messages", "plannertaskdetails-get",
-        "planner-list-plans_v2", "planner-list-tasks_v2", "planneruser-list-rosterplans"].includes(primary.documentation));
+        "planner-list-plans_v2", "planner-list-tasks_v2", "planneruser-list-rosterplans", "plannerroster-list-plans"].includes(primary.documentation));
     }
   }
   for (const proof of resolutions) {

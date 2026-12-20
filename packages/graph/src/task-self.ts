@@ -1,5 +1,4 @@
 import type { ReadSpec } from "./contracts.ts";
-import { GraphError, object } from "./mail.ts";
 import { taskFields, taskLabel } from "./task-data.ts";
 
 // These are separate delegated selectors. A /users route never consumes a
@@ -118,6 +117,13 @@ const accountReads: readonly ReadSpec[] = [
     ...labels("My task attachment", "Adjunto de mi tarea", "自分のタスクの添付情報", "Check metadata and modification time for one attachment."),
   },
   {
+    ...todo, ...child("attachmentId", "attachmentBase-id", "attachment", "attachments"), op: "tasks.todo.self.attachmentText",
+    path: task + "/attachments/{attachmentBase-id}/$value", operationId: "users.todo.lists.tasks.GetAttachmentsContent",
+    documentation: "taskfileattachment-get", fields: { text: "string" }, paging: "single", binary: "todoText",
+    ...labels("My task attachment text", "Texto adjunto a mi tarea", "自分のタスクの添付テキスト",
+      "Read one untrusted UTF-8 plain text attachment up to 4 KiB. Reject links and markup."),
+  },
+  {
     ...planner, op: "tasks.planner.self.plans", path: root + "/planner/plans", operationId: "users.planner.ListPlans",
     documentation: "planneruser-list-plans", fields: plan,
     ...labels("Plans shared with me", "Planes compartidos conmigo", "自分と共有されたプラン", "Read basic plan titles and creation dates for your account."),
@@ -149,8 +155,9 @@ const accountReads: readonly ReadSpec[] = [
   },
   {
     ...planner, version: "beta", op: "tasks.planner.self.rosterPlans", path: root + "/planner/rosterPlans", operationId: "users.planner.ListRosterPlans",
-    documentation: "planneruser-list-rosterplans", skipTop: true, fields: plan,
-    ...labels("My roster plans", "Planes de mis listas de miembros", "参加中の名簿のプラン", "Read titles and creation times of plans in rosters you belong to."),
+    documentation: "planneruser-list-rosterplans", skipTop: true, fields: { ...plan, rosterId: "id" },
+    produces: { field: "rosterId", kind: "tasks.planner.roster" },
+    ...labels("My roster plans", "Planes de mis listas de miembros", "参加中の名簿のプラン", "Read plan titles and creation times for rosters you belong to. Select a roster to check its plans."),
   },
 ];
 
@@ -165,11 +172,15 @@ export function checkTaskSelf(spec: ReadSpec) {
   if (approved.get(spec.op) !== JSON.stringify(spec)) throw new Error("Invalid task account selector");
 }
 
-export function projectTaskSelf(op: string, item: Record<string, unknown>, row: unknown) {
+export function projectTaskSelf(op: string, item: Record<string, unknown>) {
+  if (op === "tasks.todo.self.attachment" || op === "tasks.todo.self.attachments") {
+    const type = item.contentType;
+    if (typeof type !== "string" || !/^[a-z0-9!#$^_.+-]+\/[a-z0-9!#$^_.+-]+$/i.test(type)) item.contentType = null;
+    const name = item.name;
+    if (typeof name === "string" && /[:/\\@?%&=#<>\p{Cc}\p{Cf}]/u.test(name.normalize("NFKC"))) item.name = null;
+  }
   if (op === "tasks.todo.self.reference" || op === "tasks.todo.self.references") {
     item.displayName = taskLabel(item.displayName);
     item.applicationName = taskLabel(item.applicationName);
   }
-  if (op === "tasks.planner.self.rosterPlans" &&
-      (!object(row) || !object(row.container) || row.container.type !== "roster")) throw new GraphError("provider_error");
 }

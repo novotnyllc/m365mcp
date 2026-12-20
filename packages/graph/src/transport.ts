@@ -490,7 +490,7 @@ export class MailReader {
     if (sharing && !sharing.status && before !== shareStamp) throw new GraphError("unavailable");
     if (verifyParent) await verifyParent(sendBoundGet);
     const data = verifyParent || member || verifyResource ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
-      await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call)) :
+      await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call), oid) :
       workbook ? await readWorkbook(step.url.href, proof, call => {
       recheck();
       if (Date.now() >= call.deadline) throw new GraphError("provider_error");

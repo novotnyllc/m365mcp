@@ -149,7 +149,30 @@ const filtered = { ...planner, ...noQuery } as const;
 const teamFilter = { args: joinedGroup.args, consumes: joinedGroup.consumes, example: joinedGroup.example };
 const planFilter = { args: inPlan.args, consumes: inPlan.consumes, example: inPlan.example };
 
+const inRoster = {
+  args: { rosterId: "id" }, ids: { "plannerRoster-id": "rosterId" },
+  consumes: { rosterId: { kind: "tasks.planner.roster", from: ["tasks.planner.self.rosterPlans"] } },
+  matchArgs: { "container.containerId": "rosterId" }, example: { rosterId: "00000000-0000-4000-8000-000000000001" },
+} as const;
+
 export const heldTaskReads: readonly ReadContract[] = [
+  defineRead({
+    ...planner, version: "beta", ...inRoster, op: "tasks.planner.rosterPlans", operationId: "planner.rosters.ListPlans",
+    path: "/planner/rosters/{plannerRoster-id}/plans", documentation: "plannerroster-list-plans",
+    fields: planSummary, skipTop: true,
+    label: { en: "List plans in a roster", es: "Ver planes de una lista de miembros", ja: "名簿に含まれるプラン一覧" },
+    description: "Read titles and creation times in one roster selected from your account. Member identities stay hidden.",
+    terms: "roster plans lista de miembros planes 名簿 プラン",
+  }),
+  defineRead({
+    ...planner, version: "beta", ...inRoster, ...noQuery, op: "tasks.planner.rosterDelta", documentation: "plannerplan-delta",
+    operationId: "beta:api/plannerplan-delta.md#GET /planner/rosters/{}/plans/delta",
+    path: "/planner/rosters/{plannerRoster-id}/plans/delta", pagingKey: "$skipToken",
+    fields: taskFields("rosterDelta"), taskData: "rosterDelta", produces: { field: "id", kind: "tasks.planner.deltaRosterPlan" },
+    label: { en: "Track roster plan changes", es: "Ver cambios en planes de una lista de miembros", ja: "名簿内のプランの変更" },
+    description: "Read plan changes in your selected roster. Each change must identify that roster. IDs are temporary.",
+    terms: "roster plan changes delta cambios planes 名簿 プラン 変更",
+  }),
   ...taskSelfSpecs().map(defineRead),
   defineRead({
     ...filtered, ...teamFilter, op: "tasks.planner.byOwner", operationId: "planner.ListPlans",

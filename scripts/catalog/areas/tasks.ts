@@ -325,7 +325,7 @@ export function assertEvidence(evidence: Evidence) {
       proof.documentation, proof.scope, proof.paging, proof.preconditions, proof.projection]));
   }
   assert.equal(createHash("sha256").update(JSON.stringify(checked.sort())).digest("hex"),
-    "83da6c881a1f84cdeb9e31f2c42d94f4a048e12bac0bb7c798b3607c3595aba5", "held Tasks route, model, scope or projection changed");
+    "062a2158968f2dcedfcb8f6563cfe70aad07fb13decc097a6af3d856179bddb2", "held Tasks route, model, scope or projection changed");
   const reviewed: string[] = [];
   for (const row of evidence.sources) {
     if (row.kind !== "operation" || row.topic !== "Tasks") continue;
@@ -453,6 +453,7 @@ const accountPairs = [
   ["users.todo.lists.tasks.ListLinkedResources", "Return filtered labels and source apps without destinations."],
   ["users.todo.lists.tasks.GetLinkedResources", "Verify the reference, task and list. Exclude external IDs and destinations."],
   ["users.todo.lists.tasks.ListAttachments", "Only attachment metadata for the account's selected task."],
+  ["users.todo.lists.tasks.GetAttachmentsContent", "Require all three account references and the original subject. Accept only complete bounded plain text."],
   ["users.todo.lists.tasks.GetAttachments", "Verify attachment, task and list. Return metadata only."],
   ["api/todotasklist-delta.md#GET /users/{}/todo/lists/delta", "Read list changes with Tasks.ReadWrite and a page preference of ten."],
   ["api/todotask-delta.md#GET /users/{}/todo/lists/{}/tasks/delta", "Require the selected account list, Tasks.Read and separate round and page state."],
@@ -469,7 +470,10 @@ export const resolutions: readonly Resolution[] = [
   selected("beta:users.planner.ListMyDayTasks", "Use My Day only for the grant subject. No authority over task changes."),
   selected("beta:users.planner.ListFavoritePlans", "Read the signed-in account's current favorite plan summaries without issuing plan selectors."),
   selected("beta:users.planner.ListRecentPlans", "Read only recent plan summaries for the signed-in identity, under a separate history choice."),
-  selected("beta:users.planner.ListRosterPlans", "Use the grant subject only. Verify roster containment and return only titles and creation times."),
+  selected("beta:planner.rosters.ListPlans", "Require a roster returned by the account membership list and recheck the container type and ID."),
+  selected("beta:api/plannerplan-delta.md#GET /planner/rosters/{}/plans/delta",
+    "Check the current roster type and ID on each change and removal. Require the same roster key in the continuation."),
+  selected("beta:users.planner.ListRosterPlans", "Use the grant subject only. Verify roster containment and seal containerId for roster plan reads only."),
   selected("v1.0:me.todo.ListLists", "Return ownership and sharing flags on the signed-in user's lists with Tasks.Read."),
   selected("v1.0:me.todo.GetLists", "Recheck a list from that collection by exact ID under the same account."),
   selected("v1.0:me.todo.lists.ListTasks", "Project only task summaries inside the selected list."),
