@@ -195,3 +195,204 @@ for (const [language, query, exact] of [
     for (const call of f.calls) assert.equal(new URL(call.url).searchParams.get("$top"), "4");
   });
 }
+
+test("per-source cursors bind the term, limit, source, generation and account even with a shared store", async t => {
+  const f = fixture(t, request => {
+    const url = new URL(request.url);
+    const next = url.searchParams.has("$skip");
+    const native = url.pathname.endsWith("/messages");
+    return Response.json({
+      value: [native ? message : { ...note, subject: next ? "Project" : "unrelated" }],
+      ...(!next && { "@odata.nextLink": request.url + "&$skip=1" }),
+    });
+  });
+  const grant = f.grant(mail.op, notes.op);
+  const first = await f.run(grant, { ...term, sources: [mail, notes] });
+  assert.deepEqual(first.items.map(i => i.op), [mail.op]);
+  assert.equal(first.complete, false);
+  assert.deepEqual(first.coverage.map(c => c.status), ["more", "more"]);
+  const [messagePage, notePage] = first.coverage;
+  assert.ok(notePage?.cursor && messagePage?.cursor);
+  assert.notEqual(notePage.cursor, messagePage.cursor);
+  assert.doesNotMatch(JSON.stringify(first), /https:|skip|@odata|binding/);
+  const args = { ...term, sources: [{ ...notes, cursor: notePage.cursor }] };
+  const invalid = [{ ...args, query: "other" }, { ...args, limit: 2 },
+    { ...args, sources: [{ ...notes, cursor: messagePage.cursor }] },
+    { ...args, sources: [{ ...notes, cursor: "x".repeat(30) }] }];
+  const wrapped = f.records.get(notePage.cursor);
+  assert.ok(wrapped);
+  const opened = JSON.parse(wrapped);
+  invalid.push({ ...args, sources: [{ ...notes, cursor: opened.cursor }] });
+  for (const changed of invalid) {
+    const result = await f.run(grant, changed);
+    assert.equal(result.coverage[0]?.error, "invalid_cursor");
+    assert.equal(result.complete, false);
+    assert.deepEqual(result.items, []);
+  }
+  for (const change of [
+    { identity: { ...grant.identity, tid: "other" } }, { identity: { ...grant.identity, oid: "other" } },
+    { clientId: "other" }, { generation: 2 }, { revision: 2 }, { lineage: "other" },
+    { rev: "new" }, { policyVersion: "new" },
+  ]) {
+    const result = await f.run({ ...grant, ...change }, args);
+    assert.equal(result.coverage[0]?.error, "invalid_cursor");
+    assert.deepEqual(result.items, []);
+  }
+  await assert.rejects(f.reader.read(grant, notes.op, { limit: 5 }, notePage.cursor), { code: "invalid_cursor" });
+  assert.equal(f.calls.length, 2);
+  const resumed = await f.run(grant, args);
+  assert.equal(resumed.complete, true);
+  assert.deepEqual(resumed.coverage, [{ op: notes.op, field: "subject", limit: 5, mode: "scan", continued: true, status: "end" }]);
+  assert.deepEqual(resumed.items.map(i => i.op), [notes.op]);
+  assert.equal(f.calls.length, 3);
+  assert.equal(new URL(f.calls[2]!.url).searchParams.get("$skip"), "1");
+  for (const damaged of [JSON.stringify({ ...opened, expiresAt: Date.now() - 1 }), "hidden malformed data"]) {
+    f.records.set(notePage.cursor, damaged);
+    const mixed = await f.run(grant, { ...term, sources: [...args.sources, { ...mail, cursor: messagePage.cursor }] });
+    assert.deepEqual(mixed.coverage.map(c => c.status), ["failed", "end"]);
+    assert.equal(mixed.complete, false);
+    assert.doesNotMatch(JSON.stringify(mixed), /hidden/);
+  }
+});
+
+test("simultaneous grants on one reader cannot mix hidden sources, hits, cursors or credentials", async t => {
+  const f = fixture(t, async request => {
+    const first = request.headers.get("Authorization") === "Bearer first";
+    await new Promise(resolve => setTimeout(resolve, first ? 2 : 1));
+    return Response.json({
+      value: [{ ...(first ? message : note), subject: first ? "project A" : "project B" }],
+      "@odata.nextLink": request.url + "&$skip=1",
+    });
+  });
+  const a = { ...f.grant(mail.op), lineage: "first" };
+  const b = { ...f.grant(notes.op), lineage: "second" };
+  const args = { ...term, sources: [mail, notes] };
+  const [one, two] = await Promise.all([f.run(a, args), f.run(b, args)]);
+  assert.deepEqual(one.items.map(i => [i.op, i.title]), [[mail.op, "project A"]]);
+  assert.deepEqual(two.items.map(i => [i.op, i.title]), [[notes.op, "project B"]]);
+  assert.doesNotMatch(JSON.stringify(one), /mail.notes|project B|first|second/);
+  assert.doesNotMatch(JSON.stringify(two), /mail.search|project A|first|second/);
+  assert.deepEqual(f.calls.map(c => [c.headers.get("Authorization"), new URL(c.url).pathname]), [
+    ["Bearer first", "/v1.0/me/messages"], ["Bearer second", "/v1.0/me/notes"],
+  ]);
+  const attempt = await f.run(b, { ...term, sources: [{ ...notes, cursor: one.coverage[0]?.cursor }] });
+  assert.equal(attempt.coverage[0]?.error, "invalid_cursor");
+  assert.equal(f.calls.length, 2);
+});
+
+test("revocation and cancellation prevent release and block further reads", async t => {
+  const controller = new AbortController();
+  let revoked = false;
+  let cancel = false;
+  const f = fixture(t, () => {
+    if (cancel) controller.abort();
+    else revoked = true;
+    return Response.json({ value: [message] });
+  });
+  const grant = f.grant(mail.op, notes.op);
+  grant.recheck = () => { if (revoked) throw Error("revoked"); };
+  const args = { ...term, sources: [mail, notes] };
+  await assert.rejects(f.run(grant, args), { message: "revoked" });
+  assert.equal(f.calls.length, 1);
+  revoked = false;
+  cancel = true;
+  await assert.rejects(f.run(grant, args, controller.signal), { name: "AbortError" });
+  assert.equal(f.calls[1]?.signal.aborted, true);
+  await assert.rejects(f.run(grant, args, controller.signal), { name: "AbortError" });
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.records.size, 0);
+});
+
+test("a changed grant during continuation lookup blocks dispatch and release", async t => {
+  const f = fixture(t, request => Response.json({ value: [note], "@odata.nextLink": request.url + "&$skip=1" }));
+  const g = f.grant(notes.op);
+  const result = await f.run(g, { ...term, sources: [notes] });
+  const cursor = result.coverage[0]?.cursor;
+  assert.ok(cursor);
+  const get = f.store.get;
+  f.store.get = async (lineage, id) => {
+    const value = await get(lineage, id);
+    g.recheck = () => { throw Error("revoked"); };
+    return value;
+  };
+  await assert.rejects(f.run(g, { ...term, sources: [{ ...notes, cursor }] }), { message: "revoked" });
+  assert.equal(f.calls.length, 1);
+});
+
+test("an oversized provider page and terminal incomplete native results cannot claim full coverage", async t => {
+  const f = fixture(t, () => Response.json({ value: [note, note] }));
+  const grant = f.grant(notes.op, mail.op);
+  const large = await f.run(grant, { ...term, limit: 1, sources: [notes] });
+  assert.equal(large.complete, false);
+  assert.deepEqual(large.items, []);
+  assert.equal(large.coverage[0]?.status, "failed");
+  const capped = await search(grant, {
+    async read() { return { items: [{ id: "native", subject: "project" + "💡".repeat(120) }], complete: false }; },
+  }, extraReads, f.store, { ...term, sources: [mail] });
+  assert.equal(capped.complete, false);
+  assert.equal(capped.coverage[0]?.status, "partial");
+  assert.equal(capped.coverage[0]?.cursor, undefined);
+  assert.equal(capped.items[0]?.truncated, true);
+  assert.equal(capped.items[0]?.title.isWellFormed(), true);
+  assert.equal(Array.from(capped.items[0]?.title ?? "").length, 96);
+});
+
+test("a protected file scan rejects remote aliases before matching or returning any links", async t => {
+  const f = fixture(t, request => Response.json({ value: new URL(request.url).pathname.endsWith("/drives") ?
+    [wireDrive] : [{ id: "secret", name: "project secret", remoteItem: { id: "hidden" }, size: 1,
+      parentReference: { driveId: wireDrive.id }, webUrl: "https://hidden.test" }] }));
+  const grant = f.grant(drives.op, root);
+  const driveId = (await f.reader.read(grant, drives.op, {})).items[0]?.id;
+  const args = { ...term, sources: [{ op: root, args: { driveId } }] };
+  const result = await f.run(grant, args);
+  assert.equal(result.coverage[0]?.error, "provider_error");
+  assert.deepEqual(result.items, []);
+  assert.doesNotMatch(JSON.stringify(result), /secret|hidden|https:|b!owner/);
+  const other = await f.run({ ...grant, lineage: "another" }, args);
+  assert.equal(other.coverage[0]?.error, "invalid_arguments");
+  assert.equal(f.calls.length, 2);
+});
+
+test("Teams and Excel keep their own selected producers and use the normal guarded session", async t => {
+  const op = "excel.worksheets.list";
+  const team = "teams.joined";
+  const channel = "teams.primaryChannel";
+  const book = {
+    id: "book", name: "project.xlsx", size: 1, eTag: "version", cTag: "content",
+    file: { mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+    parentReference: { driveId: wireDrive.id, id: "folder" },
+  };
+  const wireTeam = { id: "00000000-0000-4000-8000-000000000001", displayName: "hidden", isArchived: false };
+  const sheet = { id: "{00000000-0000-4000-8000-000000000001}", name: "project", position: 0, visibility: "Visible" };
+  const f = fixture(t, request => {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/joinedTeams")) return Response.json({ value: [wireTeam] });
+    if (path.endsWith("/primaryChannel")) return Response.json({
+      id: "19:primary@thread.tacv2", displayName: "Project channel", membershipType: "standard", webUrl: "hidden",
+    });
+    if (path.endsWith("/drives")) return Response.json({ value: [wireDrive] });
+    if (path.endsWith("/children")) return Response.json({ value: [book] });
+    if (path.endsWith("/book")) return Response.json(book);
+    if (path.endsWith("/createSession")) return Response.json({ id: "hidden-session", persistChanges: false }, { status: 201 });
+    if (path.endsWith("/closeSession")) return new Response(null, { status: 204 });
+    if (path.endsWith("/worksheets")) return Response.json({ value: [{ ...sheet, formulas: "hidden" }] });
+    throw Error("unexpected read");
+  });
+  const grant = f.grant(op, root, drives.op, team, channel);
+  const driveId = (await f.reader.read(grant, drives.op, {})).items[0]?.id;
+  const driveItemId = (await f.reader.read(grant, root, { driveId })).items[0]?.id;
+  const teamId = (await f.reader.read(grant, team, {})).items[0]?.id;
+  const args = { ...term, limit: 1, sources: [{ op, args: { driveId, driveItemId } }, { op: channel, args: { teamId } }] };
+  for (const stale of [f.grant(op, team), f.grant(op, root), f.grant(op, drives.op, channel)]) {
+    await assert.rejects(f.run(stale, args), { code: "unavailable" });
+  }
+  assert.equal(f.calls.length, 3);
+  const result = await f.run(grant, args);
+  assert.deepEqual(result.items.map(i => [i.op, i.title]), [[op, "project"], [channel, "Project channel"]]);
+  assert.equal(result.items.every(i => i.id.startsWith("ref_")), true);
+  assert.doesNotMatch(JSON.stringify(result), /hidden|thread|b!owner|session|formulas/);
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.coverage.map(c => c.status), ["partial", "end"]);
+  assert.deepEqual(f.dispatches, [drives.op, root, team, ...Array(5).fill(op), channel]);
+  assert.deepEqual(await f.calls[4]?.json(), { persistChanges: false });
+});
