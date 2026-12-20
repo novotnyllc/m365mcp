@@ -46,7 +46,13 @@ export function compileSelection(selection: Selection) {
     ...change.right,
     individualChoice: {
       label: change.operation.label,
-      impact: { en: change.guidance.consequence, es: translations.es.consequence, ja: translations.ja.consequence },
+      // These descriptions also appear when withdrawing permission. Keep
+      // the consequence tied to a later approval, never to the current form.
+      impact: {
+        en: "Each action needs separate approval. " + change.guidance.consequence,
+        es: "La acción requiere aprobación aparte. " + translations.es.consequence,
+        ja: "実行には別途承認が必要です。" + translations.ja.consequence,
+      },
     },
   }));
   const rights: readonly Right[] = Object.freeze([...mailRights, ...readChoices(reads),
