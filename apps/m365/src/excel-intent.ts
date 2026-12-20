@@ -36,7 +36,7 @@ const trig = [
   [/\b(?:cosecant|cosecante)\b|余割|コセカント/, 'csc'],
   [/\b(?:secant|secante)\b|正割|セカント/, 'sec'],
   [/\b(?:cotangent|cotangente|arccotangent|arcocotangente)\b|余接|コタンジェント/, 'cot'],
-  [/\b(?:tangent|tangente|arctan(?:gent)?|arcotangente)\b|正接|タンジェント/, 'tan'],
+  [/\b(?:tangent|tangente|arctan(?:gente?)?|arcotangente)\b|正接|タンジェント/, 'tan'],
   [/\b(?:cosine|coseno|arccos(?:ine)?|arcocoseno)\b|余弦|コサイン/, 'cos'],
   [/\b(?:sine|seno|arcsin(?:e)?|arcoseno)\b|正弦|サイン/, 'sin'],
 ] as const;
@@ -115,14 +115,14 @@ function concept(text: string): string | undefined {
     if (/sum|suma|級数|年数総和/.test(text)) return 'syd';
     if (/declining|decreciente|定率/.test(text)) return 'db';
   }
-  if (/\b(?:fractional dollar|decimal dollar|dolar fraccionario|dolar decimal|fractional price|decimal price)\b|分数表記|小数表記/.test(text)) {
+  if (/\b(?:fractional dollars?|decimal dollars?|dolar fraccionario|dolar decimal|fractional price|decimal price)\b|分数表記|小数表記/.test(text)) {
     return /to (?:a )?fraction|a fraccion|分数表記に/.test(text) ? 'dollarFr' : 'dollarDe';
   }
   if (/\b(?:interest|principal|interes|intereses|capital)\b|利息|元金/.test(text)) {
     const principal = /principal|capital|元金/.test(text);
     if (/cumulat|total paid|acumulad|累計|累積/.test(text)) return principal ? 'cumPrinc' : 'cumIPmt';
     if (/equal principal|fixed principal|capital constante|元金均等/.test(text)) return 'ispmt';
-    if (/payment|portion|paid|portion|pago|cuota|支払|返済/.test(text) && !/rate|tasa|利率/.test(text)) return principal ? 'ppmt' : 'ipmt';
+    if (/payment|portion|paid|pago|cuota|支払|返済/.test(text) && !/rate|tasa|利率/.test(text)) return principal ? 'ppmt' : 'ipmt';
   }
   if (/\b(?:number of (?:payment|period)|payment periods|numero de (?:pago|periodo))|支払回数|支払期間|返済回数/.test(text)) return 'nper';
   if (/\b(?:investment|inversion)\b|投資/.test(text) && /duration|periods|duracion|periodos|期間/.test(text)) return 'pduration';
@@ -136,6 +136,7 @@ function concept(text: string): string | undefined {
 
   if (/\b(?:to|a) (?:degrees|grados)\b|ラジアン.*度に|度数法/.test(text)) return 'degrees';
   if (/\b(?:to|a) (?:radians|radianes)\b|度.*ラジアン|弧度法/.test(text)) return 'radians';
+  if (/angle .*coordinates|angulo .*coordenadas|座標.*角度/.test(text)) return 'atan2';
   for (const [pattern, name] of trig) {
     if (!pattern.test(text)) continue;
     if (name === 'tan' && /two[ -]argument|two coordinates|[xy][, ]+[xy]|cuadrante|dos argumentos|座標|象限/.test(text)) return 'atan2';
@@ -157,7 +158,7 @@ function concept(text: string): string | undefined {
   if (/greater than or equal|mayor o igual|step function|funcion escalon|ステップ関数|しきい値以上/.test(text)) return 'geStep';
   if (/numbers? (?:are )?equal|equal numbers|test equality|numeros (?:son )?iguales|2数.*等し|数値.*等し/.test(text)) return 'delta';
   if (/sign of|signo de|符号/.test(text)) return 'sign';
-  if (/truncat|truncar|truncate|切り捨てて整数部|整数部分/.test(text)) return 'trunc';
+  if (/truncat|truncar|切り捨てて整数部|整数部分/.test(text)) return 'trunc';
   if (/nearest (?:lower )?integer|round down to an integer|entero inferior|整数に切り下げ/.test(text)) return 'int';
   if (/round|redonde|ceiling|floor|multiple|multiplo|丸め|切り上げ|切り下げ|切り捨て|四捨五入/.test(text)) {
     if (/\beven\b|\bpar\b|偶数/.test(text)) return 'even';
@@ -179,7 +180,7 @@ function concept(text: string): string | undefined {
 
 // Keep punctuation in identifiers. Never split an unknown formula name into
 // shorter function names (for example, LOG in an unsupported LOG.* name).
-function identify(raw: string) {
+export function excelIntent(raw: string) {
   const input = raw.normalize('NFKC').trim();
   const text = input.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC');
   const bare = text.replace(/^excel\.functions\./, '');
@@ -191,6 +192,7 @@ function identify(raw: string) {
   let named: string | undefined;
   for (const token of tokens) {
     const key = token.toLowerCase();
+    if (key === 'sin' && /\bsin +(?!\d)(?:leer|abrir|respuesta|enviar|asunto|archivos?|adjuntos?|tareas?|repeticion|conexion|cambios?)\b/.test(text)) continue;
     const name = names.get(key.replace(/^excel\.functions\./, ''));
     if (!name) continue;
     if (key.startsWith('excel.functions.') || /[._]/.test(key)) return { name, score: 96 };
@@ -201,6 +203,7 @@ function identify(raw: string) {
   if (meaning && Object.hasOwn(numericFunctions, meaning)) return { name: meaning, score: 80 };
   if (named) return { name: named, score: 88 };
   if (excel) {
+    if (/\bsin +(leer|abrir|enviar|respuesta|asunto|adjuntos?)\b/.test(text)) return;
     const match = /(?:\b(?:function|funcion|formula|calculate|calcular|excel) +([a-z0-9]+)\b|([a-z0-9]+) *関数)/.exec(text);
     const name = names.get(match?.[1] ?? match?.[2] ?? '');
     if (name) return { name, score: 88 };
@@ -210,7 +213,7 @@ function identify(raw: string) {
 export function scoreExcel(task: string, op: string): number {
   const prefix = 'excel.functions.';
   if (!op.startsWith(prefix) || !Object.hasOwn(numericFunctions, op.slice(prefix.length))) return 0;
-  const result = identify(task);
+  const result = excelIntent(task);
   if (!result) return 0;
   return op === prefix + result.name ? result.score : -1;
 }
