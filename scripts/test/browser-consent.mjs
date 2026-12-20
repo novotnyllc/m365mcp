@@ -205,6 +205,7 @@ async function connect(browser, send, microsoft, tid, { mode, right = "mail.read
       assert.equal(legs, 2);
       assert.equal(result.origin + result.pathname, issuer + "/oauth/callback");
       assert.match(await page.locator("body").innerText(), /temporarily_unavailable|invalid_request/);
+      await capture(page, "wrong-account");
       return;
     }
     assert.equal(result.origin + result.pathname, redirect_uri);
@@ -338,6 +339,7 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
       if (decision === "switch") {
         assert.ok(!(await page.locator("main").textContent()).includes(intentId));
         assert.match(await page.locator("body").innerText(), /invalid_request/);
+        await capture(page, "approval-wrong-account");
         return;
       }
       const text = await page.locator("main").textContent();
@@ -346,7 +348,12 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
       await verify(page);
       if (decision === "cancel") {
         const acknowledgment = await page.locator('input[name="acknowledgment"]').count();
-        await capture(page, prefix + (acknowledgment ? "acknowledgment" : "send-approval"));
+        const label = prefix + (acknowledgment ? "acknowledgment" : "send-approval");
+        await capture(page, label);
+        await page.locator('button[value="allow"]').scrollIntoViewIfNeeded();
+        await capture(page, label + "-confirm");
+      } else if (await page.getByRole("button", { name: "Update draft" }).isVisible()) {
+        await capture(page, "draft-approval");
       }
       // A copied confirmation token must fail in a different cookie jar.
       const csrf = await page.locator('input[name="csrf"]').inputValue();
@@ -357,6 +364,7 @@ test("Chromium consent and two same-name accounts through the M365 SQLite Worker
       await page.locator(`button[value="${decision}"]`).click();
       const result = await page.locator("body").innerText();
       if (decision === "cancel") await capture(page, prefix + "canceled");
+      if (result.includes("Completed")) await capture(page, "completed");
       if (result.includes("Not sent")) await capture(page, "stale");
       if (result.includes("Unknown")) await capture(page, "unknown");
       if (result.includes("Accepted")) await capture(page, "accepted");
