@@ -1,4 +1,4 @@
-import { clientName as codex, opaque, requireValid, type ClientName } from './clients.ts';
+import { clientName as codex, checkName, opaque, requireValid, type ClientName } from './clients.ts';
 import { localeFor, messages, type Messages } from './messages.ts';
 export { localeFor } from './messages.ts';
 import type { Identity } from './entra.ts';
@@ -282,11 +282,12 @@ function account(identity: Identity, language?: string | null, clientName?: Clie
     ${email ? '' : `<small class="check">${messages(language, clientName).checkAccount}</small>`}</div></div>`;
 }
 
-type Screen = {
-  clientName?: ClientName;
+type Screen = (
+  | { stage: 'start' | 'choices' | 'review' | 'confirm' | 'outcome'; clientName: ClientName }
+  | { stage: 'admin' | 'error'; clientName?: never }
+) & {
   name: string;
   subtitle?: BrokerOptions['subtitle'];
-  stage: 'start' | 'choices' | 'review' | 'confirm' | 'outcome' | 'admin' | 'error';
   title: string;
   content: string;
   identity?: Identity;
@@ -297,10 +298,11 @@ type Screen = {
   status?: number;
 };
 
-function progress({ stage, approval, language, clientName = codex }: Screen) {
+function progress({ stage, approval, language, clientName }: Screen) {
   const text = messages(language);
   if (stage === 'admin') return text.admin;
   if (stage === 'error') return text.unavailable;
+  requireValid(clientName === codex || clientName === checkName);
   if (stage === 'outcome') return escape(clientName);
   const step = stage === 'start' ? 1 : stage === 'review' ? 3 : 2;
   const total = approval ? 2 : 3;
