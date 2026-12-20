@@ -5,7 +5,7 @@ import { verifyRoutes } from "./eligibility-routes.ts";
 
 // Restrict only the named relationship. Neither the containing resource nor
 // an ordinary chat or channel with the same terminal property inherits it.
-type Restriction = "targetedReplies" | "preview" | "generalTags";
+type Restriction = "targetedReplies" | "preview" | "generalTags" | "personalBundle";
 const rules = new Map<string, { restriction: Restriction; parent: string; target?: string }>();
 const routes = new Map<string, string>();
 function add(restriction: Restriction, version: string, path: string, verbs: string, parent: string, target?: string) {
@@ -26,6 +26,13 @@ function collection(restriction: Restriction, version: string, path: string, par
 }
 
 for (const version of ["v1.0", "beta"]) {
+  const bundles = "/drives/{drive-id}/bundles";
+  const bundle = bundles + "/{driveItem-id}";
+  add("personalBundle", version, bundles, "GET POST", "drive", "driveItemCollectionResponse");
+  add("personalBundle", version, bundles + "/$count", "GET", "driveItemCollectionResponse");
+  add("personalBundle", version, bundle, "GET", "drive", "driveItem");
+  add("personalBundle", version, bundle + "/content", "GET PUT DELETE", "driveItem");
+  if (version === "beta") add("personalBundle", version, bundle + "/contentStream", "GET PUT DELETE", "driveItem");
   for (const chat of ["/chats/{chat-id}", "/me/chats/{chat-id}", "/users/{user-id}/chats/{chat-id}"]) {
     add("preview", version, chat + "/lastMessagePreview", "GET PATCH DELETE", "chat", "chatMessageInfo");
     const replies = chat + "/targetedMessages/{targetedChatMessage-id}/replies";
@@ -46,18 +53,26 @@ for (const team of ["/teams/{team-id}", "/groups/{group-id}/team",
   const tag = collection("generalTags", "beta", team + "/primaryChannel/tags", "channel", "teamworkChannelTag");
   collection("generalTags", "beta", tag + "/members", "teamworkChannelTag", "teamworkTagMember");
 }
-verifyRoutes(routes, "9f52c89f87a02f62a21560e856a7e95fddd5b600d1715915aceecaabfd544d2a");
+verifyRoutes(routes, "bada45d8444ac2dedb5e576b3370f16710ff56af9d0be49f429a0a51bf333cbb");
 
 export function restrictedNavigation(row: Source, input: Evidence, documented: ReadonlySet<string>) {
-  if (row.kind !== "operation" || row.topic !== "Teams" || row.documentation.length || row.scopes.length ||
+  if (row.kind !== "operation" || row.documentation.length || row.scopes.length ||
       !input.models || !input.resourcePages || !input.apiRequests) return;
   const rule = rules.get(row.version + " " + row.method + " " + row.path);
-  if (!rule || documented.has(requestKey(row.version, row.method + " " + row.path))) return;
+  if (!rule || row.topic !== (rule.restriction === "personalBundle" ? "Files" : "Teams") ||
+      documented.has(requestKey(row.version, row.method + " " + row.path))) return;
   const model = input.models.get(row.id);
   assert(model?.parent === "microsoft.graph." + rule.parent &&
     model.target === (rule.target && "microsoft.graph." + rule.target), "review navigation models " + row.id);
-  const { resource, api, exclusion } = platformEvidence(input, row);
+  const { resource, api, deniedApi, exclusion } = platformEvidence(input, row);
   switch (rule.restriction) {
+    case "personalBundle":
+      resource("drive", "Collection of [bundles][bundle] (albums and multi-select-shared sets of items). Only in personal OneDrive.");
+      resource("bundle", "The `bundles` collection on a [drive][] is of type [driveItem][], not `bundle`.");
+      deniedApi("bundle-list", "GET /drive/bundles");
+      deniedApi("bundle-get", "GET /drive/bundles/{}");
+      deniedApi("drive-post-bundles", "POST /drive/bundles");
+      return exclusion("The bundles relationship exists only on personal OneDrive. Bundle list, get and create deny delegated work accounts.");
     case "targetedReplies":
       resource("chat", "| targetedMessages | [targetedChatMessage](targetedchatmessage.md) collection");
       resource("targetedchatmessage", "|replies|[chatMessage](../resources/chatmessage.md) collection|" +

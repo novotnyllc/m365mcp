@@ -17,10 +17,16 @@ export function platformEvidence(input: Evidence, row: Source) {
     assert.deepEqual(input.pageScopes.get(key), scopes, "review permission evidence " + key);
     references.add(key);
   }
+  function deniedApi(slug: string, request: string) {
+    const key = row.version + ":api/" + slug + ".md";
+    assert(input.apiRequests?.get(key)?.has(request) && input.unsupported?.has(key) && input.pageScopes.get(key)?.length === 0,
+      "review explicit work-account denial " + key);
+    references.add(key);
+  }
   function exclusion(reason: string) {
     return { kind: "excluded" as const, reason, evidence: Array.from(references).join(", ") };
   }
-  return { resource, api, exclusion };
+  return { resource, api, deniedApi, exclusion };
 }
 
 // The stable store relationship explicitly requires a particular set ID.
