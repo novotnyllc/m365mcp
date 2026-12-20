@@ -16,41 +16,54 @@ export type Right = {
   requiresEligible?: string;
   // Protected references need one selected read producer per group.
   requiresAny?: readonly (readonly string[])[];
+  // Additional actions or permissions must each be explicitly selected.
+  requiresRights?: readonly string[];
 };
-function producer(right: Right) {
-  return right.effect === 'read' && right.mode === undefined && right.requiresEligible === undefined;
+
+function prerequisite(right: Right) {
+  return right.mode === undefined && right.requiresEligible === undefined;
 }
 
-// Start from independently reachable reads. A cycle alone never proves access.
+function producer(right: Right) {
+  return right.effect === 'read' && prerequisite(right);
+}
+
+// Start from independently reachable choices. A cycle alone never proves access.
 // An eligibility gate (such as a dormant program opt-in) is not a required selection.
 export function reachable<T extends Right>(rights: readonly T[], mode: 'eligible' | 'selected'): T[] {
+  const available = new Set<string>();
   const reads = new Set<string>();
   const ready = (right: Right) =>
     (mode === 'selected' || !right.requiresEligible || reads.has(right.requiresEligible)) &&
+    (!right.requiresRights || right.requiresRights.every(id => available.has(id))) &&
     (!right.requiresAny || right.requiresAny.every(group => group.some(id => reads.has(id))));
   let size;
   do {
-    size = reads.size;
+    size = available.size;
     for (const right of rights) {
-      if (producer(right) && !reads.has(right.id) && ready(right)) reads.add(right.id);
+      if (!prerequisite(right) || available.has(right.id) || !ready(right)) continue;
+      available.add(right.id);
+      if (producer(right)) reads.add(right.id);
     }
-  } while (size !== reads.size);
+  } while (size !== available.size);
   return rights.filter(ready);
 }
 
-// Group order and alternative order carry no authority. Missing producers in a
+// Group order and alternative order carry no authority. Missing rights in a
 // staged catalog are unavailable, never permission to bypass the requirement.
+function canonicalIds(ids: readonly string[], catalog: Map<string, Right>, accept: (right: Right) => boolean) {
+  requireValid(Array.isArray(ids) && ids.length && new Set(ids).size === ids.length);
+  for (const id of ids) {
+    requireValid(typeof id === 'string' && id.length && !/[\s\p{Cc}\p{Cf}]/u.test(id));
+    const right = catalog.get(id);
+    requireValid(!right || accept(right));
+  }
+  return Object.freeze([...ids].sort());
+}
+
 function dependencies(groups: NonNullable<Right['requiresAny']>, catalog: Map<string, Right>) {
   requireValid(Array.isArray(groups) && groups.length);
-  const sorted = Array.from(groups, group => {
-    requireValid(Array.isArray(group) && group.length && new Set(group).size === group.length);
-    for (const id of group) {
-      requireValid(typeof id === 'string' && id.length && !/[\s\p{Cc}\p{Cf}]/u.test(id));
-      const right = catalog.get(id);
-      requireValid(!right || producer(right));
-    }
-    return Object.freeze([...group].sort());
-  });
+  const sorted = Array.from(groups, group => canonicalIds(group, catalog, producer));
   return Object.freeze(sorted.sort((a, b) => {
     const left = JSON.stringify(a);
     const right = JSON.stringify(b);
@@ -166,18 +179,22 @@ export class Authority {
       env.ENTRA_OIDC_SUBJECT === undefined && Object.values(this.policy.tenants).every(t => !t.invited.length)));
     const catalog = new Map(options.rights.map(right => [right.id, right]));
     this.#catalog = options.rights.map(right => {
-      const { id, revision, effect, limits, mode, scopes, requiresEligible, requiresAny } = right;
+      const { id, revision, effect, limits, mode, scopes, requiresEligible, requiresAny, requiresRights } = right;
       requireValid(id && revision && effect && !this.#contracts.has(id));
       const contract = [revision, effect, limits, mode, scopes, options.baseScopes];
       const snapshot = { ...right, scopes: Object.freeze([...scopes]) };
       if (requiresEligible !== undefined) {
-        const prerequisite = catalog.get(requiresEligible);
-        requireValid(requiresEligible && prerequisite && producer(prerequisite) && requiresAny === undefined);
+        const gate = catalog.get(requiresEligible);
+        requireValid(requiresEligible && gate && producer(gate) && requiresAny === undefined && requiresRights === undefined);
         contract.push(requiresEligible);
       }
       if (requiresAny !== undefined) {
         snapshot.requiresAny = dependencies(requiresAny, catalog);
         contract.push(snapshot.requiresAny);
+      }
+      if (requiresRights !== undefined) {
+        snapshot.requiresRights = canonicalIds(requiresRights, catalog, item => item.id !== id && prerequisite(item));
+        contract.push({ requiresRights: snapshot.requiresRights });
       }
       this.#contracts.set(id, digest(JSON.stringify(contract)));
       return Object.freeze(snapshot);

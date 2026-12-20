@@ -132,3 +132,118 @@ test('Switching read producers immediately removes dependent access until the re
     else assert.equal(after.status, 401);
   }
 });
+
+function mixedRights() {
+  const remove = { ...read('mail.remove'), effect: 'write' };
+  const send = { ...read('mail.send', undefined, 'Send'), effect: 'send' };
+  const target = read('mail.messages.targets');
+  const unsubscribe = {
+    ...read('mail.unsubscribe', [[target.id]], 'Send'), effect: 'send',
+    requiresRights: ['mail.read', send.id, remove.id],
+  };
+  const recall = { ...read('mail.recall', [[target.id]]), effect: 'write', requiresRights: ['mail.read'] };
+  return [unsubscribe, recall, send, remove, read('mail.read'), target];
+}
+
+test('Mixed actions require the exact action, all local permissions and a reachable read producer', async t => {
+  const rights = mixedRights();
+  const f = setup(t, rights);
+  const selected = ids(rights).filter(id => id !== 'mail.recall');
+  for (const absent of selected.slice(1)) {
+    const incomplete = await f.review(selected.filter(id => id !== absent));
+    const html = await incomplete.clone().text();
+    assert.match(html, /data-stage="choices"/);
+    assert.match(html, /role="alert">Some actions require additional permissions/);
+    assert.ok(!html.includes('value="' + absent + '" checked'));
+    assert.equal((await f.consent(incomplete, [], 'cancel')).status, 303);
+  }
+  assert.equal(f.db.sql.exec("SELECT count(*) AS n FROM broker_records WHERE kind IN ('family','code')").one().n, 0);
+  const permissionsOnly = await f.connect(selected.slice(1));
+  const active = async pair => (await (await f.call(pair.access_token)).json()).rights;
+  assert.deepEqual(await active(permissionsOnly), selected.slice(1));
+  const all = await f.connect(selected);
+  assert.deepEqual(await active(all), selected);
+  const recall = await f.connect(['mail.recall', 'mail.read', 'mail.messages.targets']);
+  assert.deepEqual(await active(recall), ['mail.recall', 'mail.read', 'mail.messages.targets']);
+  let dispatched = false;
+  f.options.handle = async (_request, grant) => grant.dispatch('mail.unsubscribe', () => async () => {
+    dispatched = true;
+    return new Response('synthetic');
+  });
+  assert.equal((await f.call(permissionsOnly.access_token)).status, 400);
+  assert.equal(dispatched, false);
+  assert.equal((await f.call(all.access_token)).status, 200);
+  assert.equal(dispatched, true);
+});
+
+test('Mixed dependency metadata is canonical, policy-limited and cannot reactivate withdrawn authority', async t => {
+  const rights = mixedRights();
+  const f = setup(t, rights);
+  const before = await f.connect(ids(rights));
+  const get = async pair => (await f.call(pair.access_token)).json();
+  const current = await get(before);
+  rights[0].requiresRights.reverse();
+  f.restart();
+  assert.deepEqual(await get(before), current);
+  f.tenant.rights = ids(rights).filter(id => id !== 'mail.remove');
+  f.restart();
+  const restricted = await get(before);
+  assert.equal(restricted.eligible['mail.remove'], undefined);
+  assert.equal(restricted.eligible['mail.unsubscribe'], undefined);
+  assert.deepEqual(restricted.rights, ['mail.recall', 'mail.send', 'mail.read', 'mail.messages.targets']);
+  assert.equal((await f.review(['mail.unsubscribe'])).status, 400);
+  f.tenant.rights = ids(rights);
+  f.restart();
+  assert.deepEqual((await get(before)).rights, restricted.rights);
+  const fresh = await f.connect(ids(rights));
+  rights[3].revision = 'updated-removal';
+  f.restart();
+  rights[3].revision = '1';
+  f.restart();
+  assert.deepEqual((await get(fresh)).rights, restricted.rights);
+  const prior = await f.connect(ids(rights));
+  rights[0].requiresRights = ['mail.read', 'mail.send'];
+  f.restart();
+  assert.ok(!(await get(prior)).rights.includes('mail.unsubscribe'));
+});
+
+test('Approval loss propagates through mixed prerequisite chains. Pure cycles and missing prerequisites stay hidden', async t => {
+  const rights = mixedRights();
+  const chain = { ...read('chain'), effect: 'write', requiresRights: ['mail.unsubscribe'] };
+  const loop = { ...read('loop'), requiresRights: ['cycle'] };
+  const cycle = { ...read('cycle'), requiresAny: [['loop']] };
+  const missing = { ...read('missing'), requiresRights: ['unregistered'] };
+  const f = setup(t, [chain, loop, cycle, missing, ...rights]);
+  const pair = await f.connect([chain.id, ...ids(rights)]);
+  const before = await (await f.call(pair.access_token)).json();
+  assert.equal(before.eligible.chain, 'on');
+  for (const id of [loop.id, cycle.id, missing.id]) {
+    assert.equal(before.eligible[id], undefined);
+    assert.equal((await f.review([id])).status, 400);
+  }
+  f.tenant.approved = ['ReadWrite'];
+  f.restart();
+  const limited = await (await f.call(pair.access_token)).json();
+  assert.equal(limited.eligible.chain, 'admin-pending');
+  assert.equal((await f.review(['chain'])).status, 400);
+  assert.deepEqual(limited.rights, ['mail.recall', 'mail.remove', 'mail.read', 'mail.messages.targets']);
+  f.tenant.approved.push('Send');
+  f.restart();
+  const restored = await (await f.call(pair.access_token)).json();
+  assert.deepEqual(restored.rights, limited.rights);
+  assert.equal(restored.eligible.chain, 'off');
+});
+
+test('Invalid mixed prerequisite declarations cannot authorize a catalog', t => {
+  const f = fixture(t);
+  for (const bad of [null, [], 'read', [''], ['bad id'], [3], [['read']], ['send'], ['read', 'read']]) {
+    f.rights[2].requiresRights = bad;
+    assert.throws(() => f.restart());
+  }
+  f.rights[2].requiresRights = ['read'];
+  f.rights[2].requiresEligible = 'read';
+  assert.throws(() => f.restart());
+  delete f.rights[2].requiresEligible;
+  f.rights[0].mode = 'program';
+  assert.throws(() => f.restart());
+});
