@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { object } from "./mail.ts";
+import { documentMime } from "./documents.ts";
 import { identifiers } from "./projection.ts";
 
 export const fileChecks = ["id", "name", "size", "file", "folder", "package", "remoteItem", "parentReference",
@@ -11,12 +12,7 @@ export const fileStamp = z.strictObject({
 });
 export type FileStamp = z.infer<typeof fileStamp>;
 
-const types = {
-  text: "text/plain",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-};
+const types = { text: "text/plain", ...documentMime };
 const version = z.string().regex(/^[^\p{Cc}\p{Cs}]{1,512}$/u);
 function guid(value: unknown) {
   const result = identifiers.guid.safeParse(value);
