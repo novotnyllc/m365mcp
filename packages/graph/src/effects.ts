@@ -4,6 +4,7 @@ export type EffectReview = {
   title: string;
   fields: readonly { label: string; value: string }[];
   preconditions?: unknown;
+  expiresAt?: number;
   // Shared resource identity across grants, independent of client references and API version.
   target?: string;
 };
