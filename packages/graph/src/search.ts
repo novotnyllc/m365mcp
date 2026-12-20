@@ -95,7 +95,9 @@ function available(grant: GraphGrant, registered: readonly ReadContract[]) {
   }
   for (const [op, field] of columns) {
     const contract = contracts.get(op);
-    if (!contract || !enabled.has(op) || contract.right.revision !== sourceRevision ||
+    // Revision 2 requires a protected meeting reference from meetings.online.find.
+    const expectedRevision = op === "meetings.online.get" ? "2" : sourceRevision;
+    if (!contract || !enabled.has(op) || contract.right.revision !== expectedRevision ||
         contract.transport.method !== "GET") continue;
     const mode = contract.transport.paging === "single" ? "single" : "scan";
     sources.set(op, { op, mode, field, contract, right: contract.right, topic: contract.operation.topic });
