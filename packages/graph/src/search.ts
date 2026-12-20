@@ -1,0 +1,263 @@
+import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
+import { reachable, type Right } from "@m365mcp/broker/src/grants.ts";
+import { isReadContract, type ReadContract } from "./contracts.ts";
+import { GraphError, operations, plan, rights } from "./mail.ts";
+import type { CursorStore, GraphGrant, MailReader, Page } from "./transport.ts";
+
+// Search composes existing typed reads. Only these columns participate in local
+// matches. Adding a read to the registry alone never adds a search source.
+const columns = new Map([
+  ["calendar.personal.events", "subject"],
+  ["calendar.personal.namedEvents", "subject"],
+  ["calendar.personal.view", "subject"],
+  ["calendar.personal.namedView", "subject"],
+  ["excel.worksheets.list", "name"],
+  ["excel.tables.list", "name"],
+  ["files.drives.list", "name"],
+  ["files.drive.root.children.list", "name"],
+  ["files.drive.item.children.list", "name"],
+  ["mail.notes.list", "subject"],
+  ["meetings.online.get", "subject"],
+  ["onenote.notebooks", "displayName"],
+  ["onenote.notebookSections", "displayName"],
+  ["onenote.groupSections", "displayName"],
+  ["onenote.pages", "title"],
+  ["people.contacts.list", "displayName"],
+  ["people.contacts.inFolder", "displayName"],
+  ["sharepoint.lists.list", "name"],
+  ["sharepoint.pages.list", "title"],
+  ["tasks.todo.lists", "displayName"],
+  ["tasks.todo.tasks", "title"],
+  ["tasks.planner.assigned", "title"],
+  ["tasks.planner.myDay", "title"],
+  ["tasks.planner.planTasks", "title"],
+  ["tasks.planner.bucketTasks", "title"],
+  ["teams.primaryChannel", "displayName"],
+]);
+
+const revision = "1";
+const cursor = z.string().regex(/^[A-Za-z0-9_-]{22,128}$/);
+const source = z.strictObject({
+  op: z.string().min(1).max(128),
+  args: z.record(z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]*$/), z.string().max(514)).optional(),
+  cursor: cursor.optional(),
+});
+const request = z.strictObject({
+  query: z.string().min(1).max(256).meta({ maxLength: 128 }),
+  limit: z.int().min(1).max(5),
+  sources: z.array(source).min(1).max(4),
+});
+const continuation = z.strictObject({
+  type: z.literal("search-v1"), binding: z.string(), cursor, expiresAt: z.int(),
+});
+const ttl = 600_000;
+
+type Source = {
+  op: string;
+  topic: string;
+  right: Right;
+  field: string;
+  mode: "native" | "scan" | "single";
+  contract?: ReadContract;
+};
+
+function available(grant: GraphGrant, registered: readonly ReadContract[]) {
+  grant.recheck();
+  const contracts = new Map<string, ReadContract>();
+  for (const contract of registered) {
+    if (!isReadContract(contract) || contracts.has(contract.right.id) || contract.right.id === rights[0].id ||
+      operations.some(o => o.op === contract.right.id)) throw new GraphError("unavailable");
+    contracts.set(contract.right.id, contract);
+  }
+  const selected = new Map(grant.rights.map(right => [right.id, right]));
+  if (selected.size !== grant.rights.length) throw new GraphError("unavailable");
+  const catalog: Right[] = [rights[0], ...registered.map(c => c.right)];
+  const active = reachable(catalog.filter(right => {
+    const saved = selected.get(right.id);
+    return saved?.effect === "read" && saved.revision === right.revision && saved.limits === right.limits &&
+      right.scopes.every(scope => saved.scopes.includes(scope));
+  }), "selected");
+  const enabled = new Set(active.map(right => right.id));
+  const sources = new Map<string, Source>();
+  const mail = operations.find(o => o.op === "mail.search");
+  if (mail && enabled.has(mail.right)) {
+    sources.set(mail.op, { op: mail.op, topic: mail.topic, field: "subject", right: rights[0], mode: "native" });
+  }
+  for (const [op, field] of columns) {
+    const contract = contracts.get(op);
+    if (!contract || !enabled.has(op) || contract.transport.method !== "GET") continue;
+    const mode = contract.transport.paging === "single" ? "single" : "scan";
+    sources.set(op, { op, mode, field, contract, right: contract.right, topic: contract.operation.topic });
+  }
+  return { sources, active };
+}
+
+// Use the topic for display only. There is no independent search grant or JS
+// capability. Discovery must use the same runtime registration as execution.
+export function searchOperation(grant: GraphGrant, registered: readonly ReadContract[]) {
+  const { sources } = available(grant, registered);
+  const first = sources.values().next().value;
+  if (!first) return;
+  const { limit: _limit, ...args } = first.contract?.operation.example ?? {};
+  const result = "{items:{op:string,id:string,title:string,truncated:boolean,match:string}[]," +
+    "coverage:{op:string,mode:string,field:string,limit:number,continued:boolean,status:string,cursor?:string,error?:string}[],complete:boolean}";
+  const schema = z.toJSONSchema(request);
+  return {
+    op: "search.permitted", revision, effect: "read", topic: first.topic,
+    label: { en: "Search selected sources", es: "Buscar en fuentes seleccionadas", ja: "選択した情報源を検索" },
+    terms: "search across sources buscar en varias fuentes 横断検索",
+    signature: "search.permitted(query:string,limit:number,sources:{op:string,args?:object,cursor?:string}[]) -> " + result,
+    description: "Select 1–4 distinct reads. Supply their usual arguments except query and limit. " +
+      "Use 1–128 letters, digits, marks, spaces or .@_- with at least one letter or digit. " +
+      "Read one page of up to 1–5 rows per source, or one specified item. " +
+      "Scans match literal text in the listed field. Native search may match other permitted fields. " +
+      "Repeat the same query, limit and source args with that source’s cursor. " +
+      "Check each status (end, more, partial or failed). Only listed sources are covered. " +
+      "The search covers one specified target per operation, without following links or scanning nested content." +
+      (sources.has("mail.search") ? " Native mail matches sender, subject or body up to 1,000 results." : "") +
+      ([...sources.keys()].some(op => op.startsWith("excel.")) ?
+        " Workbook name scans open temporary unsaved sessions and cannot page. A full page is partial." : ""),
+    args: schema, result,
+    sources: [...sources.values()].map(({ op, mode, field }) => ({ op, mode, field })),
+    example: { query: "project", limit: 3, sources: [{ op: first.op, args }] },
+  } as const;
+}
+
+export type SearchOperation = NonNullable<ReturnType<typeof searchOperation>>;
+
+function prepare(raw: unknown, available: Map<string, Source>) {
+  const parsed = request.safeParse(raw);
+  if (!parsed.success) throw new GraphError("invalid_arguments");
+  const { query, limit, sources } = parsed.data;
+  // Share the native grammar, including the Unicode code point bound.
+  plan("mail.search", { query, limit });
+  const seen = new Set<string>();
+  const reads = sources.flatMap(({ op, args = {}, cursor }) => {
+    const entry = available.get(op);
+    if (!entry) return [];
+    if (seen.has(op) || Object.hasOwn(args, "limit") || Object.hasOwn(args, "query")) {
+      throw new GraphError("invalid_arguments");
+    }
+    seen.add(op);
+    const input = entry.mode === "single" ? args : { ...args, limit };
+    if (entry.contract) {
+      // Validate external references as handles. Only MailReader resolves them.
+      if (entry.contract.references) entry.contract.references.parse(input);
+      else entry.contract.plan(input);
+    } else if (Object.keys(args).length) throw new GraphError("invalid_arguments");
+    return [{ entry, cursor, input: entry.mode === "native" ? { query, limit } : input }];
+  });
+  if (!reads.length) throw new GraphError("unavailable");
+  return { query, limit, reads };
+}
+
+// The underlying Graph cursor binds the request URL. A local scan also needs
+// to bind its search term and the caller's exact protected arguments.
+function binding(grant: GraphGrant, entry: Source, query: string, limit: number, input: object) {
+  return createHash("sha256").update(JSON.stringify([
+    revision, grant.identity.tid, grant.identity.oid, grant.clientId, grant.lineage, grant.generation,
+    grant.revision, grant.rev, grant.policyVersion, entry.op, entry.right.revision, entry.right.limits,
+    entry.mode, entry.field, query, limit, Object.entries(input).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
+  ])).digest("base64url");
+}
+
+function resume(raw: string | undefined, binding: string) {
+  try {
+    const record = continuation.parse(raw && parseUniqueJSON(raw));
+    if (record.binding === binding && record.expiresAt > Date.now() && record.expiresAt <= Date.now() + ttl) {
+      return record.cursor;
+    }
+  } catch {
+    // Do not reveal parsing errors, stale records or provider cursors.
+  }
+  throw new GraphError("invalid_cursor");
+}
+
+const ranks = { exact: 0, prefix: 1, contains: 2, native: 3 };
+type Hit = { op: string; id: string; title: string; truncated: boolean; match: keyof typeof ranks };
+type Coverage = {
+  op: string; mode: Source["mode"]; field: string; limit: number; continued: boolean;
+  status: "end" | "more" | "partial" | "failed"; cursor?: string; error?: GraphError["code"];
+};
+
+function fold(value: string) {
+  return value.normalize("NFKC").toLowerCase();
+}
+
+function matches(entry: Source, page: Page, term: string) {
+  // Only projected rows reach this point. Keep IDs source-local, including
+  // opaque handles, and never infer identity from equal display text.
+  const hits = new Map<string, Hit>();
+  for (const item of page.items) {
+    const id = item.id;
+    const text = item[entry.field] ?? "";
+    if (typeof id !== "string" || typeof text !== "string") throw new GraphError("provider_error");
+    const title = fold(text);
+    const match = title === term ? "exact" : title.startsWith(term) ? "prefix" : title.includes(term) ? "contains" : "native";
+    if (match === "native" && entry.mode !== "native") continue;
+    const prior = hits.get(id);
+    if (prior && ranks[prior.match] <= ranks[match]) continue;
+    const prefix = Array.from(text).slice(0, 96).join("");
+    hits.set(id, { op: entry.op, id, title: prefix, truncated: prefix.length !== text.length, match });
+  }
+  return [...hits.values()];
+}
+
+export async function search(grant: GraphGrant, reader: Pick<MailReader, "read">, registered: readonly ReadContract[],
+  store: CursorStore, args: unknown, signal?: AbortSignal) {
+  function check() {
+    signal?.throwIfAborted();
+    grant.recheck();
+  }
+  check();
+  const { sources, active } = available(grant, registered);
+  const { query, limit, reads } = prepare(args, sources);
+  const scoped: GraphGrant = {
+    ...grant, rights: active, recheck: check,
+    dispatch(id, prepare) {
+      check();
+      return grant.dispatch(id, prepare);
+    },
+  };
+  const term = fold(query);
+  const items: Hit[] = [];
+  const coverage: Coverage[] = [];
+  for (const { entry, cursor: prior, input } of reads) {
+    check();
+    const { op, mode, field } = entry;
+    const info = { op, field, mode, limit: mode === "single" ? 1 : limit, continued: !!prior };
+    const key = binding(grant, entry, query, limit, input);
+    try {
+      const next = prior && resume(await store.get(grant.lineage, prior), key);
+      check();
+      const page = await reader.read(scoped, op, input, next, signal);
+      check();
+      if (page.items.length > info.limit) throw new GraphError("too_large");
+      const hits = matches(entry, page, term);
+      if (page.cursor) {
+        const expiresAt = Date.now() + ttl;
+        const value = JSON.stringify({ type: "search-v1", binding: key, cursor: page.cursor, expiresAt });
+        const token = await store.put(grant.lineage, value, expiresAt, check);
+        if (!cursor.safeParse(token).success) throw new GraphError("provider_error");
+        coverage.push({ ...info, status: "more", cursor: token });
+      } else {
+        // Non-paging workbook sessions cannot prove exhaustion at the row cap.
+        const capped = op.startsWith("excel.") && page.items.length === limit;
+        coverage.push({ ...info, status: page.complete && !capped ? "end" : "partial" });
+      }
+      items.push(...hits);
+    } catch (error) {
+      check();
+      if (!(error instanceof GraphError) || error.code === "unavailable") throw error;
+      coverage.push({ ...info, status: "failed", error: error.code });
+    }
+  }
+  check();
+  items.sort((a, b) => ranks[a.match] - ranks[b.match]);
+  const result = { items, coverage, complete: coverage.every(c => c.status === "end") };
+  if (Buffer.byteLength(JSON.stringify(JSON.stringify(result))) > 31_500) throw new GraphError("too_large");
+  return result;
+}

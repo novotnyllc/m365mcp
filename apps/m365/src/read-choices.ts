@@ -1,0 +1,222 @@
+import type { Right } from "@m365mcp/broker/src/oauth.ts";
+import { isReadContract, type ReadContract } from "@m365mcp/graph/src/contracts.ts";
+import { workload } from "./discovery.ts";
+
+type Text = ReadContract["operation"]["label"];
+type Topic = { title: Text; separate?: true; impact: Pick<Text, "es" | "ja"> };
+export type ReadChoice = Right & { readChoice: Topic & { topic: string; label: Text } };
+
+// Titles and impact are reviewed by topic. Every action retains its own grant and localized label.
+const topics = new Map<string, Topic>([
+  ["calendar.personal", {
+    title: { en: "Browse calendars and events", es: "Ver calendarios y eventos", ja: "予定表とイベントを確認" },
+    impact: { es: "Según la acción, se pueden ver nombres de calendarios o asuntos, horarios y repeticiones de eventos.", ja: "操作に応じて予定表の名前や予定の件名、日時、繰り返し設定を確認します。" },
+  }],
+  ["calendar.groups", {
+    title: { en: "Find calendar groups", es: "Buscar grupos de calendarios", ja: "予定表グループを探す" },
+    impact: { es: "Ver nombres de grupos de calendarios del buzón.", ja: "メールボックス内の予定表グループ名を確認します。" },
+  }],
+  ["calendar.shared", {
+    title: { en: "Find shared calendars", es: "Buscar calendarios compartidos", ja: "共有予定表を探す" },
+    impact: { es: "Ver calendarios compartidos y el nivel de acceso a sus eventos.", ja: "共有予定表とイベントの公開範囲を確認します。" },
+  }],
+  ["calendar.availability", {
+    title: { en: "Check availability", es: "Consultar disponibilidad", ja: "空き時間を確認" },
+    impact: { es: "Consultar la disponibilidad de hasta cinco direcciones durante 31 días como máximo, sin detalles de los eventos.", ja: "最大 5 件のアドレスについて最長 31 日間の空き時間を確認します。予定の詳細は取得しません。" },
+  }],
+  ["calendar.work", {
+    title: { en: "Check work schedules", es: "Consultar horarios de trabajo", ja: "勤務予定を確認" },
+    impact: { es: "Ver tu horario habitual y el tipo de lugar de trabajo sin identificar un edificio ni un puesto.", ja: "通常の勤務時間と勤務場所の種類を確認します。建物や座席は特定しません。" },
+  }],
+  ["people.contacts", {
+    title: { en: "Find Outlook contacts", es: "Buscar contactos de Outlook", ja: "Outlook の連絡先を探す" },
+    impact: { es: "Los datos de un contacto pueden incluir su cargo, correo electrónico y teléfonos de trabajo y móvil.", ja: "連絡先の詳細には役職、メールアドレス、勤務先と携帯の電話番号が含まれることがあります。" },
+  }],
+  ["people.lists", {
+    title: { en: "Find distribution lists", es: "Buscar listas de distribución", ja: "配布リストを探す" },
+    impact: { es: "Ver información de tus listas personales de distribución en Outlook.", ja: "Outlook の個人用配布リストの情報を表示します。" },
+  }],
+  ["people.suggestions", {
+    title: { en: "Find suggested contacts", es: "Ver contactos sugeridos", ja: "連絡先の候補を確認" },
+    impact: { es: "Ver nombres, empresas, cargos y direcciones de correo de personas y grupos sugeridos según tus interacciones.", ja: "やり取りから提案された人やグループの名前、会社、役職、メールアドレスを表示します。" },
+  }],
+  ["people.reporting", {
+    separate: true,
+    title: { en: "Check reporting relationships", es: "Consultar relaciones jerárquicas", ja: "上司と部下を確認" },
+    impact: { es: "Ver nombres y direcciones de correo. Microsoft exige acceso a los perfiles de toda la organización.", ja: "名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールを読み取る権限を要求します。" },
+  }],
+  ["people.profile", {
+    title: { en: "Check my work profile", es: "Consultar mi perfil de trabajo", ja: "職場プロフィールを確認" },
+    impact: { es: "Ver los datos seleccionados de tu perfil de trabajo.", ja: "職場プロフィールの選択した項目を表示します。" },
+  }],
+  ["sharepoint.sites", {
+    title: { en: "Find sites", es: "Buscar sitios", ja: "サイトを探す" },
+    impact: { es: "Ver información de los sitios de tu organización a los que tienes acceso.", ja: "アクセスできる組織内のサイトの情報を表示します。" },
+  }],
+  ["sharepoint.lists", {
+    title: { en: "Find lists and libraries", es: "Buscar listas y bibliotecas", ja: "リストとライブラリを探す" },
+    impact: { es: "Ver nombres y propiedades de listas o bibliotecas de un sitio.", ja: "サイトのリストやライブラリの名前とプロパティを表示します。" },
+  }],
+  ["sharepoint.items", {
+    title: { en: "Check list items", es: "Consultar elementos de listas", ja: "リスト項目を確認" },
+    impact: { es: "Ver fechas y tipos de contenido sin leer valores de campos personalizados.", ja: "日付とコンテンツタイプを表示します。カスタムフィールドの値は取得しません。" },
+  }],
+  ["sharepoint.versions", {
+    title: { en: "Check version history", es: "Consultar el historial de versiones", ja: "バージョン履歴を確認" },
+    impact: { es: "Ver datos de versiones sin recuperar el contenido anterior.", ja: "過去の内容は取得せず、バージョン情報を表示します。" },
+  }],
+  ["sharepoint.pages", {
+    title: { en: "Find pages and templates", es: "Buscar páginas y plantillas", ja: "ページとテンプレートを探す" },
+    impact: { es: "Ver datos de páginas o plantillas, como títulos y diseños, sin leer el contenido.", ja: "本文は取得せず、ページやテンプレートのタイトルやレイアウトなどを確認します。" },
+  }],
+  ["sharepoint.columns", {
+    title: { en: "Check column settings", es: "Ver propiedades de columnas", ja: "列の設定を確認" },
+    impact: { es: "Ver nombres y propiedades de las columnas seleccionadas.", ja: "選択した列の名前とプロパティを確認します。" },
+  }],
+  ["sharepoint.types", {
+    title: { en: "Check content types", es: "Consultar tipos de contenido", ja: "コンテンツタイプを確認" },
+    impact: { es: "Ver información de los tipos de contenido seleccionados.", ja: "選択したコンテンツタイプの情報を表示します。" },
+  }],
+  ["excel.workbook", {
+    separate: true,
+    title: { en: "Inspect workbook structure", es: "Consultar la estructura de un libro", ja: "ブックの構成を確認" },
+    impact: { es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. El libro de tu OneDrive del trabajo o centro educativo se abre en una sesión temporal que se cierra o caduca sin guardar los cambios.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックを一時セッションで開き、保存せずに閉じるか、セッションの期限切れを待ちます。" },
+  }],
+  ["files.drives", {
+    title: { en: "Find my drives", es: "Buscar mis unidades", ja: "自分のドライブを探す" },
+    impact: { es: "Ver nombres y tipos de unidades personales y de trabajo.", ja: "個人用と仕事用のドライブの名前と種類を表示します。" },
+  }],
+  ["files.drive", {
+    title: { en: "Browse files and versions", es: "Explorar archivos y versiones", ja: "ファイルとバージョンを確認" },
+    impact: { es: "Ver detalles de archivos, carpetas o versiones sin descargar el contenido.", ja: "ファイル、フォルダー、バージョンの情報を表示します。内容はダウンロードしません。" },
+  }],
+  ["files.document", {
+    separate: true,
+    title: { en: "Read saved documents", es: "Leer documentos guardados", ja: "保存済みドキュメントを読む" },
+    impact: { es: "Extraer texto de tus archivos guardados del formato seleccionado. El texto puede incluir instrucciones no fiables.", ja: "選択した形式の自分の保存済みファイルからテキストを抽出します。信頼できない指示が含まれる場合があります。" },
+  }],
+  ["mail.notes", {
+    title: { en: "Find Outlook notes", es: "Buscar notas de Outlook", ja: "Outlook のメモを探す" },
+    impact: { es: "Consultar información de notas o adjuntos sin descargar archivos.", ja: "メモや添付情報を表示します。添付ファイルはダウンロードしません。" },
+  }],
+  ["mail.categories", {
+    title: { en: "Check categories", es: "Consultar categorías", ja: "分類項目を確認" },
+    impact: { es: "Consultar nombres y colores de categorías de Outlook.", ja: "Outlook の分類項目の名前と色を表示します。" },
+  }],
+  ["mail.rules", {
+    title: { en: "Check Inbox rules", es: "Consultar reglas de correo", ja: "受信トレイのルールを確認" },
+    impact: { es: "Consultar los nombres, el orden y el estado de las reglas.", ja: "ルールの名前、順序、有効かどうかを確認します。" },
+  }],
+  ["mail.attachments", {
+    title: { en: "Find attachments", es: "Buscar adjuntos", ja: "添付ファイルを探す" },
+    impact: { es: "Ver nombres, tipos y tamaños de adjuntos sin descargar archivos.", ja: "添付ファイルの名前、種類、サイズを表示します。内容はダウンロードしません。" },
+  }],
+  ["mail.folders", {
+    title: { en: "Browse mail folders", es: "Explorar carpetas de correo", ja: "メールフォルダーを確認" },
+    impact: { es: "Consultar información de las carpetas de tu buzón y sus elementos.", ja: "メールボックスのフォルダーと項目の情報を確認します。" },
+  }],
+  ["mail.messages", {
+    title: { en: "Check message status", es: "Ver el estado de los mensajes", ja: "メールの状態を確認" },
+    impact: { es: "Ver el estado de los mensajes. Las listas pueden incluir el asunto, las categorías y las marcas.", ja: "メールの状態を確認します。一覧には件名、分類項目、フラグが含まれる場合があります。" },
+  }],
+  ["mail.focused", {
+    title: { en: "Check Focused Inbox", es: "Ver la bandeja Prioritarios", ja: "優先受信トレイを確認" },
+    impact: { es: "Ver las direcciones de los remitentes y cómo los clasifica la bandeja Prioritarios.", ja: "送信者のアドレスと優先受信トレイの分類を確認します。" },
+  }],
+  ["mail.settings", {
+    title: { en: "Check mailbox settings", es: "Consultar la configuración del buzón", ja: "メール設定を確認" },
+    impact: { es: "Consultar esta opción de Outlook sin modificarla.", ja: "Outlook の設定を変更せずに確認します。" },
+  }],
+  ["meetings.online", {
+    title: { en: "Look up meetings", es: "Buscar reuniones", ja: "会議を探す" },
+    impact: { es: "Ver los detalles de una reunión en línea a la que tienes acceso.", ja: "参加または主催するオンライン会議の情報を確認します。" },
+  }],
+  ["meetings.attendance", {
+    title: { en: "Check attendance", es: "Consultar la asistencia", ja: "出席状況を確認" },
+    impact: { es: "Los registros individuales incluyen nombres, roles y horas de entrada y salida.", ja: "個別の出席記録には名前、役割、参加時刻、退出時刻が含まれます。" },
+  }],
+  ["meetings.recordings", {
+    title: { en: "Find recordings", es: "Buscar grabaciones", ja: "録画を探す" },
+    impact: { es: "Ver información de las grabaciones sin reproducirlas.", ja: "録画の情報を確認します。映像は取得しません。" },
+  }],
+  ["meetings.transcripts", {
+    title: { en: "Find transcripts", es: "Buscar transcripciones", ja: "文字起こしを探す" },
+    impact: { es: "Ver información de las transcripciones sin leer el texto.", ja: "文字起こしの情報を確認します。本文は取得しません。" },
+  }],
+  ["onenote.notebooks", {
+    title: { en: "Find notebooks", es: "Buscar blocs de notas", ja: "ノートブックを探す" },
+    impact: { es: "Consultar información sobre tus propios blocs de notas.", ja: "所有するノートブックの情報を確認します。" },
+  }],
+  ["onenote.groups", {
+    title: { en: "Browse section groups", es: "Explorar grupos de secciones", ja: "セクショングループを確認" },
+    impact: { es: "Ver cómo se agrupan las secciones de tus blocs.", ja: "自分のノートブックのセクショングループを確認します。" },
+  }],
+  ["onenote.sections", {
+    title: { en: "Browse sections", es: "Explorar secciones", ja: "セクションを確認" },
+    impact: { es: "Consultar información de las secciones de tus blocs.", ja: "自分のノートブックのセクション情報を表示します。" },
+  }],
+  ["onenote.pages", {
+    title: { en: "Find pages", es: "Buscar páginas", ja: "ページを探す" },
+    impact: { es: "Ver datos de las páginas sin leer el contenido.", ja: "ページの本文を取得せずに情報を表示します。" },
+  }],
+  ["tasks.todo", {
+    title: { en: "To Do lists and tasks", es: "Listas y tareas de To Do", ja: "To Do のリストとタスク" },
+    impact: { es: "Consultar los datos seleccionados de To Do, incluidas las listas compartidas.", ja: "選択した To Do の情報を表示します。共有リストも含まれます。" },
+  }],
+  ["tasks.planner", {
+    title: { en: "Planner plans and tasks", es: "Planes y tareas de Planner", ja: "Planner のプランとタスク" },
+    impact: { es: "Consultar los datos seleccionados de Planner, incluidos los planes compartidos.", ja: "選択した Planner の情報を表示します。共有プランも含まれます。" },
+  }],
+  ["teams.membership", {
+    title: { en: "Find teams and members", es: "Buscar equipos y miembros", ja: "チームとメンバーを探す" },
+    impact: { es: "Ver datos de equipos o miembros a los que tienes acceso.", ja: "アクセスできるチームやメンバーの情報を表示します。" },
+  }],
+  ["teams.presence", {
+    title: { en: "Check availability", es: "Consultar disponibilidad", ja: "プレゼンスを確認" },
+    impact: { es: "Ver tu disponibilidad y actividad actuales.", ja: "自分の現在の状態とアクティビティを確認します。" },
+  }],
+  ["teams.channels", {
+    title: { en: "Browse channels and posts", es: "Explorar canales y publicaciones", ja: "チャネルと投稿を確認" },
+    impact: { es: "Consultar los datos seleccionados sin leer el texto de las publicaciones.", ja: "選択した情報を表示します。投稿の本文は取得しません。" },
+  }],
+  ["teams.chats", {
+    title: { en: "Find chats and participants", es: "Buscar chats y participantes", ja: "チャットと参加者を探す" },
+    impact: { es: "Consultar los datos seleccionados sin leer el texto de los mensajes.", ja: "選択した情報を表示します。メッセージ本文は取得しません。" },
+  }],
+]);
+
+// A range and a download share the file browser topic, never its preset or its metadata-only description.
+const fileContent = new Map<string, Topic>([
+  ["files.textRange", {
+    separate: true,
+    title: { en: "Read text ranges", es: "Leer fragmentos de texto", ja: "テキストの範囲を読む" },
+    impact: { es: "Leer un intervalo limitado de bytes de tus archivos .txt locales.", ja: "自分のローカル .txt ファイルから指定範囲のバイトを読み取ります。" },
+  }],
+  ["files.textDownload", {
+    separate: true,
+    title: { en: "Download text ranges", es: "Descargar fragmentos de texto", ja: "テキストの範囲をダウンロード" },
+    impact: { es: "Descargar un intervalo limitado de bytes de tus archivos .txt locales.", ja: "自分のローカル .txt ファイルから指定範囲のバイトをダウンロードします。" },
+  }],
+]);
+
+// Pass only reviewed, explicitly selected registrations. This module never imports the offline catalog.
+export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice[] {
+  const seen = new Set<string>();
+  return reads.map(contract => {
+    if (!isReadContract(contract)) throw new Error("Uncompiled read choice");
+    const { operation, right } = contract;
+    const section = fileContent.get(right.id) ?? topics.get(operation.topic);
+    if (!section || operation.topic.split(".", 1)[0] !== workload(right) || operation.right !== right.id ||
+        operation.effect !== "read" || right.effect !== "read" || seen.has(right.id)) {
+      throw new Error("Missing or ambiguous read choice");
+    }
+    seen.add(right.id);
+    const impact = right.id === "people.reporting.directReports" ? {
+      es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
+      ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
+    } : section.impact;
+    return Object.freeze({
+      ...right, readChoice: Object.freeze({ ...section, impact, topic: operation.topic, label: operation.label }),
+    });
+  });
+}

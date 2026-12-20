@@ -1,9 +1,10 @@
+import { PROGRAM_WASM_SHA256 } from "../src/program-version.ts";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { MailReader } from "@m365mcp/graph/src/transport.ts";
 import { rights } from "@m365mcp/graph/src/mail.ts";
-import { programs } from "../src/loader.ts";
+import { programs, ProgramFuelExhausted } from "../src/loader.ts";
 import { programRight } from "../src/program-policy.ts";
 
 const grant = {
@@ -17,33 +18,35 @@ const grant = {
 const input = { rev: grant.rev, code: "return {data:null}", reads: ["mail.list"] };
 const request = JSON.stringify({ op: "mail.list", args: {} });
 const result = '{"data":null}';
-const enabled = { PROGRAMS_VERIFIED: "true", PROGRAMS_MONTHLY_LIMIT: "5" };
+const enabled = { PROGRAMS_VERIFIED: PROGRAM_WASM_SHA256, PROGRAMS_MONTHLY_LIMIT: "5" };
 
 function fixture(t, execute, reader) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const sql = { exec: (q, ...args) => db.prepare(q).all(...args) };
-  const loads = [], disposed = [];
+  const storage = { sql, async sync() {} };
+  const loads = [], disposed = [], handles = [];
   const LOADER = {
     load(config) {
       loads.push({ config, ...sql.exec("SELECT used FROM program_budget")[0] });
-      return { getEntrypoint(name, options) {
+      return { [Symbol.dispose]() { handles.push("worker"); }, getEntrypoint(name, options) {
         assert.equal(name, undefined);
         assert.deepEqual(options, { limits: { cpuMs: 50, subRequests: 10 } });
-        return { run: read => Object.assign(execute(read), { [Symbol.dispose]() { disposed.push(true); } }) };
+        return { [Symbol.dispose]() { handles.push("guest"); }, run: (read, source) => Object.assign(execute(read, source), { [Symbol.dispose]() { disposed.push(true); } }) };
       } };
     },
   };
   const mail = reader ?? new MailReader(() => assert.fail("unexpected cursor"), sql);
-  const runner = (env = enabled) => programs(sql, { LOADER, ...env }, mail);
-  return { loads, disposed, runner, mail, sql };
+  const runner = (env = enabled) => programs(storage, { LOADER, ...env }, mail, () => ({ "main.js": "trusted" }));
+  return { loads, disposed, handles, runner, mail, sql, storage };
 }
 
 test("operator and grant gates precede reservation, admission survives restart", async t => {
-  const { runner, loads, disposed, sql } = fixture(t, async () => result);
+  const { runner, loads, disposed, handles, sql } = fixture(t, async () => result);
   const signal = new AbortController().signal;
   for (const env of [
-    {}, { ...enabled, LOADER: undefined }, { ...enabled, PROGRAMS_VERIFIED: "1" },
+    {}, { ...enabled, PROGRAMS_VERIFIED: "true" }, { ...enabled, PROGRAMS_VERIFIED: "0".repeat(64) },
+    { ...enabled, LOADER: undefined }, { ...enabled, PROGRAMS_VERIFIED: "1" },
     ...["", "0", "-1", "001", "1001", "1e1", 5].map(n => ({ ...enabled, PROGRAMS_MONTHLY_LIMIT: n })),
   ]) {
     const host = runner(env);
@@ -60,6 +63,7 @@ test("operator and grant gates precede reservation, admission survives restart",
   assert.equal(loads[0].used, 1);
   const { config } = loads[0];
   assert.equal(config.globalOutbound, null);
+  assert.deepEqual(config.modules, { "main.js": "trusted" });
   assert.deepEqual(config.env, {});
   assert.deepEqual(config.limits, { cpuMs: 50, subRequests: 10 });
   assert.ok(config.compatibilityFlags.includes("disallow_importable_env"));
@@ -72,6 +76,7 @@ test("operator and grant gates precede reservation, admission survives restart",
   await host.run(grant, input, signal);
   assert.deepEqual(loads.map(load => load.used), [1, 1]);
   assert.equal(disposed.length, 2);
+  assert.deepEqual(handles, ["guest", "worker", "guest", "worker"]);
 });
 
 test("the host rejects non-string RPC, duplicate keys, oversized pages and transport retries", async t => {
@@ -165,6 +170,7 @@ test("a late deadline timer cannot let a second program displace a pending read"
   const host = runner();
   const signal = new AbortController().signal;
   const first = assert.rejects(host.run(grant, input, signal), { code: "unavailable" });
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(outstanding.aborted, false);
   now += 5001;
   const contender = host.run({ ...grant, lineage: "other" }, input, signal);
@@ -175,4 +181,53 @@ test("a late deadline timer cannot let a second program displace a pending read"
   finish.resolve();
   await host.run(grant, input, signal);
   assert.deepEqual(loads.map(load => load.used), [1, 2]);
+});
+
+test("only an on-time trusted trap is fuel evidence and source travels as RPC data", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  for (const reason of ["fuel", "expired", "error", "empty"]) {
+    const { loads, runner } = fixture(t, async (_, source) => {
+      assert.equal(source, input.code);
+      if (reason === "expired") now += 5001;
+      if (reason === "error") throw Error("fuel");
+      return reason === "empty" ? "" : "fuel";
+    });
+    await assert.rejects(runner().run(grant, input, new AbortController().signal), error =>
+      error.code === "unavailable" && (error instanceof ProgramFuelExhausted) === (reason === "fuel"));
+    assert.deepEqual(loads[0].config.modules, { "main.js": "trusted" });
+  }
+});
+
+test("reservation sync precedes load and observes revocation, cancellation, expiry and write failure", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  for (const reason of ["valid", "revoke", "abort", "expired", "write failed", "sync threw"]) {
+    const confirmation = Promise.withResolvers();
+    const { runner, loads, storage, sql } = fixture(t, async () => result);
+    storage.sync = () => {
+      if (reason === "sync threw") throw Error();
+      return confirmation.promise;
+    };
+    const controller = new AbortController();
+    let valid = true;
+    const live = { ...grant, recheck() { if (!valid) throw Error(); } };
+    const host = runner();
+    const started = host.run(live, input, controller.signal);
+    assert.equal(sql.exec("SELECT used FROM program_budget")[0].used, 1);
+    assert.equal(loads.length, 0);
+    if (reason !== "sync threw") await assert.rejects(host.run(grant, input, controller.signal), { code: "throttled" });
+    if (reason === "revoke") valid = false;
+    if (reason === "expired") now += 5001;
+    if (reason === "abort") controller.abort();
+    if (reason === "write failed") confirmation.reject(Error());
+    else if (reason !== "abort") confirmation.resolve();
+    if (reason === "valid") await started;
+    else await assert.rejects(started, { code: "unavailable" });
+    confirmation.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(loads.length, reason === "valid" ? 1 : 0);
+    await assert.rejects(runner({ ...enabled, PROGRAMS_MONTHLY_LIMIT: "1" }).run(grant, input, new AbortController().signal),
+      { code: "throttled" });
+  }
 });

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
 import { extraChanges, extraReads } from "../packages/graph/src/registry.ts";
-import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, type Resolution } from "./catalog/resolution.ts";
+import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
 import { calendarEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
 import { reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
@@ -165,6 +165,8 @@ export function inventory(
       if (sink) {
         assert(parameters.every(p => typeof p === "string"), "invalid parameter evidence");
         const detail = object(operation);
+        if (grouped.length) pendingSources?.groupSchemas?.set(version + ":" + operationId,
+          sha256(JSON.stringify([detail.requestBody, detail.responses], canonical)));
         const url = object(detail.externalDocs ?? {}).url;
         const { version: retirement, removalDate, description } = object(detail["x-ms-deprecation"] ?? {});
         if (typeof url === "string" || typeof retirement === "string" || typeof removalDate === "string") {
@@ -282,6 +284,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
 
   const reads = trustedReads(extraReads);
   const transports = [...reads, ...trustedChanges(extraChanges, reads)];
+  verifyPrerequisites(transports);
   const available = new Set(resourcePages.keys());
   const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
   const resourceIds = new Set(resourceSources.map(s => s.id));
@@ -316,7 +319,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const rows: Row[] = [];
     const listing: object[] = [];
     const evidence: Evidence | undefined = mode && ["--families", "--coverage", "--resolutions", "--groups", "--provenance"].includes(mode)
-      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map() } : undefined;
+      ? { sources: [], pageScopes: new Map(), unsupported: new Set(), auxiliary: [], operationEvidence: new Map(), groupSchemas: new Map() } : undefined;
     const gaps: Gap[] = [];
     const results = versions.map(version => {
       const tableDir = join(dir, tables(version));

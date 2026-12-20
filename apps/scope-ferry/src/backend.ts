@@ -1,4 +1,5 @@
 import type { Grant, Right } from "@m365mcp/broker/src/oauth.ts";
+import type { Signals } from "@m365mcp/broker/src/signals.ts";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 
 export type BackendBindings = {
@@ -105,7 +106,8 @@ function validId(id: unknown) {
   return Number.isSafeInteger(id) || (typeof id === "string" && id.length <= 128);
 }
 
-export async function handle(request: Request, access: Access, backend: BackendBindings): Promise<Response> {
+export async function handle(request: Request, access: Access, backend: BackendBindings,
+  signals: Pick<Signals, "count">): Promise<Response> {
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
   if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(request.headers.get("Content-Type") ?? "")) {
     return new Response(null, { status: 415 });
@@ -161,9 +163,13 @@ export async function handle(request: Request, access: Access, backend: BackendB
   if (rpc.method === "tools/list") return only(fields) ? done({ tools: allowed.map(describe) }) : invalid();
   if (rpc.method !== method) return failure(id, -32601, "Method not found");
   const route = allowed.find(({ limits }) => limits.name === fields.name);
-  if (!route || !only(fields, "name", "arguments") || !matches(fields.arguments, route.limits.arguments)) return invalid();
+  if (!route || !only(fields, "name", "arguments") || !matches(fields.arguments, route.limits.arguments)) {
+    signals.count("backend_denied");
+    return invalid();
+  }
 
   const result = await forward(backend, access, route);
+  if (!result) signals.count("backend_failure");
   access.recheck();
   return result ? done(result) : failure(id, -32603, "Backend unavailable");
 }

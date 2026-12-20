@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { rights } from "@m365mcp/graph/src/mail.ts";
 import { MailReader } from "@m365mcp/graph/src/transport.ts";
+import { guestModules } from "../../apps/m365/src/guest-modules.ts";
 import { programs } from "../../apps/m365/src/loader.ts";
 import { mcp } from "../../apps/m365/src/mcp.ts";
 import { programRight } from "../../apps/m365/src/program-policy.ts";
@@ -29,7 +30,7 @@ export class Authority extends DurableObject {
       return id;
     },
   }), this.ctx.storage.sql);
-  runner = programs(this.ctx.storage.sql, this.env, this.reader);
+  runner = programs(this.ctx.storage, this.env, this.reader, guestModules);
   fetch(request) {
     return mcp(request, grant, this.reader, {}, undefined, this.runner);
   }

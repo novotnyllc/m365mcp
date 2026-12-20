@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Broker, type BrokerEnv } from "@m365mcp/broker/src/oauth.ts";
+import { Signals } from "@m365mcp/broker/src/signals.ts";
 import { Keyring } from "@m365mcp/broker/src/state.ts";
 import { baseScopes, rights } from "@m365mcp/graph/src/catalog.ts";
 import { signInProfile } from "@m365mcp/graph/src/profile.ts";
@@ -7,6 +8,7 @@ import { MailReader } from "@m365mcp/graph/src/transport.ts";
 import { acceptedSummary, choiceAssets, describeChoice, renderChoices, review, startSummary, subtitle } from "./consent.ts";
 import { cursors } from "./cursors.ts";
 import { effects } from "./effects.ts";
+import { guestModules } from "./guest-modules.ts";
 import { programs, type ProgramEnv } from "./loader.ts";
 import { programRight } from "./program-policy.ts";
 import { mcp, serverInfo } from "./mcp.ts";
@@ -20,13 +22,14 @@ export class M365Broker extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const { sql } = ctx.storage;
+    const signals = new Signals(ctx.storage);
     const keys = new Keyring(env, audience);
     const pages = cursors(sql, keys);
     const mail = new MailReader(grant => pages.store(grant, "mail"), sql);
-    const changes = effects(sql, keys, mail);
-    const runtime = programs(sql, env, mail);
+    const changes = effects(sql, keys, mail, [], signals);
+    const runtime = programs(ctx.storage, env, mail, guestModules);
     this.#broker = new Broker(ctx.storage, env, {
-      name: serverInfo.title, subtitle, startSummary,
+      signals, name: serverInfo.title, subtitle, startSummary,
       audience, baseScopes, renderChoices, choiceAssets, describeChoice, review,
       rights: runtime.enabled ? [...rights, programRight] : rights,
       profile: signInProfile,

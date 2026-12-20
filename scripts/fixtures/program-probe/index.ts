@@ -1,11 +1,12 @@
+import { PROGRAM_WASM_SHA256 } from "../../../apps/m365/src/program-version.ts";
 import { DurableObject } from "cloudflare:workers";
 import { Buffer } from "node:buffer";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { rights } from "@m365mcp/graph/src/mail.ts";
 import type { GraphGrant } from "@m365mcp/graph/src/transport.ts";
-import { programs } from "../../../apps/m365/src/loader.ts";
+import { guestModules } from "../../../apps/m365/src/guest-modules.ts";
+import { programs, ProgramFuelExhausted } from "../../../apps/m365/src/loader.ts";
 import { programRight } from "../../../apps/m365/src/program-policy.ts";
-import { calculation, cpu, positiveControl } from "./cpu.ts";
 import { simulatedReads } from "./reads.ts";
 
 type Env = { PROBE: DurableObjectNamespace<ProgramProbe>; PROBE_ORIGIN?: string; PROBE_SHA256?: string };
@@ -42,17 +43,27 @@ const grant: GraphGrant = {
   dispatch() { throw Error(); },
 };
 
+// The first two launches add a fixed native canary outside QuickJS. No target
+// URL or fetch is configured. A local workerd test independently tries egress.
+const nativeCanary = `
+  import Guest from "./trusted.js";
+  export default class extends Guest {
+    async run(read, source) {
+      if (globalThis.nativeMarker || Object.keys(this.env).length) throw Error();
+      globalThis.nativeMarker = true;
+      return super.run(read, source);
+    }
+  }
+`;
 const isolated = `
   const fresh = !globalThis.canary;
   globalThis.canary = true;
-  let blocked = false;
-  try { await fetch("https://blocked.invalid/"); }
-  catch (error) { blocked = error.message.includes("not permitted to access the internet"); }
-  let dynamic = false;
-  try { dynamic = Function("return true")(); } catch {}
-  return {data: fresh && blocked && !dynamic && typeof caches === "undefined" &&
+  return {data: fresh && typeof fetch === "undefined" && typeof WebAssembly === "undefined" &&
+    typeof eval === "undefined" && typeof Function === "undefined" && typeof caches === "undefined" &&
     typeof console === "undefined" && typeof env === "undefined" && typeof process === "undefined"};
 `;
+const work = (n: 6000 | 20000) => `for (let i = 0; i < ${n}; i++) n = (n + i) | 0;`;
+const page = 'if ((await read("mail.unread", {})).items.length !== 1) throw 0;';
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 export class ProgramProbe extends DurableObject<Env & { LOADER: WorkerLoader }> {
@@ -68,24 +79,27 @@ export class ProgramProbe extends DurableObject<Env & { LOADER: WorkerLoader }> 
     if (!this.env.LOADER) return new Response(null, { status: 503, headers });
 
     let attempts = 0;
-    let cpuCode: WorkerLoaderWorkerCode | undefined;
     const LOADER: WorkerLoader = {
       get() { throw Error(); },
       load: code => {
-        if (++attempts > 7) throw Error();
-        const source = code.modules["program.js"];
-        if (typeof source === "string" && source.includes(calculation)) cpuCode = code;
+        if (++attempts > 7 || code.globalOutbound !== null) throw Error();
+        if (attempts <= 2) {
+          const main = code.modules[code.mainModule];
+          if (typeof main !== "string") throw Error();
+          const modules = { ...code.modules, "trusted.js": main, [code.mainModule]: nativeCanary };
+          return this.env.LOADER.load({ ...code, modules });
+        }
         return this.env.LOADER.load(code);
       },
     };
     const mail = simulatedReads();
     const reads = mail.calls;
-    const config = { LOADER, PROGRAMS_VERIFIED: "true", PROGRAMS_MONTHLY_LIMIT: "6" };
-    const disabled = !programs(sql, { ...config, LOADER: undefined }, mail).enabled &&
-      !programs(sql, { ...config, PROGRAMS_VERIFIED: undefined }, mail).enabled &&
-      !programs(sql, { ...config, PROGRAMS_VERIFIED: "false" }, mail).enabled &&
-      !programs(sql, { ...config, PROGRAMS_MONTHLY_LIMIT: "0" }, mail).enabled;
-    const runner = programs(sql, config, mail);
+    const config = { LOADER, PROGRAMS_VERIFIED: PROGRAM_WASM_SHA256, PROGRAMS_MONTHLY_LIMIT: "7" };
+    const disabled = !programs(storage, { ...config, LOADER: undefined }, mail, guestModules).enabled &&
+      !programs(storage, { ...config, PROGRAMS_VERIFIED: undefined }, mail, guestModules).enabled &&
+      !programs(storage, { ...config, PROGRAMS_VERIFIED: "true" }, mail, guestModules).enabled &&
+      !programs(storage, { ...config, PROGRAMS_MONTHLY_LIMIT: "0" }, mail, guestModules).enabled;
+    const runner = programs(storage, config, mail, guestModules);
     const run = (code: string, signal = new AbortController().signal) =>
       runner.run(grant, { rev: grant.rev, code, reads: ["mail.unread"] }, signal);
     const fresh = () => run(isolated).then(result => result.data === true, () => false);
@@ -96,9 +110,9 @@ export class ProgramProbe extends DurableObject<Env & { LOADER: WorkerLoader }> 
       const controller = new AbortController();
       const before = reads.length;
       const start = Date.now();
+      mail.delayNext(cancel ? 400 : 5300);
       const stopped = run(`
         await read("mail.unread", {});
-        await new Promise(r => setTimeout(r, ${cancel ? 400 : 5300}));
         return {data: await read("mail.unread", {})};
       `, controller.signal).then(() => false, () => true);
       await sleep(200);
@@ -113,16 +127,24 @@ export class ProgramProbe extends DurableObject<Env & { LOADER: WorkerLoader }> 
     }
     const cancellation = await delayed(true);
     const deadline = await delayed(false);
-    const start = Date.now();
-    const appRejectedEarly = await run(calculation).then(() => false, () => Date.now() - start < 2500);
-    if (!cpuCode) return new Response(null, { status: 503, headers });
-    const native = await cpu(LOADER, cpuCode);
-    const recovered = await run(positiveControl).catch(() => undefined);
+    let fuelTimely = true;
+    async function exhausted(body: string) {
+      const start = Date.now();
+      const trapped = await run(`let n = 0; try { ${body} } catch {} ${page} return {data:n};`)
+        .then(() => false, error => error instanceof ProgramFuelExhausted);
+      const elapsed = Date.now() - start;
+      fuelTimely &&= trapped && elapsed >= 0 && elapsed < 2500;
+      return trapped;
+    }
+    const fuel = await exhausted(work(20000));
+    const resumed = reads.length;
+    const asyncFuel = await exhausted(work(6000) + page + work(6000)) && reads.length === resumed + 1;
+    const recovered = await run(`let n = 0; ${work(6000)} ${page} return {data:n};`).catch(() => undefined);
     const recovery = recovered?.coverage.complete === true && recovered.coverage.calls === 1;
-    const control = recovered?.data === -657812715;
+    const control = recovered?.data === 17997000;
     return Response.json({
-      disabled, first, second, cancellation, deadline, appRejectedEarly, ...native, recovery, control,
-      attempts: attempts === 7, reads: reads.length === 3 && reads.every(call => call.signal?.aborted),
+      disabled, first, second, cancellation, deadline, fuel, asyncFuel, fuelTimely, recovery, control,
+      attempts: attempts === 7, reads: reads.length === 4 && reads.every(call => call.signal?.aborted),
     }, { headers });
   }
 }
