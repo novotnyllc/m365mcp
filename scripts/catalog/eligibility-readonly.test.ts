@@ -131,3 +131,33 @@ test("a transcript stream proof checks the read-only property, parent and exact 
   input.apiRequests.set("beta:api/new-method.md", new Set(["PUT /users/{}/onlineMeetings/{}/transcripts/{}/content"]));
   assert.throws(() => eligibility(input), /contrary request/);
 });
+
+test("documented OneNote child posts cannot justify a container edit or disappear from review", () => {
+  const prefix = "/me/onenote/notebooks/{notebook-id}";
+  const source = { ...row, topic: "OneNote", path: prefix + "/sections/{onenoteSection-id}" };
+  const slugs = ["section-get", "section-post-pages", "section-list-pages", "section-copytonotebook", "section-copytosectiongroup"];
+  const methods = table + slugs.map(name => "|[Method](../api/" + name + ".md)|Section|Task.|").join("\n");
+  const page = "beta:api/section-post-pages.md";
+  const input = {
+    sources: [source], pageScopes: new Map(),
+    models: new Map([[source.id, { parent: "microsoft.graph.notebook", target: "microsoft.graph.onenoteSection" }]]),
+    resourcePages: new Map([
+      ["beta:resources/notebook.md", "## Relationships\n|sections|[onenoteSection](onenotesection.md) collection|Read-only.|"],
+      ["beta:resources/onenotesection.md", methods],
+    ]),
+    apiRequests: new Map([
+      ["beta:api/section-get.md", new Set(["GET /me/onenote/sections/{}"])],
+      ["beta:api/section-list-pages.md", new Set(["GET /me/onenote/sections/{}/pages"])],
+      [page, new Set(["POST /me/onenote/sections/{}/pages"])],
+      ["beta:api/section-copytonotebook.md", new Set(["POST /me/onenote/sections/{}/copyToNotebook"])],
+      ["beta:api/section-copytosectiongroup.md", new Set(["POST /me/onenote/sections/{}/copyToSectionGroup"])],
+    ]),
+  };
+  assert.equal(eligibility(input)[0]?.kind, "excluded");
+  for (const change of [{ method: "POST", path: prefix + "/sections" }, { method: "POST", path: source.path + "/pages" },
+    { method: "POST", path: source.path + "/copyToNotebook" }, { method: "DELETE", path: "/me/onenote/pages/{onenotePage-id}" }]) {
+    assert.equal(eligibility({ ...input, sources: [{ ...source, ...change }] })[0]?.kind, "pending");
+  }
+  input.apiRequests.set(page, new Set(["POST /me/onenote/sections"]));
+  assert.throws(() => eligibility(input), /changed OneNote child action/);
+});

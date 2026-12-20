@@ -11,6 +11,22 @@ function section(page: string, heading: string) {
   return matches[0].split(/\r?\n/).slice(1).map(line => line.trim()).filter(Boolean);
 }
 
+// The container Methods tables also cover child creation and copy actions.
+// Pin the destination of each supported POST and leave those actions alone.
+const noteActions = new Map([
+  ["notebook-getnotebookfromweburl", "/onenote/notebooks/GetNotebookFromWebUrl"],
+  ["notebook-post-sectiongroups", "/onenote/notebooks/{}/sectionGroups"],
+  ["notebook-post-sections", "/onenote/notebooks/{}/sections"],
+  ["notebook-copynotebook", "/onenote/notebooks/{}/copyNotebook"],
+  ["sectiongroup-post-sectiongroups", "/onenote/sectionGroups/{}/sectionGroups"],
+  ["sectiongroup-post-sections", "/onenote/sectionGroups/{}/sections"],
+  ["section-post-pages", "/onenote/sections/{}/pages"],
+  ["section-copytonotebook", "/onenote/sections/{}/copyToNotebook"],
+  ["section-copytosectiongroup", "/onenote/sections/{}/copyToSectionGroup"],
+  ["onenote-post-notebooks", "/onenote/notebooks"],
+  ["onenote-post-pages", "/onenote/pages"],
+]);
+
 function checkMethods(page: string, expected: readonly string[], source: Source, evidence: Evidence) {
   const rows = section(page.replace(/<!--[\s\S]*?-->/g, ""), "Methods");
   assert(/^\|\s*Method\s*\|/i.test(rows[0] ?? "") && /^\|[\s:|-]+$/.test(rows[1] ?? ""), "invalid Methods table");
@@ -25,7 +41,13 @@ function checkMethods(page: string, expected: readonly string[], source: Source,
     const key = source.version + ":api/" + slug + ".md";
     const requests = evidence.apiRequests?.get(key);
     assert(requests?.size, "missing method evidence " + key);
+    const child = noteActions.get(slug);
     for (const request of requests) {
+      if (child) {
+        assert(["PATCH", "DELETE"].includes(source.method ?? "") && request.startsWith("POST ") && request.endsWith(child),
+          "changed OneNote child action " + request);
+        continue;
+      }
       // Planner details can be updated in place. This cannot disprove PATCH
       // or creation, and applies only to a separately reviewed deletion.
       assert(request.startsWith("GET ") || (source.method === "DELETE" && slug.startsWith("planner") && request.startsWith("PATCH ")),
@@ -76,9 +98,12 @@ export function assertReadOnlyNavigation(evidence: Evidence, source: Source, exp
   const rows = section(owner, stream ? "Properties" : "Relationships").map(line => line.split("|").map(cell => cell.trim()))
     .filter(fields => fields[1] === property);
   const row = rows[0];
-  assert(rows.length === 1 && row?.[2] && /(?:^|\. )Read-only\.(?: |$)/.test(row[3] ?? ""), "missing read-only relationship " + property);
+  assert(rows.length === 1 && row?.[2] && /(?:^|\. +)Read-only\.(?: |$)/.test(row[3] ?? ""), "missing read-only relationship " + property);
   const type = /^\[([\w]+)\]\((?:\.\.\/resources\/)?([\w]+)\.md\)( collection)?$/.exec(row[2]);
-  assert(stream ? row[2] === "Stream" : type?.[1] === resource && type[2]?.toLowerCase() === slug &&
+  // Stable notebook and section group tables capitalize the link label.
+  const label = source.version === "v1.0" && ["notebook", "sectionGroup", "group"].includes(parent) &&
+    ["onenote", "sectionGroup", "onenoteSection"].includes(resource) ? resource.charAt(0).toUpperCase() + resource.slice(1) : resource;
+  assert(stream ? row[2] === "Stream" : type?.[1] === label && type[2]?.toLowerCase() === slug &&
     Boolean(type[3]) === (post || member), "changed relationship type " + property);
   checkMethods(page, methods, source, evidence);
 
