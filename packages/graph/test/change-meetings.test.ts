@@ -55,7 +55,7 @@ test("creating a standalone meeting sends only subject and UTC times and verifie
   assert.equal(review.fields.find(f => f.label === "Invitations")?.value, "None");
   assert.equal(calls.length, 0);
   set(() => Response.json({ ...meeting, id: "Created_1" }, { status: 201 }));
-  assert.deepEqual(await plan.prepare(review, "token")(), { status: "Completed" });
+  assert.equal((await plan.prepare(review, "token")()).status, "Completed");
   assert.deepEqual(calls.at(-1), { method: "POST", url: "https://graph.microsoft.com/v1.0/me/onlineMeetings",
     body: JSON.stringify({ subject: "Plan", ...when }) });
   for (const reply of [Response.json({ ...meeting, subject: "Other" }, { status: 201 }),
@@ -132,4 +132,40 @@ test("only creation and option changes exist; schedule edits, deletion and notif
   assert.equal(JSON.parse(options.transport.preconditions).sealedResult, undefined);
   assert.match(create.operation.result, /id\?:string/);
   assert.doesNotMatch(options.operation.result, /id\?/);
+});
+test("a verified creation returns a short-lived sealed reference usable only by the meeting lookup", async t => {
+  const { reader, grant, calls, set } = fixture(t);
+  const plan = create.plan(grant, { subject: "Plan", ...when }, reader);
+  const review = await plan.review();
+  set(() => Response.json({ ...meeting, id: "Created_1" }, { status: 201 }));
+  const before = Date.now();
+  const outcome = await plan.prepare(review, "token")();
+  assert.equal(outcome.status, "Completed");
+  assert.match(String(outcome.id), /^ref_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{22}$/);
+  assert.ok(outcome.referenceExpiresAt && outcome.referenceExpiresAt >= before + 599_000 && outcome.referenceExpiresAt <= Date.now() + 600_000);
+  assert.doesNotMatch(JSON.stringify(outcome), /Created_1|teams\.example/);
+  set(() => Response.json({ ...meeting, id: "Created_1" }));
+  const read = await reader.read(grant, "meetings.online.get", { meetingId: outcome.id });
+  assert.equal(new URL(calls.at(-1)?.url ?? "").pathname, "/v1.0/me/onlineMeetings/Created_1");
+  assert.equal(read.items.length, 1);
+  const count = calls.length;
+  for (const op of ["meetings.recordings.list", "meetings.transcripts.list", "meetings.attendance.reports"]) {
+    await assert.rejects(reader.read(grant, op, { meetingId: outcome.id }), { code: "invalid_arguments" }, op);
+  }
+  await assert.rejects(options.plan(grant, { meetingId: String(outcome.id), allowRecording: false }, reader).review(),
+    { code: "invalid_arguments" });
+  assert.equal(calls.length, count);
+});
+
+test("creation without the lookup rights, or with an unverified reply, returns no reference", async t => {
+  const { reader, grant, set } = fixture(t);
+  const limited = { ...grant, rights: grant.rights.filter(r => r.id !== "meetings.online.find") };
+  const plan = create.plan(limited, { subject: "Plan", ...when }, reader);
+  const review = await plan.review();
+  set(() => Response.json({ ...meeting, id: "Created_2" }, { status: 201 }));
+  assert.deepEqual(await plan.prepare(review, "token")(), { status: "Completed" });
+  const unverified = create.plan(grant, { subject: "Plan", ...when }, reader);
+  const approved = await unverified.review();
+  set(() => Response.json({ ...meeting, id: "Created_3", participants: { organizer: organizer.organizer } }, { status: 201 }));
+  assert.deepEqual(await unverified.prepare(approved, "token")(), { status: "Unknown" });
 });

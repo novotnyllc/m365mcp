@@ -222,7 +222,15 @@ export function defineMeetingChange(spec: MeetingChangeSpec) {
           if (create) {
             if (row.subject === body.subject && sameInstant(row.startDateTime, String(body.startDateTime)) &&
                 sameInstant(row.endDateTime, String(body.endDateTime)) && lead.id === grant.identity.oid.toLowerCase() &&
-                lead.attendees === 0) return { status: "Completed" };
+                lead.attendees === 0) {
+              // Only a verified creation may yield a sealed lookup reference, and only for meetings.online.get.
+              // Issuance failure never changes the verified outcome.
+              try {
+                return { status: "Completed", ...await reader.meetingResult(grant, row.id) };
+              } catch {
+                return { status: "Completed" };
+              }
+            }
           } else if (row.id === step.meetingId && Object.entries(changes).every(([key, value]) => row[key] === value)) {
             return { status: "Completed" };
           }
