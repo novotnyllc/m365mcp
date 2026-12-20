@@ -30,6 +30,10 @@ const onStep = {
     stepId: { kind: "tasks.todo.step", from: ["tasks.todo.checklist"], parents: ["todoListId", "todoTaskId"] } },
   preflight: { path: step, display: "displayName", operationId: "me.todo.lists.tasks.GetChecklistItems", documentation: "checklistitem-get" },
 } as const;
+const createInPlan = {
+  ...planner, ...create, ids: inPlan.ids, consumes: inPlan.consumes, parentField: "planId",
+  preflight: { path: plan, display: "title", operationId: "planner.GetPlans", documentation: "plannerplan-get" },
+} as const;
 const onPlannerTask = {
   ...planner, path: plannerTask, ids: inPlannerTask.ids, consumes: inPlannerTask.consumes,
   preflight: { path: plannerTask, display: "title", operationId: "planner.GetTasks", documentation: "plannertask-get" },
@@ -55,6 +59,18 @@ function planGuidance(consequence: string, verify: string) {
 }
 
 export const changes: readonly ChangeContract[] = [
+  defineChange({
+    ...todo, ...create, guard: "create", op: "tasks.todo.createList", path: "/me/todo/lists",
+    operationId: "me.todo.CreateLists", documentation: "todo-post-lists", fields: ["displayName"], ids: {}, consumes: {},
+    label: { en: "Create a To Do list", es: "Crear una lista de To Do", ja: "To Do リストを作成" },
+    terms: "create new list crear lista nueva 新しいリスト 作成", description: "Create an empty list in your To Do account.",
+    example: { displayName: "Planning" },
+    guidance: {
+      consequence: "Create one list in your To Do account. No tasks or sharing invitations will be added.",
+      changed: "Review the list name before requesting fresh approval.",
+      reconcile: "Open To Do and look for the new list by name. Do not create it again while the outcome is uncertain.",
+    },
+  }),
   defineChange({
     ...onList, ...edit, op: "tasks.todo.renameList", path: list,
     operationId: "me.todo.UpdateLists", documentation: "todotasklist-update", fields: ["displayName"],
@@ -136,6 +152,25 @@ export const changes: readonly ChangeContract[] = [
     terms: "rename plan título del plan プラン名", description: "Change the title of a shared basic Planner plan.",
     example: { ...inPlan.example, title: "Launch" },
     guidance: planGuidance("Rename the selected plan.", "check its current title."),
+  }),
+  defineChange({
+    ...createInPlan, op: "tasks.planner.createTask", path: "/planner/tasks",
+    operationId: "planner.CreateTasks", documentation: "planner-post-tasks", fields: ["title"],
+    label: { en: "Add a Planner task", es: "Agregar una tarea de Planner", ja: "Planner タスクを追加" },
+    terms: "add create task agregar crear tarea タスク追加 作成", description: "Add one task by title to a selected basic Planner plan.",
+    example: { ...inPlan.example, title: "Check estimates" },
+    guidance: planGuidance("Add one task to this plan without selecting any assignees.",
+      "look for the new task title in the selected plan to avoid a duplicate."),
+  }),
+  defineChange({
+    ...createInPlan, op: "tasks.planner.createBucket", path: "/planner/buckets",
+    operationId: "planner.CreateBuckets", documentation: "planner-post-buckets", fields: ["name"],
+    label: { en: "Add a Planner bucket", es: "Agregar un depósito de Planner", ja: "Planner バケットを追加" },
+    terms: "add create bucket board agregar crear depósito tablero バケット追加 作成",
+    description: "Add one named bucket to a selected basic Planner plan.",
+    example: { ...inPlan.example, name: "Next steps" },
+    guidance: planGuidance("Add one bucket to this plan without moving any tasks.",
+      "look for the new bucket name in the selected plan to avoid a duplicate."),
   }),
   defineChange({
     ...planner, ...conditional, op: "tasks.planner.renameBucket", path: bucket, ids: inBucket.ids, consumes: inBucket.consumes,

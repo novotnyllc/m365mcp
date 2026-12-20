@@ -12,6 +12,7 @@ import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { changes as taskChanges } from "@m365mcp/graph/src/changes/tasks.ts";
 import { changes as teamChanges } from "@m365mcp/graph/src/changes/teams.ts";
 import { reads as mailReads } from "@m365mcp/graph/src/reads/mail.ts";
+import { reads as taskReads } from "@m365mcp/graph/src/reads/tasks.ts";
 import { reads as teamReads } from "@m365mcp/graph/src/reads/teams.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
 import { renderApproval } from "../src/approval.ts";
@@ -397,7 +398,7 @@ test("additional changes require deliberate registration of an intact compiled c
   assert.throws(() => effectRegistry([])({}, rename.right.id, {}, reader), /unavailable/);
   assert.throws(() => effectRegistry([{ ...rename }]), /Uncompiled/);
   assert.throws(() => effectRegistry([rename, rename]), /Invalid change/);
-  assert.throws(() => effects(sql, keys, reader, [{ ...approvedChange(mailChanges[0]), scope: "shared" }]), /Invalid change scope/);
+  assert.throws(() => effects(sql, keys, reader, [{ ...approvedChange(mailChanges[0]), scope: "shared" }]), /Invalid root creation/);
   assert.throws(() => effects(sql, keys, reader, [{ ...sampleChange, scope: "personal" }]), /Invalid change scope/);
   assert.throws(() => effects(sql, keys, reader, [{ ...sampleChange, submitLabel: { ...label, ja: "" } }]), /Incomplete/);
 });
@@ -539,7 +540,7 @@ test("offline action copy is tied to the reviewed descriptor, never to the propo
   assert.equal(new Set(all.map(change => change.right.id)).size, all.length);
   assert.equal(mailChanges.length, 7);
   assert.equal(mailActions.length, 3);
-  assert.equal(taskChanges.length, 15);
+  assert.equal(taskChanges.length, 18);
   assert.equal(teamChanges.length, 16);
   assert.throws(() => approvedChange(rename), /Unreviewed/);
   assert.throws(() => approvedChange({ ...mailChanges[0] }), /Unreviewed/);
@@ -548,7 +549,7 @@ test("offline action copy is tied to the reviewed descriptor, never to the propo
   for (const { change, submitLabel, translations, scope } of selected) {
     const { op, label } = change.operation;
     assert.throws(() => effectRegistry([])({}, op, {}, null), /unavailable/);
-    assert.equal(scope, op.startsWith("mail.") ? "personal" : "shared");
+    assert.equal(scope, op.startsWith("mail.") || op === "tasks.todo.createList" ? "personal" : "shared");
     for (const lang of ["en", "es", "ja"]) {
       const guidance = lang === "en" ? change.guidance : translations[lang];
       assert.ok(guidance.reconcile.includes(change.operation.source));
@@ -585,13 +586,14 @@ test("a missing proof expiry fails closed on referenced targets", async t => {
   assert.ok(calls.every(request => request.method === "GET"));
 });
 
-test("only the two exact mailbox collection creates use a ten-minute review without a resource proof", async t => {
+test("only the three personal collection creates use a ten-minute review without a resource proof", async t => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   const creates = [...mailChanges, ...mailActions, ...taskChanges, ...teamChanges].filter(c => !c.requiresProof);
   assert.deepEqual(creates.map(c => [c.right.id, c.transport.method, c.transport.path, c.transport.scope]), [
     ["mail.folders.create", "POST", "/me/mailFolders", "Mail.ReadWrite"],
     ["mail.categories.create", "POST", "/me/outlook/masterCategories", "MailboxSettings.ReadWrite"],
+    ["tasks.todo.createList", "POST", "/me/todo/lists", "Tasks.ReadWrite"],
   ]);
   const { connect, f, calls, preview, row } = setup(t, [], creates.map(approvedChange));
   f.graph = async request => Response.json({ ...await request.clone().json(), id: "created" }, { status: 201 });
@@ -613,8 +615,42 @@ test("only the two exact mailbox collection creates use a ten-minute review with
     assert.equal((await account.propose(request, approved.intentId)).status, "Completed");
   }
   assert.deepEqual(calls.map(r => [r.method, new URL(r.url).pathname]), [
-    ["POST", "/v1.0/me/mailFolders"], ["POST", "/v1.0/me/outlook/masterCategories"],
+    ["POST", "/v1.0/me/mailFolders"], ["POST", "/v1.0/me/outlook/masterCategories"], ["POST", "/v1.0/me/todo/lists"],
   ]);
+});
+
+test("Planner creation distinguishes the selected plan from the new task or bucket and rechecks both rights and title", async t => {
+  const plans = taskReads.find(r => r.right.id === "tasks.planner.plans");
+  const task = "tasks.planner.createTask", bucket = "tasks.planner.createBucket", list = "tasks.todo.createList";
+  const selected = taskChanges.filter(c => [task, bucket, list].includes(c.right.id)).map(approvedChange);
+  const { connect, f, calls, preview } = setup(t, [plans], selected);
+  const plan = { id: "Plan012345678901234567890123", title: "Launch", createdDateTime: null };
+  f.graph = request => Response.json(new URL(request.url).pathname === "/v1.0/me/planner/plans" ? { value: [plan] } : plan);
+  const personal = await connect([list]);
+  for (const [op, child, labels] of [
+    [task, { title: "Draft" }, ["New task title", "Título de la nueva tarea", "新しいタスクのタイトル"]],
+    [bucket, { name: "Ideas" }, ["New bucket name", "Nombre del nuevo depósito", "新しいバケット名"]],
+  ]) {
+    const account = await connect([plans.right.id, op]);
+    const { items } = await account.read(plans.right.id, { limit: 5 });
+    const request = { op, args: { plannerPlanId: items[0].id, ...child } };
+    await assert.rejects(personal.propose(request), /unavailable/);
+    await assert.rejects(account.propose({ op: list, args: { displayName: "Personal" } }), /unavailable/);
+    const proposal = await account.propose(request);
+    for (const [index, lang] of ["en", "es", "ja"].entries()) {
+      const page = await preview(await account.propose(request, proposal.intentId), {}, lang);
+      const html = await page.clone().text();
+      assert.ok(html.includes(["Destination plan", "Plan de destino", "追加先のプラン"][index]));
+      assert.ok(html.includes(labels[index]) && html.includes(plan.title) && html.includes(plan.id));
+      if (op === bucket) assert.ok(html.includes(["Fixed sort hint", "Clave de orden fija", "並べ替え用の固定値"][index])
+        && html.includes("&quot; !&quot;"));
+      if (lang === "ja") {
+        plan.title += " changed";
+        assert.match(await (await f.consent(page)).text(), /Not sent/);
+      }
+    }
+  }
+  assert.ok(calls.every(request => request.method === "GET"));
 });
 
 test("typed completion and clearing fields cannot reinterpret user-provided titles", () => {

@@ -216,3 +216,66 @@ test("posting a Planner comment requires its own right and a current task review
     assert.equal(await post.text(), JSON.stringify({ content }));
   }
 });
+
+test("personal list creation has a fixed destination, one field and one attempt", async t => {
+  const { change, grant, calls, queue, todoListId } = await fixture(t);
+  const op = "todo.createList";
+  const args = { displayName: "Planning" };
+  const rights = grant.rights.filter(r => r.id !== "tasks." + op);
+  assert.throws(() => change(op, args, { ...grant, rights }), { code: "unavailable" });
+  for (const extra of [{ todoListId }, { isShared: true }, { account: "other" }, { path: "/other" }]) {
+    assert.throws(() => change(op, { ...args, ...extra }), { code: "invalid_arguments" });
+  }
+  for (const displayName of ["Planning", "Different"]) {
+    const action = change(op, args);
+    const review = await action.review();
+    assert.deepEqual(review.fields, [{ label: "Destination", value: "/me/todo/lists" },
+      { label: "New displayName", value: JSON.stringify(args.displayName) }]);
+    assert.equal(calls.length, 0);
+    queue.push(Response.json({ id: "newList", displayName }, { status: 201 }));
+    const send = action.prepare(review, "synthetic");
+    assert.deepEqual(await send(), displayName === args.displayName ? { status: "Completed", id: "newList" } : { status: "Unknown" });
+    await assert.rejects(send());
+    assert.equal(calls.length, 1);
+    const [request] = calls.splice(0);
+    assert.ok(request);
+    assert.equal(request.method, "POST");
+    assert.equal(request.url, "https://graph.microsoft.com/v1.0/me/todo/lists");
+    assert.deepEqual(await request.json(), args);
+  }
+});
+
+test("new Planner tasks and buckets use only a reviewed plan and check the receipt parent", async t => {
+  const { change, grant, calls, queue, plannerPlanId, plannerTaskId } = await fixture(t);
+  for (const bucket of [false, true]) {
+    const op = bucket ? "planner.createBucket" : "planner.createTask";
+    const field = bucket ? { name: "Estimates" } : { title: "Check estimates" };
+    const args = { plannerPlanId, ...field };
+    const rights = grant.rights.filter(r => r.id !== "tasks." + op);
+    assert.throws(() => change(op, args, { ...grant, rights }), { code: "unavailable" });
+    for (const extra of [{ planId: "Other" }, { bucketId: "Other" }, { plannerPlanId: plan.id }, { orderHint: " !" }, { assignments: {} }]) {
+      assert.throws(() => change(op, { ...args, ...extra }), { code: "invalid_arguments" });
+    }
+    await assert.rejects(change(op, { ...args, plannerPlanId: plannerTaskId }).review());
+    assert.equal(calls.length, 0);
+    for (const planId of [plan.id, "Other"]) {
+      queue.push(current(plan), Response.json({ id: "newItem", planId, ...field }, { status: 201 }));
+      const action = change(op, args);
+      const review = await action.review();
+      assert.deepEqual(review.fields.map(f => f.label), ["plannerPlanId", "Current title",
+        ...(bucket ? ["New name", "New orderHint"] : ["New title"]), "Concurrency"]);
+      const send = action.prepare(review, "synthetic");
+      assert.deepEqual(await send(), planId === plan.id ? { status: "Completed", id: "newItem" } : { status: "Unknown" });
+      await assert.rejects(send());
+      assert.equal(calls.length, 2);
+      const [get, post] = calls.splice(0);
+      assert.ok(get && post);
+      const root = "https://graph.microsoft.com/v1.0/planner/";
+      assert.equal(decodeURIComponent(get.url), root + "plans/" + plan.id + "?$select=id,title");
+      assert.equal(get.method, "GET");
+      assert.equal(post.url, root + (bucket ? "buckets" : "tasks"));
+      assert.equal(post.method, "POST");
+      assert.deepEqual(await post.json(), { planId: plan.id, ...field, ...(bucket && { orderHint: " !" }) });
+    }
+  }
+});
