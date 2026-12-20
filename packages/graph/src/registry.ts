@@ -42,7 +42,7 @@ import { driveWorkbookSpecs } from "./workbook-drive.ts";
 const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
 const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textCalculations];
 const membershipChecks = new Set(["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess"]);
-const pendingReads: readonly ReadContract[] = [
+const directReads: readonly ReadContract[] = [
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
   ...ownerReads,
   ...photoReads, ...personalPeopleReads,
@@ -50,6 +50,12 @@ const pendingReads: readonly ReadContract[] = [
   ...heldTaskReads,
   ...calendarDeltaReads, ...selfCalendarReads,
 ];
+
+// Redirect targets need separate proof. New Teams scopes need a distinct
+// tenant consent review before they become candidates.
+const pendingReads = directReads.filter(({ right }) =>
+  right.id === "files.owner.me.textDownload" || right.id === "files.owner.users.textDownload" ||
+  right.scopes.includes("TeamworkSection.Read") || right.scopes.includes("UserTeamwork.Read"));
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [
@@ -67,7 +73,7 @@ const candidates: readonly ReadContract[] = [
 // Explicit catalog evidence only. Runtime grants are selected independently.
 export const evidenceReads: readonly ReadContract[] = Object.freeze([
   ...calendar, ...excel, ...files, driveRootGet, rootByName, ...officeReads, ...mail, memberLookup, ...sharedInboxReads,
-  ...meetings, ...eventReadContracts, ...onenote, ...people, ...sharepoint, ...tasks, ...teams, ...candidates, ...pendingReads,
+  ...meetings, ...eventReadContracts, ...onenote, ...people, ...sharepoint, ...tasks, ...teams, ...candidates, ...directReads,
 ]);
 
 // The app independently selects from the approved candidates.

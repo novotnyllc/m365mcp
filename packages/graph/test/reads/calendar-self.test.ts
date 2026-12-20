@@ -16,11 +16,11 @@ const master = { id: "Event=", type: "seriesMaster", isAllDay: false, isCancelle
   recurrence: null, body: { content: "PRIVATE" }, attendees: ["PRIVATE"] };
 const instance = { ...master, id: "Exception=", seriesMasterId: master.id, type: "exception", originalStart: range.startDateTime };
 
-test("all signed-in calendar routes stay held, with a closed authority and selector", () => {
+test("all signed-in calendar routes are direct reads with a closed authority and selector", () => {
   assert.equal(selfCalendarReads.length, 31);
   for (const spec of selfCalendarSpecs()) {
     const read = selfCalendarReads.find(r => r.transport.id === spec.op);
-    assert.ok(read && evidenceReads.includes(read) && !extraReads.includes(read));
+    assert.ok(read && evidenceReads.includes(read) && extraReads.includes(read));
     const { example, label, terms } = read.operation;
     const values: Record<string, string> = { ...range, calendarGroupId: "Group=", calendarId: calendar.id, eventId: master.id };
     const args = Object.fromEntries(Object.keys(example).map(name => [name, values[name]]));

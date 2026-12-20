@@ -1,10 +1,11 @@
+import { scopedRead } from "./scoped-choices.ts";
 import type { Right } from "@m365mcp/broker/src/oauth.ts";
 import { isReadContract, type ReadContract } from "@m365mcp/graph/src/contracts.ts";
 import { contentProjection } from "./content-policy.ts";
 import { localizedGroup, workload } from "./discovery.ts";
 
 type Text = ReadContract["operation"]["label"];
-type Topic = { title: Text; photo?: true; separate?: true; impact: Pick<Text, "es" | "ja"> & { en?: string } };
+type Topic = { section?: string; title: Text; photo?: true; separate?: true; impact: Pick<Text, "es" | "ja"> & { en?: string } };
 export type ReadChoice = Right & { readChoice: Topic & { topic: string; label: Text; content: boolean } };
 
 const workbookAccess = {
@@ -1349,7 +1350,7 @@ export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice
   return reads.map(contract => {
     if (!isReadContract(contract)) throw new Error("Uncompiled read choice");
     const { operation, right } = contract;
-    const section = individual.get(right.id) ?? topics.get(operation.topic);
+    const section = scopedRead(contract) ?? individual.get(right.id) ?? topics.get(operation.topic);
     if (!section || operation.topic.split(".", 1)[0] !== workload(right) || operation.right !== right.id ||
         operation.effect !== "read" || right.effect !== "read" || seen.has(right.id)) {
       throw new Error("Missing or ambiguous read choice");

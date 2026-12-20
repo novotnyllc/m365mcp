@@ -653,7 +653,7 @@ test("channel access and locale fix identity to the grant and expose only the Bo
   await f.denied("teams.myLocale", {}, { ...f.grant, identity: { ...f.grant.identity, oid: "unknown" } });
 });
 
-test("Teams membership reads use existing permissions and the locale and new families stay held", () => {
+test("Teams direct reads keep new-scope sections and locale separate", () => {
   assert.deepEqual(heldTeamsReads.map(r => r.right.id),
     ["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess", "teams.myLocale"]);
   assert.deepEqual(familyTeamsReads.map(r => r.right.id), [
@@ -664,7 +664,7 @@ test("Teams membership reads use existing permissions and the locale and new fam
   ]);
   for (const r of [...heldTeamsReads, ...familyTeamsReads]) {
     assert.ok(evidenceReads.includes(r));
-    assert.equal(extraReads.includes(r), ["teams.associatedTeams", "teams.myChatMembers", "teams.myChannelAccess"].includes(r.right.id));
+    assert.equal(extraReads.includes(r), !["teams.myLocale", "teams.sections", "teams.section", "teams.sectionItems"].includes(r.right.id));
     assert.ok(!existing.includes(r) && !pendingTeamsReads.includes(r));
   }
 });

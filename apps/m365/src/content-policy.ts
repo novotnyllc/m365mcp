@@ -1,3 +1,5 @@
+import { scopedContent } from "./scoped-choices.ts";
+
 import { textFunctions } from "@m365mcp/graph/src/text-functions.ts";
 
 // Checked against the compiler's field schema, not operation names, labels or live data.
@@ -160,8 +162,21 @@ for (const family of ["meetings.webinars.", "meetings.townhalls."]) {
   content.set(family + "registrationQuestions", ["label", "answerChoices"]);
 }
 
+for (const id of ["contact", "folderContact", "childContact"]) specificMetadata.set("people.personal." + id, ["department"]);
+for (const key of ["people.contacts", "people.personal"]) {
+  specificMetadata.set(key + ".folderChanges", ["marker", "parentMarker"]);
+  specificMetadata.set(key + ".changes", ["marker"]);
+}
+specificMetadata.set("tasks.planner.self.activity", ["lastAccessedInPastDay"]);
+for (const origin of ["drives", "me", "users"]) specificMetadata.set("files.owner." + origin + ".delta", ["marker"]);
+for (const key of ["calendar.delta", "calendar.selfDelta"]) {
+  for (const selector of ["calendars", "mailboxEvents", "defaultEvents", "namedEvents", "groupedEvents", "view", "namedView"]) {
+    specificMetadata.set(key + "." + selector, ["marker"]);
+  }
+}
+
 export function contentProjection(op: string, projection: string, separate = false): boolean {
-  const expected = new Set(content.get(op));
+  const expected = new Set(scopedContent(op) ?? content.get(op));
   const individual = expected.size > 0;
   if (individual && !separate) throw new Error("Separate content permission required");
   function visit(value: unknown, path: string) {
