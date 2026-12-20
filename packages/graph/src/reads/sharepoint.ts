@@ -1,0 +1,343 @@
+import { defineRead, type Arg, type ReadContract } from "../contracts.ts";
+import type { Consumes } from "../references.ts";
+
+const base = {
+  method: "GET", effect: "read", scope: "Sites.Read.All", revision: "1", version: "v1.0",
+  source: "SharePoint", target: "sites", paging: "page",
+} as const;
+
+const guid = "11111111-2222-3333-4444-555555555555";
+const site = "/sites/{site-id}";
+const siteKind = "sharepoint.site";
+const entrySites = ["sharepoint.sites.followed", "sharepoint.sites.root"];
+const inSite = {
+  args: { siteId: "siteId" }, ids: { "site-id": "siteId" },
+  consumes: { siteId: { kind: siteKind, from: [...entrySites, "sharepoint.sites.get"] } },
+  example: { siteId: "example.sharepoint.com," + guid + ",aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" },
+} as const;
+
+type Parent = {
+  args: Readonly<Record<string, Arg>>; ids: Readonly<Record<string, string>>;
+  consumes: Consumes; example: Record<string, unknown>;
+};
+
+// Every local ID is scoped to the exact producer and all of its path ancestors.
+function child(parent: Parent, slot: string, key: string, type: Arg, example: string, producer: string) {
+  return {
+    args: { ...parent.args, [key]: type }, ids: { ...parent.ids, [slot]: key },
+    consumes: { ...parent.consumes, [key]: { kind: producer, from: [producer], parents: Object.keys(parent.args) } },
+    example: { ...parent.example, [key]: example },
+  };
+}
+
+function produces(kind: string) {
+  return { field: "id", kind };
+}
+
+const text = { optional: { nullable: "string" } } as const;
+const flag = { optional: { nullable: "boolean" } } as const;
+const dates = { createdDateTime: text, lastModifiedDateTime: text };
+const sites = {
+  ...base, topic: "sharepoint.sites", tenantSite: true, produces: produces(siteKind),
+  fields: { id: "siteId", displayName: text, name: text, lastModifiedDateTime: text },
+} as const;
+const lists = { ...base, ...inSite, topic: "sharepoint.lists" };
+const list = site + "/lists/{list-id}";
+const inList = child(inSite, "list-id", "listId", "guid", guid, "sharepoint.lists.list");
+const listFields = {
+  id: "guid", name: "string", displayName: text, list: { template: "string", contentTypesEnabled: flag }, lastModifiedDateTime: text,
+} as const;
+
+const items = { ...base, ...inList, topic: "sharepoint.items" };
+const item = list + "/items/{listItem-id}";
+const inItem = child(inList, "listItem-id", "itemId", "listItemId", "7", "sharepoint.items.list");
+const itemFields = {
+  id: "listItemId", ...dates, contentType: { optional: { nullable: { name: text } } },
+} as const;
+const versions = { ...base, ...inItem, topic: "sharepoint.versions" };
+const versionFields = { id: "versionId", lastModifiedDateTime: "string" } as const;
+const setFields = { id: "listItemId", createdDateTime: "string", shouldCaptureMinorVersion: flag } as const;
+
+const pages = { ...base, ...inSite, topic: "sharepoint.pages" };
+// Cast paths end in a type name, so compare the selected ID via matchArgs and
+// omit it from single-page projections instead of returning a raw identifier.
+const pageSummary = { title: "string", pageLayout: text, lastModifiedDateTime: text } as const;
+const pageFields = { id: "guid", ...pageSummary } as const;
+const articleSummary = { ...pageSummary, promotionKind: text, showComments: flag };
+const inPage = child(inSite, "page-id", "pageId", "guid", guid, "sharepoint.pages.articles");
+const page = site + "/pages/{page-id}/microsoft.graph.sitePage";
+
+const columns = { ...base, topic: "sharepoint.columns" };
+const columnFields = { id: "guid", name: "string", displayName: text, required: flag, readOnly: flag } as const;
+const columnDetails = { ...columnFields, indexed: flag, enforceUniqueValues: flag };
+const types = { ...base, topic: "sharepoint.types" };
+const typeFields = { id: "id", name: "string", readOnly: flag, sealed: flag } as const;
+const inSiteType = child(inSite, "contentType-id", "typeId", "id", "0x01", "sharepoint.types.site");
+const inListType = child(inList, "contentType-id", "typeId", "id", "0x01", "sharepoint.types.list");
+const siteType = site + "/contentTypes/{contentType-id}";
+const listType = list + "/contentTypes/{contentType-id}";
+
+export const reads: readonly ReadContract[] = [
+  defineRead({
+    ...sites, op: "sharepoint.sites.followed", target: "me", path: "/me/followedSites",
+    operationId: "me.ListFollowedSites", documentation: "sites-list-followed", example: { limit: 5 },
+    label: { en: "List followed sites", es: "Ver sitios seguidos", ja: "フォロー中のサイト一覧" },
+    description: "Read the names and modification dates of sites you follow in your organization.",
+    terms: "followed sites following sitios seguidos フォロー サイト",
+  }),
+  defineRead({
+    ...sites, op: "sharepoint.sites.root", paging: "single", path: "/sites/root",
+    operationId: "v1.0:api/site-get.md#GET /sites/root", documentation: "site-get", example: {},
+    label: { en: "Find the root site", es: "Ver el sitio raíz", ja: "ルートサイトを確認" },
+    description: "Read your organization’s root site name and last modification date.",
+    terms: "root site home sitio raíz inicio ルート サイト",
+  }),
+  defineRead({
+    ...sites, ...inSite, op: "sharepoint.sites.get", paging: "single", path: site,
+    operationId: "sites.site.GetSite", documentation: "site-get",
+    // A complete site ID includes host, collection and web. Revalidate a subsite
+    // as a standalone site before any reads that bind another resource beneath it.
+    consumes: { siteId: { kind: siteKind, from: [...entrySites, "sharepoint.sites.children"], global: true } },
+    fields: { ...sites.fields, createdDateTime: text, isPersonalSite: flag },
+    label: { en: "Check a SharePoint site", es: "Consultar un sitio de SharePoint", ja: "SharePoint サイトの確認" },
+    description: "Verify one followed, root or child site and read its name, dates and personal site flag.",
+    terms: "site details verify sitio detalles verificar サイト 詳細 確認",
+  }),
+  defineRead({
+    ...sites, ...inSite, op: "sharepoint.sites.children", path: site + "/sites",
+    operationId: "sites.ListSites", documentation: "site-list-subsites",
+    label: { en: "List subsites", es: "Ver subsitios", ja: "サブサイト一覧" },
+    description: "Read names and modification dates of immediate subsites under the selected site.",
+    terms: "subsites child sites subsitios sitios secundarios サブサイト 子サイト",
+  }),
+  defineRead({
+    ...base, ...inSite, topic: "sharepoint.sites", op: "sharepoint.sites.locale", version: "beta", paging: "single",
+    path: site + "/settings", operationId: "beta:api/sitesettings-get.md#GET /sites/{}/settings",
+    documentation: "sitesettings-get", fields: { languageTag: "string", timeZone: "string" },
+    label: { en: "Check site language and time zone", es: "Consultar idioma y zona horaria del sitio", ja: "サイトの言語とタイムゾーン" },
+    description: "Read the selected site’s language tag and time zone.",
+    terms: "site settings language time zone configuración idioma zona horaria サイト設定 言語 タイムゾーン",
+  }),
+  defineRead({
+    ...lists, op: "sharepoint.lists.list", path: site + "/lists", operationId: "sites.ListLists",
+    documentation: "list-list", fields: listFields, produces: produces("sharepoint.lists.list"),
+    label: { en: "List SharePoint lists and libraries", es: "Ver listas y bibliotecas", ja: "リストとライブラリの一覧" },
+    description: "Find lists and document libraries by name, template and modification date in the selected site.",
+    terms: "lists document libraries template listas bibliotecas documentos リスト ドキュメント ライブラリ",
+  }),
+  defineRead({
+    ...lists, ...inList, op: "sharepoint.lists.get", path: list, paging: "single", operationId: "sites.GetLists",
+    documentation: "list-get", fields: { ...listFields, createdDateTime: text },
+    label: { en: "Check a list or library", es: "Consultar una lista o biblioteca", ja: "リストまたはライブラリの確認" },
+    description: "Check one list’s name, template, content type support and dates without reading items.",
+    terms: "list library settings template lista biblioteca plantilla リスト ライブラリ 設定",
+  }),
+  defineRead({
+    ...items, op: "sharepoint.items.list", path: list + "/items", operationId: "sites.lists.ListItems",
+    documentation: "listitem-list", fields: itemFields, produces: produces("sharepoint.items.list"),
+    // The listItem collection reference only promises filter and expand. Read
+    // the bounded default page and never expand field values or file contents.
+    skipSelect: true, skipTop: true,
+    label: { en: "List item metadata", es: "Ver metadatos de elementos", ja: "リスト項目のメタデータ一覧" },
+    description: "Read item dates and content type names from one list, without custom field values.",
+    terms: "list items dates content type elementos fechas tipo de contenido リスト 項目 日付 コンテンツタイプ",
+  }),
+  defineRead({
+    ...items, ...inItem, op: "sharepoint.items.get", path: item, paging: "single",
+    operationId: "sites.lists.GetItems", documentation: "listitem-get", fields: itemFields,
+    label: { en: "Check one list item", es: "Consultar un elemento de lista", ja: "リスト項目の確認" },
+    description: "Check the dates and content type name of one item from the selected list.",
+    terms: "item metadata content type elemento metadatos tipo de contenido 項目 メタデータ コンテンツタイプ",
+  }),
+  defineRead({
+    ...versions, op: "sharepoint.versions.list", path: item + "/versions", operationId: "sites.lists.items.ListVersions",
+    documentation: "listitem-list-versions", fields: versionFields, produces: produces("sharepoint.versions.list"),
+    label: { en: "List item versions", es: "Ver versiones del elemento", ja: "項目のバージョン履歴" },
+    description: "Read modification dates for versions of one list item without past field values.",
+    terms: "item version history historial versiones elemento 項目 バージョン 履歴",
+  }),
+  defineRead({
+    ...versions, ...child(inItem, "listItemVersion-id", "versionId", "versionId", "1.0", "sharepoint.versions.list"),
+    op: "sharepoint.versions.get", path: item + "/versions/{listItemVersion-id}", paging: "single",
+    operationId: "sites.lists.items.GetVersions", documentation: "listitemversion-get", fields: versionFields,
+    label: { en: "Check an item version", es: "Consultar una versión del elemento", ja: "項目のバージョンを確認" },
+    description: "Check when a selected version of one item was last modified.",
+    terms: "item version modified versión elemento modificación 項目 バージョン 更新",
+  }),
+  defineRead({
+    ...versions, op: "sharepoint.versions.sets", path: item + "/documentSetVersions",
+    operationId: "sites.lists.items.ListDocumentSetVersions", documentation: "listitem-list-documentsetversions",
+    fields: setFields, produces: produces("sharepoint.versions.sets"),
+    label: { en: "List document set versions", es: "Ver versiones del conjunto de documentos", ja: "ドキュメントセットの履歴" },
+    description: "Read document set capture times and whether minor versions were included.",
+    terms: "document set versions conjunto documentos versiones ドキュメントセット バージョン",
+  }),
+  defineRead({
+    ...versions, ...child(inItem, "documentSetVersion-id", "setVersionId", "listItemId", "2", "sharepoint.versions.sets"),
+    op: "sharepoint.versions.set", path: item + "/documentSetVersions/{documentSetVersion-id}", paging: "single",
+    operationId: "sites.lists.items.GetDocumentSetVersions", documentation: "documentsetversion-get",
+    fields: { ...setFields, lastModifiedDateTime: text },
+    label: { en: "Check a document set version", es: "Consultar una versión del conjunto", ja: "ドキュメントセットのバージョンを確認" },
+    description: "Check the dates and minor version flag of a document set snapshot without member files or comments.",
+    terms: "document set snapshot captura conjunto documentos ドキュメントセット スナップショット",
+  }),
+  defineRead({
+    ...pages, op: "sharepoint.pages.list", path: site + "/pages", operationId: "sites.ListPages",
+    documentation: "basesitepage-list", fields: pageFields, produces: produces("sharepoint.pages.list"),
+    label: { en: "List SharePoint pages", es: "Ver páginas de SharePoint", ja: "SharePoint ページ一覧" },
+    description: "Read page titles, layouts and modification times on the selected site.",
+    terms: "site pages titles páginas sitio títulos サイト ページ タイトル",
+  }),
+  defineRead({
+    ...pages, ...child(inSite, "baseSitePage-id", "pageId", "guid", guid, "sharepoint.pages.list"),
+    op: "sharepoint.pages.get", path: site + "/pages/{baseSitePage-id}", paging: "single",
+    operationId: "sites.GetPages", documentation: "basesitepage-get", fields: { ...pageFields, createdDateTime: text },
+    label: { en: "Check a SharePoint page", es: "Consultar una página de SharePoint", ja: "SharePoint ページの確認" },
+    description: "Check the title, layout and dates of one page without reading its contents.",
+    terms: "page layout dates diseño página fechas ページ レイアウト 日付",
+  }),
+  defineRead({
+    ...pages, op: "sharepoint.pages.articles", path: site + "/pages/microsoft.graph.sitePage",
+    operationId: "v1.0:api/sitepage-list.md#GET /sites/{}/pages/microsoft.graph.sitePage", documentation: "sitepage-list",
+    fields: { id: "guid", ...articleSummary }, produces: produces("sharepoint.pages.articles"),
+    label: { en: "List site pages and news posts", es: "Ver páginas y noticias del sitio", ja: "サイトページとニュース投稿の一覧" },
+    description: "Find site pages by title, layout, promotion and comment settings without reading articles.",
+    terms: "site page news article páginas noticias artículos サイトページ ニュース 記事",
+  }),
+  defineRead({
+    ...pages, ...inPage, op: "sharepoint.pages.article", path: page, paging: "single",
+    operationId: "v1.0:api/sitepage-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage", documentation: "sitepage-get",
+    matchArgs: { id: "pageId" }, fields: { ...articleSummary, showRecommendedPages: flag },
+    label: { en: "Check site page settings", es: "Consultar opciones de página del sitio", ja: "サイトページの設定を確認" },
+    description: "Check one site page’s title, layout, promotion, comment and recommendation settings.",
+    terms: "site page comments recommendations página comentarios recomendaciones サイトページ コメント おすすめ",
+  }),
+  defineRead({
+    ...pages, version: "beta", op: "sharepoint.pages.newsLinks", path: site + "/pages/microsoft.graph.newsLinkPage",
+    operationId: "beta:api/newslinkpage-list.md#GET /sites/{}/pages/microsoft.graph.newsLinkPage", documentation: "newslinkpage-list",
+    fields: pageFields, produces: produces("sharepoint.pages.newsLinks"),
+    label: { en: "List news link titles", es: "Ver títulos de enlaces de noticias", ja: "ニュースリンクのタイトル一覧" },
+    description: "Read titles, layouts and dates of news links on one site without returning destinations.",
+    terms: "news links headlines titulares enlaces noticias ニュース リンク 見出し",
+  }),
+  defineRead({
+    ...pages, ...child(inSite, "page-id", "pageId", "guid", guid, "sharepoint.pages.newsLinks"),
+    version: "beta", op: "sharepoint.pages.newsLink", path: site + "/pages/{page-id}/microsoft.graph.newsLinkPage",
+    operationId: "beta:api/newslinkpage-get.md#GET /sites/{}/pages/{}/microsoft.graph.newsLinkPage", documentation: "newslinkpage-get",
+    paging: "single", matchArgs: { id: "pageId" }, fields: { ...pageSummary, createdDateTime: text },
+    label: { en: "Check a news link title", es: "Consultar el título de un enlace de noticias", ja: "ニュースリンクのタイトルを確認" },
+    description: "Check the title, layout and dates of one news link without opening or returning the URL.",
+    terms: "news link title dates enlace noticia título fechas ニュース リンク タイトル 日付",
+  }),
+  defineRead({
+    ...pages, version: "beta", op: "sharepoint.pages.templates", path: site + "/pageTemplates/microsoft.graph.pageTemplate",
+    operationId: "beta:api/pagetemplate-list.md#GET /sites/{}/pageTemplates/microsoft.graph.pageTemplate", documentation: "pagetemplate-list",
+    fields: pageFields, produces: produces("sharepoint.pages.templates"),
+    label: { en: "List page templates", es: "Ver plantillas de página", ja: "ページテンプレート一覧" },
+    description: "Read template titles, layouts and modification dates on one site.",
+    terms: "page templates layouts plantillas páginas diseños ページ テンプレート レイアウト",
+  }),
+  defineRead({
+    ...pages, ...child(inSite, "template-id", "templateId", "guid", guid, "sharepoint.pages.templates"),
+    version: "beta", op: "sharepoint.pages.template", path: site + "/pageTemplates/{template-id}/microsoft.graph.pageTemplate",
+    operationId: "beta:api/pagetemplate-get.md#GET /sites/{}/pageTemplates/{}/microsoft.graph.pageTemplate", documentation: "pagetemplate-get",
+    paging: "single", matchArgs: { id: "templateId" }, fields: { ...pageSummary, createdDateTime: text },
+    label: { en: "Check a page template", es: "Consultar una plantilla de página", ja: "ページテンプレートを確認" },
+    description: "Check one template’s title, layout and dates without reading its canvas or web parts.",
+    terms: "page template dates plantilla página fechas ページ テンプレート 日付",
+  }),
+  defineRead({
+    ...columns, ...inSite, op: "sharepoint.columns.site", path: site + "/columns",
+    operationId: "sites.ListColumns", documentation: "site-list-columns", fields: columnFields,
+    produces: produces("sharepoint.columns.site"),
+    label: { en: "List site columns", es: "Ver columnas del sitio", ja: "サイト列の一覧" },
+    description: "Read site column names, labels and required or read-only flags.",
+    terms: "site columns fields columnas campos sitio サイト列 フィールド",
+  }),
+  defineRead({
+    ...columns, ...child(inSite, "columnDefinition-id", "columnId", "guid", guid, "sharepoint.columns.site"),
+    op: "sharepoint.columns.siteColumn", path: site + "/columns/{columnDefinition-id}", paging: "single",
+    operationId: "sites.GetColumns", documentation: "columndefinition-get", fields: columnDetails,
+    label: { en: "Check a site column", es: "Consultar una columna del sitio", ja: "サイト列を確認" },
+    description: "Check the selected site column’s names, constraints and indexing flags.",
+    terms: "site column index unique columna sitio índice única サイト列 インデックス 一意",
+  }),
+  defineRead({
+    ...columns, ...inList, op: "sharepoint.columns.list", path: list + "/columns",
+    operationId: "sites.lists.ListColumns", documentation: "list-list-columns", fields: columnFields,
+    produces: produces("sharepoint.columns.list"),
+    label: { en: "List field definitions", es: "Ver definiciones de campos", ja: "リストのフィールド定義一覧" },
+    description: "Read the selected list’s field names, labels and requirements without field values.",
+    terms: "list fields columns schema campos columnas lista esquema リスト フィールド 列 定義",
+  }),
+  defineRead({
+    ...columns, ...child(inList, "columnDefinition-id", "columnId", "guid", guid, "sharepoint.columns.list"),
+    op: "sharepoint.columns.listColumn", path: list + "/columns/{columnDefinition-id}", paging: "single",
+    operationId: "sites.lists.GetColumns", documentation: "columndefinition-get", fields: columnDetails,
+    label: { en: "Check a list field", es: "Consultar un campo de lista", ja: "リストのフィールドを確認" },
+    description: "Read one list field’s names, constraints and indexing flags without values or defaults.",
+    terms: "list field column index campo columna lista índice リスト 列 フィールド インデックス",
+  }),
+  defineRead({
+    ...types, ...inSite, op: "sharepoint.types.site", path: site + "/contentTypes",
+    operationId: "sites.ListContentTypes", documentation: "site-list-contenttypes", fields: typeFields,
+    produces: produces("sharepoint.types.site"),
+    label: { en: "List site content types", es: "Ver tipos de contenido del sitio", ja: "サイトのコンテンツタイプ一覧" },
+    description: "Read content type names and modification restrictions on one site.",
+    terms: "site content types tipos contenido sitio サイト コンテンツタイプ",
+  }),
+  defineRead({
+    ...types, ...inSiteType, op: "sharepoint.types.siteType", path: siteType, paging: "single",
+    operationId: "sites.GetContentTypes", documentation: "contenttype-get", fields: typeFields,
+    label: { en: "Check a site content type", es: "Consultar un tipo de contenido del sitio", ja: "サイトのコンテンツタイプを確認" },
+    description: "Check one site content type’s name and read-only or sealed flags.",
+    terms: "site type restrictions tipo sitio restricciones サイト タイプ 制限",
+  }),
+  defineRead({
+    ...types, ...inList, op: "sharepoint.types.list", path: list + "/contentTypes",
+    operationId: "sites.lists.ListContentTypes", documentation: "list-list-contenttypes", fields: typeFields,
+    produces: produces("sharepoint.types.list"),
+    label: { en: "List content types for a list", es: "Ver tipos de contenido de la lista", ja: "リストのコンテンツタイプ一覧" },
+    description: "Read content type names and modification restrictions in one list.",
+    terms: "list content types tipos contenido lista リスト コンテンツタイプ",
+  }),
+  defineRead({
+    ...types, ...inListType, op: "sharepoint.types.listType", path: listType, paging: "single",
+    operationId: "sites.lists.GetContentTypes", documentation: "contenttype-get", fields: typeFields,
+    label: { en: "Check a list content type", es: "Consultar un tipo de contenido de lista", ja: "リストのコンテンツタイプを確認" },
+    description: "Check one list content type’s name and read-only or sealed flags.",
+    terms: "list type restrictions tipo lista restricciones リスト タイプ 制限",
+  }),
+  defineRead({
+    ...columns, ...inSiteType, op: "sharepoint.columns.siteType", path: siteType + "/columns",
+    operationId: "sites.contentTypes.ListColumns", documentation: "contenttype-list-columns",
+    fields: columnFields, produces: produces("sharepoint.columns.siteType"),
+    label: { en: "List site content type fields", es: "Ver campos del tipo de sitio", ja: "サイトのコンテンツタイプ列一覧" },
+    description: "Read field names and requirements for one site content type.",
+    terms: "site type columns campos tipo sitio サイト コンテンツタイプ 列",
+  }),
+  defineRead({
+    ...columns, ...child(inSiteType, "columnDefinition-id", "columnId", "guid", guid, "sharepoint.columns.siteType"),
+    op: "sharepoint.columns.siteTypeColumn", path: siteType + "/columns/{columnDefinition-id}", paging: "single",
+    operationId: "sites.contentTypes.GetColumns", documentation: "columndefinition-get", fields: columnDetails,
+    label: { en: "Check a site content type field", es: "Consultar un campo del tipo de sitio", ja: "サイトのコンテンツタイプ列を確認" },
+    description: "Check constraints and indexing for one field in a site content type.",
+    terms: "site type field constraints campo tipo sitio restricciones サイト タイプ 列 制限",
+  }),
+  defineRead({
+    ...columns, ...inListType, op: "sharepoint.columns.listType", path: listType + "/columns",
+    operationId: "sites.lists.contentTypes.ListColumns", documentation: "contenttype-list-columns",
+    fields: columnFields, produces: produces("sharepoint.columns.listType"),
+    label: { en: "List fields for a list content type", es: "Ver campos del tipo de lista", ja: "リストのコンテンツタイプ列一覧" },
+    description: "Read field names and requirements for one list content type.",
+    terms: "list type columns campos tipo lista リスト コンテンツタイプ 列",
+  }),
+  defineRead({
+    ...columns, ...child(inListType, "columnDefinition-id", "columnId", "guid", guid, "sharepoint.columns.listType"),
+    op: "sharepoint.columns.listTypeColumn", path: listType + "/columns/{columnDefinition-id}", paging: "single",
+    operationId: "sites.lists.contentTypes.GetColumns", documentation: "columndefinition-get", fields: columnDetails,
+    label: { en: "Check a list content type field", es: "Consultar un campo del tipo de lista", ja: "リストのコンテンツタイプ列を確認" },
+    description: "Check constraints and indexing for one field in a list content type.",
+    terms: "list type field constraints campo tipo lista restricciones リスト タイプ 列 制限",
+  }),
+];
