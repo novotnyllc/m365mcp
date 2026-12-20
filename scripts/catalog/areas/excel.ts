@@ -1,8 +1,11 @@
 import type { Area, Family, Source } from "../families.ts";
 import type { Resolution } from "../resolution.ts";
 import { changes } from "../../../packages/graph/src/changes/excel.ts";
+import { booleanFunctions } from "../../../packages/graph/src/boolean-functions.ts";
+import { dateFunctions } from "../../../packages/graph/src/date-functions.ts";
 import { numericFunctions } from "../../../packages/graph/src/numeric-functions.ts";
-import { extraChanges } from "../../../packages/graph/src/registry.ts";
+import { evidenceReads, extraChanges } from "../../../packages/graph/src/registry.ts";
+import { textFunctions } from "../../../packages/graph/src/text-functions.ts";
 
 // Request shapes stay distinct: drive addressing, item addressing, containers and parameter variants are never merged.
 const locations: readonly (readonly [string, string])[] = [
@@ -270,8 +273,33 @@ function group(id: string, first: readonly string[]) {
 
 // The workbook resource page states that any function is called by POST with JSON arguments. A reference row
 // for one function is accepted only with this exact identity, on the own drive with the item by ID, and only
-// for a listed numeric function. Other selectors and other functions keep their own rows.
+// for a function in one of the four listed tables. Other selectors and other functions keep their own rows.
 const functionPage = "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/";
+
+// The typed shape of one listed function outside the numeric table. Each slot is the pinned argument name, the
+// name the caller gives it under and its type. The arguments cumulative, noSwitch and logical of the first table,
+// and calcMethod and method of the date table, are true or false. The listed text arguments are short typed text.
+// Everything else is a plain number. Only days360 renames an argument, because a caller cannot pass one named method.
+type Shape = { slots: readonly (readonly [wire: string, given: string, kind: string])[]; result: string };
+function shape(name: string): Shape | undefined {
+  const logical = booleanFunctions[name];
+  const dated = dateFunctions[name];
+  const written = textFunctions[name];
+  if (logical) return {
+    slots: logical.map(key => [key, key, ["cumulative", "noSwitch", "logical"].includes(key) ? "boolean" : "number"]),
+    result: ["isEven", "isOdd", "not"].includes(name) ? "boolean" : "number",
+  };
+  if (dated) return {
+    slots: dated.map(key => [key, name === "days360" && key === "method" ? "european" : key,
+      key === "calcMethod" || key === "method" ? "boolean" : "number"]),
+    result: "number",
+  };
+  if (written) return {
+    slots: written.keys.map(key => [key, key, written.text.includes(key) ? "text" : "number"]),
+    result: written.result === "text" ? "string" : written.result,
+  };
+  return undefined;
+}
 
 export const area: Area = { topic: "Excel", rules: [
   group("workbook", ["", "application", "functions", "operations", "createSession", "refreshSession", "closeSession",
@@ -286,7 +314,7 @@ export const area: Area = { topic: "Excel", rules: [
     if (!found || !name || found.method !== "POST") return;
     if (row.kind === "documentation" && (row.id !== functionPage + name || row.version !== "v1.0" ||
         row.documentation !== "workbook" || row.request !== "POST /me/drive/items/{}/workbook/functions/" + name ||
-        found.location !== "own drive, item by ID" || !numericFunctions[name])) return;
+        found.location !== "own drive, item by ID" || !(numericFunctions[name] ?? shape(name)))) return;
     return { task: "evaluate worksheet function " + name, target: found.location + ": workbook > functions", effect: "calculate" };
   } },
   { id: "malformed-templates", classify(row) {
@@ -366,29 +394,46 @@ function candidate(tail: string, primary: string, projection: Record<string, str
   ];
 }
 
-// One proof per listed numeric function, bound to its reference row on the workbook resource page. The body maps each
-// pinned argument name to the number of the same name. The original /drives operation row of each function keeps its
-// own pending decision, and no selector other than the own drive item by ID is claimed.
-function calculator(name: string, keys: readonly string[]): Resolution {
+// One proof per listed function, bound to its reference row on the workbook resource page. The body maps each
+// pinned argument name to the value the caller gives under its slot name, which is a number of the same name for
+// every numeric function. The original /drives operation row of each function keeps its own pending decision, and
+// no selector other than the own drive item by ID is claimed.
+function calculator(name: string, keys: readonly string[], typed?: Shape): Resolution {
   const transportId = "excel.functions." + name;
   const path = "/me/drive/items/{}/workbook/functions/" + name;
   const sourceId = functionPage + name;
+  const slots = typed?.slots ?? keys.map(key => [key, key, "number"] as const);
+  const renamed = slots.filter(([wire, given]) => wire !== given);
   return {
     sourceId, kind: "omission", transportId, version: "v1.0", method: "POST", path, scope: "Files.ReadWrite",
     documentation: "workbook", target: "me", effect: "read", authority: transportId,
-    projection: JSON.stringify({ value: { nullable: "number" }, error: { nullable: "string" } }), paging: "single",
+    projection: JSON.stringify({ value: { nullable: typed?.result ?? "number" }, error: { nullable: "string" } }), paging: "single",
     preconditions: JSON.stringify({
-      args: { driveId: "driveId", driveItemId: "driveItemId", ...Object.fromEntries(keys.map(key => [key, "number"])) },
-      ids: { "driveItem-id": "driveItemId" }, consumes, body: Object.fromEntries(keys.map(key => [key, key])),
+      args: { driveId: "driveId", driveItemId: "driveItemId", ...Object.fromEntries(slots.map(([, given, kind]) => [given, kind])) },
+      ids: { "driveItem-id": "driveItemId" }, consumes, body: Object.fromEntries(slots.map(([wire, given]) => [wire, given])),
       workbookHelpers: helpers(sourceId, transportId),
     }),
     reason: "Pinned v1.0 resources/workbook documents calling any workbook function by POST with its arguments in a JSON" +
       " object, and pinned v1.0 resources/excel documents the /me/drive/items/{id}/workbook/ base with Files.ReadWrite." +
-      " The pinned v1.0 action for " + name + " names exactly the arguments " + keys.join(", ") + ". The call sends those" +
-      " numbers alone inside one session opened with persistChanges false on an .xlsx item bound to the signed-in user's" +
+      " The pinned v1.0 action for " + name + " names exactly the arguments " + keys.join(", ") + ". The call sends those " +
+      (typed ? "values alone, typed as " + slots.map(([wire, , kind]) => wire + " " + kind).join(", ") + " with a " +
+        typed.result + " result," + renamed.map(([wire, given]) => " with " + wire + " given by the caller as " + given + ",").join("") +
+        " and with no cell, range or formula," : "numbers alone") +
+      " inside one session opened with persistChanges false on an .xlsx item bound to the signed-in user's" +
       " own business drive. The /drives operation row for " + name + " stays pending, and nothing was verified live.",
   };
 }
+
+// A typed function gets a proof only while its calculator is carried as evidence. A listed function without one,
+// such as days360 before its calculator is enrolled, keeps its row pending.
+const carried = new Set(evidenceReads.map(read => read.operation.op));
+export const typedProofs: readonly Resolution[] = Object.freeze(
+  [booleanFunctions, dateFunctions, Object.fromEntries(Object.entries(textFunctions).map(([name, pin]) => [name, pin.keys]))]
+    .flatMap(table => Object.entries(table))
+    .flatMap(([name, keys]) => {
+      const typed = shape(name);
+      return typed && carried.has("excel.functions." + name) ? [calculator(name, keys, typed)] : [];
+    }));
 
 // A worksheet, table or range read names its worksheet or table only by a typed reference that the registered list
 // read of the same workbook produced. An addressed route also takes one bounded plain A1 address. Each proof restates
@@ -490,8 +535,8 @@ export const changeProofs: readonly Resolution[] = Object.freeze([
 // nameditem-list, table-list on the worksheet route, chart-list, tablecolumn-list, tablerow-list and
 // rangeformat-list-borders, the beta used range, header row, data body and total row pages, whose requests spell the
 // last segment differently, every request line that reaches a table through a worksheet, a table column or a named
-// item, every comments page, every worksheet function outside the listed numeric set and every row addressed through
-// /drives.
+// item, every comments page, every worksheet function outside the four listed tables, every listed typed function
+// whose calculator is not carried as evidence and every row addressed through /drives.
 export const resolutions: readonly Resolution[] = Object.freeze([
   ...candidate("worksheets", "workbook-list-worksheets", { id: "bracedGuid", name: "string", position: "number", visibility: "string" },
     "excel.worksheet", "Files.ReadWrite and an optional Workbook-Session-Id header.",
@@ -542,5 +587,6 @@ export const resolutions: readonly Resolution[] = Object.freeze([
   ...selection("table", "/totalRowRange", "table.totalRowRange.get", "table-totalrowrange", grid, [], { skipSelect: true }),
   ...selection("table", "/sort", "table.sort.get", "tablesort-get", { matchCase: "boolean", method: "string" },
     [["alternate", "beta", "tablesort-get"]]),
+  ...typedProofs,
   ...changeProofs.filter(proof => proof.kind !== "excluded" && extraChanges.some(change => change.operation.op === proof.transportId)),
 ]);
