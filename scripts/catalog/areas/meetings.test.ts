@@ -35,7 +35,7 @@ test("scheduled meeting media, ad hoc call media and owners stay distinct", () =
   assert.deepEqual([call.target, call.status], ["signed-in user's ad hoc call recordings", "review"]);
   assert.equal(transcript.target, "signed-in user's online meeting transcripts");
   const content = family(op("GET", "/me/onlineMeetings/{onlineMeeting-id}/recordings/{callRecording-id}/content", ["callrecording-get"]));
-  assert.deepEqual([content.task, content.effect], ["get recording content", "read recorded content"]);
+  assert.deepEqual([content.task, content.effect], ["download recording content", "read"]);
   assert.match(content.reason ?? "", /organizer-only/);
   const standalone = family(op("POST", "/me/onlineMeetings", ["application-post-onlinemeetings"]));
   assert.deepEqual([standalone.task, standalone.effect], ["create standalone online meeting", "create"]);
@@ -108,4 +108,18 @@ test("organization-wide registration lists are application-only and documented r
   assert.match(cancel.reason ?? "", /only the organizer can cancel/);
   const transcript = family(op("GET", "/me/onlineMeetings/{onlineMeeting-id}/transcripts/{callTranscript-id}", ["calltranscript-get"]));
   assert.match(transcript.reason ?? "", /tenant administrator/);
+});
+test("retired meeting registration and virtual appointment resources are excluded with their own pages", () => {
+  const registration = family(op("GET", "/me/onlineMeetings/{onlineMeeting-id}/registration", ["meetingregistration-get"], "beta"));
+  assert.deepEqual([registration.status, registration.status === "excluded" && registration.evidence], ["excluded", "meetingregistration-get"]);
+  assert.match(registration.reason ?? "", /December 12, 2024/);
+  const question = family(op("GET", "/me/onlineMeetings/{onlineMeeting-id}/registration/customQuestions/$count", [], "beta"));
+  assert.equal(question.status === "excluded" && question.evidence,
+    "https://learn.microsoft.com/en-us/graph/api/meetingregistration-get?view=graph-rest-beta");
+  const appointment = family(gap("GET", "/me/onlineMeetings/{}/virtualAppointment", "virtualappointment-get"));
+  assert.deepEqual([appointment.status, appointment.status === "excluded" && appointment.evidence], ["excluded", "virtualappointment-get"]);
+  const link = family(op("GET", "/me/onlineMeetings/{onlineMeeting-id}/getVirtualAppointmentJoinWebUrl()",
+    ["virtualappointment-getvirtualappointmentjoinweburl"]));
+  assert.equal(link.status, undefined);
+  assert.equal(link.target, "signed-in user's virtual appointments");
 });

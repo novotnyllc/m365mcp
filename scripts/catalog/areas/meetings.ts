@@ -100,9 +100,10 @@ function crud(at: Located, container: string, overrides: Record<string, readonly
   };
   const special = overrides[at.method + " " + part.name];
   if (special) return { task: special[0], target: target(at, container), effect: special[1] };
-  const contentRead = at.method === "GET" && /^(content|metadataContent)$/.test(part.name);
-  return { task: verbs[at.method] + " " + (part.count || part.delta ? part.plural : noun), target: target(at, container),
-    effect: contentRead ? "read recorded content" : basic };
+  // Downloads keep a distinct task; the effect stays the plain read the transport compiler accepts.
+  const download = at.method === "GET" && /^(content|metadataContent)$/.test(part.name);
+  return { task: (download ? "download" : verbs[at.method]) + " " + (part.count || part.delta ? part.plural : noun),
+    target: target(at, container), effect: basic };
 }
 
 function target(at: Located, container: string) {
@@ -115,6 +116,7 @@ const eventKind = (rest: string) => rest.startsWith("/virtualEvents/townhalls") 
   : rest.startsWith("/virtualEvents/webinars") ? "webinar" : "virtual event";
 const sourceKind = (rest: string) => rest.startsWith("/adhocCalls") ? "ad hoc call" : "online meeting";
 const appOnly = "pinned permissions table lists delegated access as not supported";
+const retiredRegistration = /^(meetingregistration-(get|update|delete|post|post-registrants|list-registrants)|externalmeetingregistration-(get|post|delete)|externalmeetingregistrant-(list|post|delete)|meetingregistrant-delete)$/;
 const draftNote = "no pinned documentation for this exact operation";
 const kindNote = (row: Source) => row.kind === "documentation" ? "documented request has no exact pinned OpenAPI operation" : draftNote;
 
@@ -169,12 +171,17 @@ const decisions: readonly (readonly [string, Decide])[] = [
   }],
   ["copilot-meetings", at => at.root === "copilot" && /^\/onlineMeetings(\/\$count|\/\{\})?$/.test(at.rest)
     ? crud(at, "online meetings through Copilot") : undefined],
-  ["meeting-registration", at => {
+  ["meeting-registration", (at, row) => {
     if (!/^\/onlineMeetings\/\{\}\/registration(\/(customQuestions|registrants)(\/\$count|\/\{\})?)?$/.test(at.rest.replace("/microsoft.graph.meetingRegistration", ""))) return;
     const base = crud(at, "online meeting registration", {
       "POST registrants": ["register meeting attendee", "register attendee"],
       "DELETE registrants": ["remove meeting registrant", "remove registrant"] });
-    return base && { ...base, note: "registrant records hold names and email addresses of other people" };
+    if (!base) return;
+    // The whole meeting registration resource is retired. Cite the row's own retired page when it has one.
+    const pages = row.kind === "operation" ? row.documentation : [row.documentation];
+    const slug = pages.find(page => retiredRegistration.test(page)) ?? "meetingregistration-get";
+    return { ...base, exclude: { slug,
+      reason: "retired: the pinned meeting registration pages state the API stopped returning data on December 12, 2024" } };
   }],
   ["virtual-appointments", at => {
     const found = /^\/onlineMeetings(\/\{\}|\(joinWebUrl='\{\}'\))\/(getVirtualAppointmentJoinWebUrl(\(\))?|sendVirtualAppointmentSms|sendVirtualAppointmentReminderSms|virtualAppointment)$/.exec(at.rest);
@@ -185,7 +192,10 @@ const decisions: readonly (readonly [string, Decide])[] = [
     if (action.startsWith("send")) return {
       task: action.includes("Reminder") ? "send virtual appointment reminder SMS" : "send virtual appointment confirmation SMS",
       target: target(at, container), effect: "send SMS to attendees", note: "texts phone numbers in the request; Teams Premium" };
-    return crud(at, container);
+    const base = crud(at, container);
+    const slug = "virtualappointment-" + ({ GET: "get", PUT: "put", PATCH: "update", DELETE: "delete" }[at.method] ?? "");
+    return base && { ...base, exclude: { slug,
+      reason: "retired: the pinned virtual appointment resource pages state it stopped returning data on June 30, 2023" } };
   }],
   ["ad-hoc-calls", at => /^\/adhocCalls(\/\$count|\/\{\})?$/.test(at.rest)
     ? crud(at, "ad hoc calls") : undefined],
