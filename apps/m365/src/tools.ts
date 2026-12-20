@@ -7,6 +7,7 @@ import type { CursorStore, MailReader } from "@m365mcp/graph/src/transport.ts";
 import { program as programInput } from "./bridge.ts";
 import { discover, topics } from "./discovery.ts";
 import { intentPattern, type effects } from "./effects.ts";
+import type { Registration } from "./registration.ts";
 import type { Programs } from "./loader.ts";
 import { canRun } from "./program-policy.ts";
 import { getMe, profile, readOnly } from "./profile.ts";
@@ -50,21 +51,21 @@ export function topicSchema(enabled: string[]) {
   return compact ? { ...key, enum: enabled } : key;
 }
 
-export function tools(grant: Grant, programsEnabled = false): Tool[] {
+export function tools(grant: Grant, programsEnabled = false, selected?: Registration): Tool[] {
   const program = programsEnabled && canRun(grant);
   const { nickname, name, email } = profile(grant);
   const labels = [nickname, name, email].filter(Boolean);
   // Keep complete display labels within the listing budget, even for long Unicode mailboxes.
   if (labels.length > 1 && new TextEncoder().encode(JSON.stringify(labels)).length > 850) labels.pop();
   const display = labels.length ? `Account labels ${JSON.stringify(labels)}. ` : "";
-  const writable = canPropose(grant);
+  const writable = canPropose(grant) || !!selected?.canPropose(grant);
   const intent = { type: "string", pattern: intentPattern.source };
   const incompatible = [
     { required: ["status"] },
     ...(writable ? [{ required: ["cursor", "intentId"] }] : []),
     ...(program ? [{ required: ["code"] }, { required: ["reads"] }] : []),
   ];
-  const enabled = topics(grant);
+  const enabled = (selected?.discovery.topics ?? topics)(grant);
   const key = { type: "string", minLength: 1, maxLength: 128 };
   const page = { type: "string", pattern: "^[A-Za-z0-9_-]{22,128}$" };
   return [
@@ -116,12 +117,12 @@ export function message(text: string, isError = false) {
 export async function call(
   grant: Grant, mail: Pick<MailReader, "read">, store: CursorStore,
   name: string, input: Record<string, unknown>,
-  { changes, programs, signal, readOnly }: {
-    changes?: Changes; programs?: Pick<Programs, "enabled" | "run">; signal: AbortSignal; readOnly?: boolean;
+  { changes, programs, signal, readOnly, selected }: {
+    changes?: Changes; programs?: Pick<Programs, "enabled" | "run">; signal: AbortSignal; readOnly?: boolean; selected?: Registration;
   },
 ) {
   function propose(data: z.infer<typeof proposal>) {
-    if (!changes || readOnly || !canPropose(grant, data.op)) throw new GraphError("unavailable");
+    if (!changes || readOnly || (!canPropose(grant, data.op) && !selected?.canPropose(grant, data.op))) throw new GraphError("unavailable");
     function recheck() {
       if (signal.aborted) throw new GraphError("unavailable");
       grant.recheck();
@@ -148,7 +149,7 @@ export async function call(
     if (name === "microsoft365_discover") {
       const query = discovery.safeParse(input);
       if (!query.success) throw new GraphError("invalid_arguments");
-      return message(await discover(grant, query.data, store, programs?.enabled));
+      return message(await (selected?.discovery.discover ?? discover)(grant, query.data, store, programs?.enabled));
     }
     if (name === "microsoft365_execute") {
       const request = execution.safeParse(input);
@@ -168,12 +169,16 @@ export async function call(
         if (result.proposal === undefined) return message(JSON.stringify(output));
         const change = guestProposal.safeParse(result.proposal);
         if (!change.success) throw new GraphError("invalid_arguments");
+        // Guest authority covers the original mail operations only.
+        if (!canPropose(grant, change.data.op)) throw new GraphError("unavailable");
         const receipt = await propose({ ...change.data, rev: grant.rev });
         return message(JSON.stringify({ ...output, proposal: receipt }));
       }
       if ("intentId" in data) return message(JSON.stringify(await propose(data)));
-      if (!operations.some(a => a.op === data.op && a.effect === "read")) throw new GraphError("unavailable");
-      const page = await mail.read(grant, data.op, data.args, data.cursor);
+      if (!operations.some(a => a.op === data.op && a.effect === "read") && !selected?.canRead(grant, data.op)) {
+        throw new GraphError("unavailable");
+      }
+      const page = await mail.read(grant, data.op, data.args, data.cursor, signal);
       return message(JSON.stringify(page));
     }
   } catch (error) {
