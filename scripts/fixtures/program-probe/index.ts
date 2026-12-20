@@ -1,3 +1,4 @@
+import { PROGRAM_WASM_SHA256 } from "../../../apps/m365/src/program-version.ts";
 import { DurableObject } from "cloudflare:workers";
 import { Buffer } from "node:buffer";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -42,6 +43,18 @@ const grant: GraphGrant = {
   dispatch() { throw Error(); },
 };
 
+// The first two launches add a fixed native canary outside QuickJS. No target
+// URL or fetch is configured. A local workerd test independently tries egress.
+const nativeCanary = `
+  import Guest from "./trusted.js";
+  export default class extends Guest {
+    async run(read, source) {
+      if (globalThis.nativeMarker || Object.keys(this.env).length) throw Error();
+      globalThis.nativeMarker = true;
+      return super.run(read, source);
+    }
+  }
+`;
 const isolated = `
   const fresh = !globalThis.canary;
   globalThis.canary = true;
@@ -69,18 +82,24 @@ export class ProgramProbe extends DurableObject<Env & { LOADER: WorkerLoader }> 
     const LOADER: WorkerLoader = {
       get() { throw Error(); },
       load: code => {
-        if (++attempts > 7) throw Error();
+        if (++attempts > 7 || code.globalOutbound !== null) throw Error();
+        if (attempts <= 2) {
+          const main = code.modules[code.mainModule];
+          if (typeof main !== "string") throw Error();
+          const modules = { ...code.modules, "trusted.js": main, [code.mainModule]: nativeCanary };
+          return this.env.LOADER.load({ ...code, modules });
+        }
         return this.env.LOADER.load(code);
       },
     };
     const mail = simulatedReads();
     const reads = mail.calls;
-    const config = { LOADER, PROGRAMS_VERIFIED: "true", PROGRAMS_MONTHLY_LIMIT: "7" };
-    const disabled = !programs(sql, { ...config, LOADER: undefined }, mail, guestModules).enabled &&
-      !programs(sql, { ...config, PROGRAMS_VERIFIED: undefined }, mail, guestModules).enabled &&
-      !programs(sql, { ...config, PROGRAMS_VERIFIED: "false" }, mail, guestModules).enabled &&
-      !programs(sql, { ...config, PROGRAMS_MONTHLY_LIMIT: "0" }, mail, guestModules).enabled;
-    const runner = programs(sql, config, mail, guestModules);
+    const config = { LOADER, PROGRAMS_VERIFIED: PROGRAM_WASM_SHA256, PROGRAMS_MONTHLY_LIMIT: "7" };
+    const disabled = !programs(storage, { ...config, LOADER: undefined }, mail, guestModules).enabled &&
+      !programs(storage, { ...config, PROGRAMS_VERIFIED: undefined }, mail, guestModules).enabled &&
+      !programs(storage, { ...config, PROGRAMS_VERIFIED: "true" }, mail, guestModules).enabled &&
+      !programs(storage, { ...config, PROGRAMS_MONTHLY_LIMIT: "0" }, mail, guestModules).enabled;
+    const runner = programs(storage, config, mail, guestModules);
     const run = (code: string, signal = new AbortController().signal) =>
       runner.run(grant, { rev: grant.rev, code, reads: ["mail.unread"] }, signal);
     const fresh = () => run(isolated).then(result => result.data === true, () => false);
@@ -108,8 +127,15 @@ export class ProgramProbe extends DurableObject<Env & { LOADER: WorkerLoader }> 
     }
     const cancellation = await delayed(true);
     const deadline = await delayed(false);
-    const exhausted = (body: string) => run(`let n = 0; try { ${body} } catch {} ${page} return {data:n};`)
-      .then(() => false, error => error instanceof ProgramFuelExhausted);
+    let fuelTimely = true;
+    async function exhausted(body: string) {
+      const start = Date.now();
+      const trapped = await run(`let n = 0; try { ${body} } catch {} ${page} return {data:n};`)
+        .then(() => false, error => error instanceof ProgramFuelExhausted);
+      const elapsed = Date.now() - start;
+      fuelTimely &&= trapped && elapsed >= 0 && elapsed < 2500;
+      return trapped;
+    }
     const fuel = await exhausted(work(20000));
     const resumed = reads.length;
     const asyncFuel = await exhausted(work(6000) + page + work(6000)) && reads.length === resumed + 1;
@@ -117,7 +143,7 @@ export class ProgramProbe extends DurableObject<Env & { LOADER: WorkerLoader }> 
     const recovery = recovered?.coverage.complete === true && recovered.coverage.calls === 1;
     const control = recovered?.data === 17997000;
     return Response.json({
-      disabled, first, second, cancellation, deadline, fuel, asyncFuel, recovery, control,
+      disabled, first, second, cancellation, deadline, fuel, asyncFuel, fuelTimely, recovery, control,
       attempts: attempts === 7, reads: reads.length === 4 && reads.every(call => call.signal?.aborted),
     }, { headers });
   }

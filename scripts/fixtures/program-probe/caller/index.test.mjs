@@ -68,7 +68,7 @@ test("native Workflow invokes the closed synthetic Worker and returns only the r
   const result = await run({ id });
   assert.deepEqual(result, {
     status: 200, disabled: true, first: true, second: true, cancellation: true, deadline: true,
-    fuel: true, asyncFuel: true, control: true, recovery: true, attempts: true, reads: true,
+    fuel: true, asyncFuel: true, fuelTimely: true, control: true, recovery: true, attempts: true, reads: true,
   });
 });
 
