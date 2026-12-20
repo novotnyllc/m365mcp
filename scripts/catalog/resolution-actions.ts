@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { pageProof, titleProof } from "./resolution-content.ts";
 import { calendarProof } from "./resolution-calendar.ts";
+import { contactProof } from "./resolution-contacts.ts";
 import { teamsProof } from "./resolution-teams.ts";
 import type { ChangeTransport } from "./resolution.ts";
 
@@ -15,6 +16,7 @@ const recall = "beta:api/message-recall.md#POST /me/mailFolders/sentitems/messag
 // consumer, including cases where the read uses a different Graph selector.
 export function actionProof(t: ChangeTransport): Action | undefined {
   const p = JSON.parse(t.preconditions);
+  if (t.id.startsWith("people.") || t.scope === "Contacts.ReadWrite") return contactProof(t);
   if (p.notesAction || t.id.startsWith("onenote.")) return pageProof(t);
   if (t.id.startsWith("sharepoint.")) return titleProof(t);
   if (p.guard === "calendar" || t.id.startsWith("calendar.")) return calendarProof(t);
@@ -35,7 +37,9 @@ export function actionProof(t: ChangeTransport): Action | undefined {
     assert.deepEqual(p.fields, ["isEnabled"]);
     assert.deepEqual(JSON.parse(t.projection), { id: "id", isEnabled: "boolean" });
     assert.deepEqual(JSON.parse(get.preconditions), { args: { ruleId: "id" }, ids: p.ids, consumes: p.consumes });
-    assert.deepEqual(JSON.parse(get.projection), { id: "id", displayName: "string", isEnabled: "boolean" });
+    assert.deepEqual(p.ruleGuard, { isReadOnly: false, hasError: false });
+    assert.deepEqual(JSON.parse(get.projection), { id: "id", displayName: "string", isEnabled: "boolean",
+      isReadOnly: "boolean", hasError: "boolean" });
     return { topic: "Mail", effect: "automate future mail", sourceId,
       checks: [{ sourceId: lookup, scope: "MailboxSettings.Read", documentation: "messagerule-get" }] };
   }

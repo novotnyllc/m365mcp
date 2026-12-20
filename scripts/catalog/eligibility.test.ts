@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { eligibility } from "./eligibility.ts";
+import { verifyRoutes } from "./eligibility-routes.ts";
+import { createHash } from "node:crypto";
 import { documentationSource, type Source } from "./families.ts";
 
 function operation(path: string, method = "GET", version = "v1.0"): Extract<Source, { kind: "operation" }> {
@@ -284,4 +286,127 @@ test("only the reviewed beta hardware key identifies the workplace sensor alias"
   assert.equal(result(operation(path.replace("deviceId=", "other="), "GET", "beta"), { resourcePages }).kind, "pending");
   resourcePages.set(key, "changed");
   assert.throws(() => result(row, { resourcePages }), /resource evidence/);
+});
+
+test("open extension storage needs an exact request and a versioned open extension relationship", () => {
+  const owner = "v1.0:resources/message.md";
+  const target = "v1.0:resources/opentypeextension.md";
+  const resourcePages = new Map([
+    [owner, "|extensions|[extension](extension.md) collection|The collection of open extensions defined for the message. Nullable.|"],
+    [target, "Extensions have no defined properties or structure, so you can store multiple values in a single extension."],
+  ]);
+  const item = "/me/mailFolders/{mailFolder-id}/childFolders/{mailFolder-id1}/messages/{message-id}";
+  const path = item + "/extensions";
+  const row = operation(path + "/{extension-id}", "PATCH");
+  assert.equal(result(row, { resourcePages }).evidence, owner + ", " + target);
+  for (const [request, method] of [[path, "GET"], [path, "POST"], [path + "/$count", "GET"],
+    [path + "/{extension-id}", "GET"], [path + "/{extension-id}", "DELETE"]] as const) {
+    assert.equal(result(operation(request, method), { resourcePages }).kind, "excluded");
+  }
+  for (const request of [item, item + "/singleValueExtendedProperties", item + "/multiValueExtendedProperties",
+    "/sites/{site-id}/lists/{list-id}/items/{listItem-id}/fields", "/me/notices/{notice-id}/extensions",
+    path + "/{extension-id}/content", path + "/{other-id}", path + "Backup", "/sites/{site-id}/extensions"]) {
+    assert.equal(result(operation(request), { resourcePages }).kind, "pending");
+  }
+  assert.equal(result(operation(path, "DELETE"), { resourcePages }).kind, "pending");
+  assert.equal(result({ ...row, documentation: ["unrelated"] }, { resourcePages }).kind, "pending");
+  assert.equal(result(row).kind, "pending");
+  resourcePages.set(owner, "|extensions|[extension](extension.md) collection|Other content.|");
+  assert.throws(() => result(row, { resourcePages }), /application evidence/);
+  resourcePages.delete(owner);
+  assert.throws(() => result(row, { resourcePages }), /application evidence/);
+});
+
+test("nested change notification requests preserve ordinary list, drive and unrelated subscription tasks", () => {
+  const owner = "beta:resources/list.md";
+  const target = "beta:resources/subscription.md";
+  const resourcePages = new Map([
+    [owner, "| subscriptions | [subscription](subscription.md) collection | The set of subscriptions on the list. |"],
+    [target, "allows a client app to receive change notifications about changes to data in Microsoft Graph."],
+  ]);
+  const list = "/sites/{site-id}/lists/{list-id}";
+  const row = operation(list + "/subscriptions/{subscription-id}/reauthorize", "POST", "beta");
+  assert.equal(result(row, { resourcePages }).evidence, owner + ", " + target);
+  const socket = documentationSource("beta", "subscriptions-socketio", ["Files.Read"], {
+    topic: "Files", subgroup: "drives", request: "GET /drives/{}/list/subscriptions/socketIo",
+  });
+  assert.equal(result(socket, { resourcePages }).kind, "excluded");
+  for (const path of [list, list + "/items", list + "/subscriptions/{subscription-id}/items",
+    "/me/drive/root", "/me/workflows/{workflow-id}/subscriptions", "/me/drive/root/subscriptions/socketIo"]) {
+    assert.equal(result(operation(path, "GET", "beta"), { resourcePages }).kind, "pending");
+  }
+  assert.throws(() => result({ ...row, version: "v1.0", id: "v1.0:operation" }, { resourcePages }), /application evidence/);
+  resourcePages.delete(target);
+  assert.throws(() => result(row, { resourcePages }), /application evidence/);
+});
+
+test("resource-specific Teams application grants preserve membership, tabs and user permissions", () => {
+  const path = "/groups/{group-id}/team";
+  const resourcePages = new Map([
+    ["v1.0:resources/team.md", "A collection of permissions granted to apps to access the team."],
+    ["v1.0:resources/resourcespecificpermissiongrant.md", "Specifies the permission that a specific Microsoft Entra app has."],
+  ]);
+  const row = operation(path + "/permissionGrants");
+  assert.equal(result(row, { resourcePages }).evidence, [...resourcePages.keys()].join(", "));
+  for (const suffix of ["/members", "/tabs", "/permissions", "/permissionGrants/{other-id}", "/permissionGrants/{resourceSpecificPermissionGrant-id}/content"]) {
+    assert.equal(result(operation(path + suffix), { resourcePages }).kind, "pending");
+  }
+  resourcePages.delete("v1.0:resources/team.md");
+  assert.throws(() => result(row, { resourcePages }), /administration evidence/);
+});
+
+test("Teams migration needs the exact resource action, linked page and explicit denial", () => {
+  const api = "v1.0:api/channel-startmigration.md";
+  const target = "v1.0:resources/channel.md";
+  const row = operation("/teams/{team-id}/primaryChannel/startMigration", "POST");
+  const url = "https://learn.microsoft.com/graph/api/channel-startmigration?view=graph-rest-1.0";
+  const input = {
+    resourcePages: new Map([[target, "[Start migration](../api/channel-startmigration.md)"]]),
+    pageScopes: new Map([[api, []]]), unsupported: new Set([api]), operationEvidence: new Map([[row.id, { url }]]),
+  };
+  assert.equal(result(row, input).evidence, target + ", " + api);
+  for (const change of [{ scopes: ["ChannelMessage.Send"] }, { method: "GET" },
+    { path: "/teams/{team-id}/primaryChannel/messages" }, { path: "/teams/{team-id}/primaryChannel/completeMigration" },
+    { path: "/me/chats/{chat-id}/startMigration" }, { path: "/chats/{chat-id}/messages/delta()" }]) {
+    assert.equal(result({ ...row, ...change }, input).kind, "pending");
+  }
+  assert.equal(result(row, { ...input, unsupported: new Set() }).kind, "pending");
+  assert.equal(result(row, { ...input, pageScopes: new Map([[api, ["Other.Scope"]]]) }).kind, "pending");
+  assert.equal(result(row, { ...input, operationEvidence: new Map() }).kind, "pending");
+  input.resourcePages.set(target, "different method");
+  assert.throws(() => result(row, input), /administration evidence/);
+});
+
+test("Places administration targets building definitions and geometry, leaving all check-ins and lookups", () => {
+  const place = "/places/{place-id}";
+  const level = place + "/graph.building/map/levels/{levelMap-id}";
+  const resourcePages = new Map([
+    ["beta:resources/place.md", "Represents different space types within a tenant."],
+    ["beta:resources/levelmap.md", "defines the physical floor structure within a building."],
+  ]);
+  for (const path of [place, level]) {
+    assert.equal(result(operation(path, "PATCH", "beta"), { resourcePages }).kind, "excluded");
+    assert.equal(result(operation(path, "GET", "beta"), { resourcePages }).kind, "pending");
+  }
+  for (const path of [place + "/graph.building/checkIns", place + "/graph.room/checkIns",
+    "/me/settings/workHoursAndLocations", "/me/calendar/events", level + "/unknown"]) {
+    assert.equal(result(operation(path, "POST", "beta"), { resourcePages }).kind, "pending");
+  }
+  resourcePages.delete("beta:resources/levelmap.md");
+  assert.throws(() => result(operation(level, "PATCH", "beta"), { resourcePages }), /administration evidence/);
+});
+
+test("eligibility route digests bind typed owners, methods and all members independently of input order", () => {
+  const a = "beta operation POST /places";
+  const b = "v1.0 operation POST /places";
+  const digest = createHash("sha256").update(a + " place\n" + b + " place").digest("hex");
+  const routes = new Map([[b, "place"], [a, "place"]]);
+  verifyRoutes(routes, digest);
+  routes.delete(b);
+  assert.throws(() => verifyRoutes(routes, digest), /eligibility route/);
+  routes.set(b, "roomlist");
+  assert.throws(() => verifyRoutes(routes, digest), /eligibility route/);
+  routes.set(b, "place");
+  routes.set(a.replace("POST", "GET"), "place");
+  assert.throws(() => verifyRoutes(routes, digest), /eligibility route/);
 });
