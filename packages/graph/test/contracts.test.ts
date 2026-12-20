@@ -512,3 +512,44 @@ test("composite site ID continuations accept literal commas only at the same can
   drift = true;
   await assert.rejects(reader.read(grant, list.op, { siteId }), { code: "provider_error" });
 });
+
+test("directory lookups use one exact SMTP value, including case-sensitive response checks", () => {
+  const lookup = { ...list, version: "v1.0", target: "users", path: "/users", args: { email: "smtp" }, ids: {},
+    scope: "User.ReadBasic.All", documentation: "user-list", example: { email: "a@example.org" },
+    filter: { field: "mail", op: "eq", arg: "email" }, fields: { mail: "string" } } as const;
+  const read = defineRead(lookup);
+  const step = read.plan(lookup.example);
+  assert.equal(step.url.searchParams.get("$filter"), "mail eq 'a@example.org'");
+  assert.deepEqual(step.project({ mail: "a@example.org", id: "other" }), { mail: "a@example.org" });
+  assert.throws(() => step.project({ mail: "A@example.org" }), { code: "provider_error" });
+  assert.throws(() => read.plan({ email: "a@example.org' or true" }), { code: "invalid_arguments" });
+  assert.throws(() => defineRead({ ...lookup, fields: { ...lookup.fields, id: "id" } }));
+});
+
+test("custom contact folders require explicit null and never expose known default IDs", async t => {
+  const contract = defineRead({ ...list, path: "/me/contactFolders", args: {}, ids: {}, filter: undefined, example: {},
+    customContactFolder: true, fields: { id: "id" }, scope: "Contacts.Read", produces: { field: "id", kind: "people.folder" } });
+  const rows: unknown[] = [{ id: "default", wellKnownName: "contacts" }, { id: "custom", wellKnownName: null }];
+  const { reader, grant, calls } = fixture(t, contract, () => Response.json({ value: rows }));
+  const page = await reader.read(grant, list.op, {});
+  assert.equal(page.items.length, 1);
+  assert.match(String(page.items[0]?.id), /^ref_/);
+  assert.equal(new URL(calls[0]?.url ?? "").searchParams.get("$select"), "id,wellKnownName");
+  rows.push({ id: "unknown" });
+  await assert.rejects(reader.read(grant, list.op, {}), { code: "provider_error" });
+});
+
+test("shared notebooks require an explicit Reader or Contributor role and sharing state", () => {
+  const spec = { ...list, path: "/me/onenote/notebooks", args: {}, ids: {}, filter: undefined, example: {},
+    sharedNotebook: true, fields: { id: "id" } } as const;
+  assert.throws(() => defineRead({ ...spec, ownNotebook: true }));
+  const step = defineRead(spec).plan({});
+  assert.equal(step.url.searchParams.get("$filter"), "userRole eq 'Reader' or userRole eq 'Contributor'");
+  assert.equal(step.url.searchParams.get("$select"), "id,userRole,isShared");
+  for (const userRole of ["Reader", "Contributor"]) {
+    assert.deepEqual(step.project({ id: "one", userRole, isShared: true }), { id: "one" });
+  }
+  for (const bad of [{ userRole: "Owner" }, { isShared: false }, { userRole: "None" }, { isShared: null }]) {
+    assert.throws(() => step.project({ id: "one", userRole: "Reader", isShared: true, ...bad }), { code: "provider_error" });
+  }
+});
