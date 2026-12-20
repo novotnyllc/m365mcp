@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { reachable } from "@m365mcp/broker/src/grants.ts";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineChange, isChangeContract, type ChangeSpec } from "../src/change.ts";
@@ -107,6 +108,20 @@ test("trusted pins, typed fields and exact authority are required before Graph I
     grant.rights = [{ ...contract.right, ...change }];
     assert.throws(plan);
   }
+  assert.equal(calls.length, 0);
+});
+
+test("pre-revision change limits cannot authorize the new receipt contract", async t => {
+  const { plan, calls, grant, contract } = await fixture(t, create);
+  const { transport, guidance, operation, right } = contract;
+  const prior = JSON.parse(transport.preconditions);
+  delete prior.receiptRevision;
+  const legacy = { ...transport, preconditions: JSON.stringify(prior) };
+  const limits = createHash("sha256").update(JSON.stringify([1, legacy, guidance, operation.label.en])).digest("base64url");
+  assert.notEqual(right.limits, limits);
+  assert.equal(plan().transportRevision, right.limits);
+  grant.rights = grant.rights.map(r => r.id === right.id ? { ...r, limits } : r);
+  assert.throws(plan, { code: "unavailable" });
   assert.equal(calls.length, 0);
 });
 

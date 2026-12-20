@@ -32,6 +32,16 @@ async function fixture(t) {
     append: { op: "onenote.appendPage", args: { ...common, pageId } } };
 }
 
+test("OneNote creation recovery requires destination inspection and fresh approval in every language", () => {
+  for (const change of changes.filter(c => c.operation.op.startsWith("onenote.create"))) {
+    assert.match(change.guidance.reconcile, /Check .*OneNote.*Do not retry while.*fresh approval/);
+    assert.doesNotMatch(change.guidance.reconcile, /before trying again/);
+    const { translations } = approvedChange(change);
+    assert.match(translations.es.reconcile, /OneNote.*No .*incierto.*otra aprobación/);
+    assert.match(translations.ja.reconcile, /OneNote.*不明.*改めて承認/);
+  }
+});
+
 test("OneNote creation and append show the shared notebook hierarchy and stop on role loss", async t => {
   const { f, calls, create, append, account, notebook, preview, row } = await fixture(t);
   const one = await account.propose(create);

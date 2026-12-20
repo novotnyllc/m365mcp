@@ -1,4 +1,4 @@
-import { effectReceipt } from "./effect-receipt.ts";
+import { effectReceipt, receiptRevision } from "./effect-receipt.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { smtp, smtpList } from "./calendar-guard.ts";
@@ -188,6 +188,7 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
     projection: JSON.stringify(create ? ["id", "subject", "start", "end", "attendees", "recurrence", "type", "isOrganizer", "isCancelled"]
       : update ? ["id", "start", "end", "attendees", "type", "isOrganizer", "isCancelled"] : []),
     preconditions: JSON.stringify({ guard: "calendar", calendarAction: action, ...(named && { named }), args, consumes, fields, status,
+      ...((status === 202 || status === 204) && { receiptRevision }),
       role: create ? "owner" : response ? "attendee" : "organizer", timeZone: "UTC", requiresRights, preflights,
       ...(create ? { pattern: "weekly", attendeeType: invite ? "required" : null }
         : { ifMatch: true, seriesMatch: true, occurrence, ...(response && { sendResponse: true }) }) }),
