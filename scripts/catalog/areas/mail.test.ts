@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, type Source } from "../families.ts";
-import { area } from "./mail.ts";
+import { area, resolutions } from "./mail.ts";
 
 function operation(method: string, path: string, pages: string[] = [], version = "beta") {
   const row: Source = {
@@ -105,4 +105,25 @@ test("MIME import stays deferred for both selectors and folder depths, not MIME 
       }
     }
   }
+});
+
+test("Mail proofs use named own-mailbox GETs and preserve the two Inbox-only documentation gaps", () => {
+  assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
+  for (const proof of resolutions) {
+    assert.ok(proof.kind !== "excluded");
+    assert.equal(proof.method, "GET");
+    assert.equal(proof.effect, "read");
+    assert.equal(proof.target, "me");
+    assert.match(proof.path, /^\/me\//);
+    assert.doesNotMatch(proof.scope, /Write|Send|Shared|^Notes\./);
+    if (proof.kind === "alternate") {
+      assert.ok(resolutions.some(row => row.kind === "selected" && row.transportId === proof.transportId &&
+        row.version !== proof.version && row.path === proof.path && row.scope === proof.scope &&
+        row.projection === proof.projection && row.preconditions === proof.preconditions));
+    }
+  }
+  assert.deepEqual(resolutions.filter(r => r.kind === "omission").map(r => r.sourceId), [
+    "v1.0:api/mailfolder-list-messagerules.md#GET /me/mailFolders/inbox/messageRules",
+    "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}",
+  ]);
 });

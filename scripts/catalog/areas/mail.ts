@@ -1,3 +1,5 @@
+import { reads } from "../../../packages/graph/src/reads/mail.ts";
+import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 
 type Purpose = [task: string, effect: string, concern?: string];
@@ -296,3 +298,54 @@ export const area: Area = { topic: "Mail", rules: [
     "POST permanentDelete": ["permanently delete an Outlook task", "permanent delete"],
   }),
 ] };
+
+// Bind the exact projected signature to each reviewed source. No continuation or retry can switch versions.
+function select(op: string, sourceId: string, reason: string, alternate?: string): Resolution[] {
+  const transport = reads.find(entry => entry.operation.op === op)?.transport;
+  if (!transport) throw new Error("Missing mail read " + op);
+  const { id: transportId, operationId, ...candidate } = transport;
+  if (sourceId === operationId) {
+    const path = candidate.path.replace(/\{[\w-]+\}/g, "{}");
+    return [{ ...candidate, path, transportId, sourceId, reason, kind: "omission" }];
+  }
+  if (sourceId !== candidate.version + ":" + operationId) throw new Error("Mail selection drift " + op);
+  const result: Resolution[] = [{ ...candidate, transportId, sourceId, reason, kind: "selected" }];
+  if (alternate) {
+    if (candidate.version !== "v1.0" || alternate !== "beta:" + operationId) throw new Error("Mail alternate drift " + op);
+    result.push({ ...candidate, version: "beta", transportId, sourceId: alternate, reason, kind: "alternate" });
+  }
+  return result;
+}
+
+export const resolutions: readonly Resolution[] = [
+  ...select("mail.notes.list", "v1.0:me.ListNotes",
+    "Stable metadata and the Notes reference support paged title and timestamp selection. Beta has no matching operation."),
+  ...select("mail.notes.get", "v1.0:me.GetNotes",
+    "Stable metadata supports one ShortNotes item and its category and attachment flags without fetching content."),
+  ...select("mail.categories.list", "v1.0:me.outlook.ListMasterCategories",
+    "Both versions page the same master category IDs, names and colors for this mailbox under MailboxSettings.Read.",
+    "beta:me.outlook.ListMasterCategories"),
+  ...select("mail.categories.get", "v1.0:me.outlook.GetMasterCategories",
+    "Both versions bind the same mailbox category ID and return the same name and color under MailboxSettings.Read.",
+    "beta:me.outlook.GetMasterCategories"),
+  ...select("mail.rules.list", "v1.0:api/mailfolder-list-messagerules.md#GET /me/mailFolders/inbox/messageRules",
+    "The reference fixes the folder to Inbox. Use its exact list request and select state without conditions or forwarding targets."),
+  ...select("mail.rules.get", "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}",
+    "The documented Inbox-only request binds one rule and exposes its enabled, read-only and error state."),
+  ...select("mail.attachments.list", "v1.0:me.messages.ListAttachments",
+    "Both versions page the same base attachment metadata for one message under Mail.Read without content or expansion.",
+    "beta:me.messages.ListAttachments"),
+  ...select("mail.attachments.inFolder", "v1.0:me.mailFolders.messages.ListAttachments",
+    "Both Mail.Read routes require the same folder and message and support the same attachment metadata and page limit.",
+    "beta:me.mailFolders.messages.ListAttachments"),
+  ...select("mail.folders.get", "beta:me.GetMailFolders",
+    "Only beta exposes wellKnownName to identify a default folder independently of its localized display name."),
+  ...select("mail.folders.message", "v1.0:me.mailFolders.GetMessages",
+    "Both versions support the same message and folder bindings and basic message fields with Mail.ReadBasic.",
+    "beta:me.mailFolders.GetMessages"),
+  ...select("mail.messages.status", "beta:me.GetMessages",
+    "Only beta includes unsubscribeEnabled alongside message state. Do not expose header commands or perform unsubscribe."),
+  ...select("mail.settings.locale", "v1.0:me.GetMailboxSettings",
+    "Both versions expose the same locale, time zone and formats on the signed-in mailbox with MailboxSettings.Read.",
+    "beta:me.GetMailboxSettings"),
+];
