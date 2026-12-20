@@ -1,7 +1,6 @@
 import type { Resolution, SiblingProof } from "../resolution.ts";
 
-// Detached from the area registry. A new sharing right must be reviewed
-// independently of the existing metadata read on the same item.
+// Sharing status and roles have separate authority from item metadata.
 const path = "/drives/{drive-id}/items/{driveItem-id}";
 const common = { method: "GET", effect: "read", scope: "Files.Read", target: "drives" } as const;
 const slots = { args: { driveId: "driveId", driveItemId: "driveItemId" },

@@ -25,7 +25,9 @@ function resolve(entries = proofs, transports = routes, scopes = pages) {
   return resolveSources(groups, scopes, transports, new Map([["Files", entries]]));
 }
 
-test("detached owner item sharing proofs require separate reads, a current item probe and exact scope in each version", () => {
+test("owner item sharing proofs require separate reads, a current item probe and exact scope in each version", () => {
+  assert.ok(primary.siblings?.includes(sharingStatus));
+  assert.ok(resolutions.includes(sharingRoles) && resolutions.includes(sharingAlternate));
   const decisions = resolve();
   assert.deepEqual(decisions.map(d => d.kind), ["selected", "selected", "alternate"]);
   assert.deepEqual(decisions[0]?.siblings, [sharingStatus.transportId]);

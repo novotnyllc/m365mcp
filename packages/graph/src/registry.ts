@@ -17,6 +17,7 @@ import { reads as calendar, pendingCalendarReads } from "./reads/calendar.ts";
 import { reads as excel, booleanCalculations, dateCalculations, textCalculations } from "./reads/excel.ts";
 import { generalTermReads } from "./reads/general-terms.ts";
 import { locationReads, navigationReads } from "./reads/file-locations.ts";
+import { sharingReads } from "./reads/file-sharing.ts";
 import { reads as files, driveRootGet, rootByName, officeReads, textDownload } from "./reads/files.ts";
 import { mailDeltaReads } from "./reads/mail-delta.ts";
 import { groupDirectoryReads, groupMailReads, groupMembership } from "./reads/mail-groups.ts";
@@ -37,6 +38,7 @@ const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
 const typedCalculations = [...booleanCalculations, ...dateCalculations, ...textCalculations];
 const pendingReads: readonly ReadContract[] = [
   ...noteLocations, ...generalTermReads, ...heldBranchReads, ...heldTeamsReads, attachmentText, plannerRequirements,
+  ...sharingReads,
 ];
 
 // Eligible for separate consent and review in the application release snapshot.
