@@ -208,9 +208,14 @@ function pair(op: string, selected: string, alternate: string, boundary: string,
 
 function pageText(): Resolution {
   const read = reads.find(entry => entry.operation.op === "onenote.text");
-  if (!read) throw new Error("Missing page text contract");
+  const shared = reads.find(entry => entry.operation.op === "onenote.sharedText");
+  if (!read || !shared) throw new Error("Missing page text contract");
   return {
     ...read.transport, transportId: "onenote.text", sourceId: "v1.0:me.onenote.GetPagesContent", kind: "selected",
+    siblings: [{
+      ...shared.transport, sourceId: "v1.0:me.onenote.GetPagesContent", kind: "selected", transportId: "onenote.sharedText",
+      reason: "The page-get content template also supports Notes.Read.All. Shared page text requires a distinct shared-in page reference.",
+    }],
     reason: "The page-get content template documents this GET with Notes.Read. Only a listed page reference can request bounded HTML for local plain text extraction.",
   };
 }

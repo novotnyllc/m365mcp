@@ -221,8 +221,24 @@ const topics = new Map<string, Topic>([
   }],
 ]);
 
-// Content is a separate decision even where the provider scope and topic also cover metadata.
-const content = new Map<string, Topic>([
+// Content and broader searches are separate decisions even where the provider scope and topic also cover metadata.
+const individual = new Map<string, Topic>([
+  ["files.drive.root.search", {
+    separate: true,
+    title: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },
+    impact: {
+      es: "Buscar desde la raíz de una unidad a la que tienes acceso. La búsqueda puede tener en cuenta más que el nombre. Solo se devuelven metadatos como el nombre, el tamaño, el tipo de archivo o el número de elementos.",
+      ja: "アクセス可能なドライブのルートから検索します。名前以外も検索対象になる場合があります。取得するのは名前、サイズ、ファイルの種類、フォルダー内の項目数などのメタデータだけです。",
+    },
+  }],
+  ["onenote.sharedText", {
+    separate: true,
+    title: { en: "Read shared page text", es: "Leer texto de una página compartida", ja: "共有ページの本文を読む" },
+    impact: {
+      es: "Leer el texto de una página de un bloc compartido contigo, sin enlaces, imágenes, adjuntos ni formato complejo.",
+      ja: "共有されたノートブックの 1 ページの本文を読み取ります。リンク、画像、添付ファイル、複雑な書式は含みません。",
+    },
+  }],
   ["onenote.text", {
     separate: true,
     title: { en: "Read page text", es: "Leer texto de página", ja: "ページ本文を読む" },
@@ -270,6 +286,14 @@ const actionImpacts = new Map<string, Topic["impact"]>([
     es: "Ver los nombres y correos de quienes dependen de ti. Microsoft exige acceso a los datos básicos de los perfiles de toda la organización.",
     ja: "直属の部下の名前とメールアドレスを表示します。Microsoft は組織全体のプロフィールの基本情報を読み取る権限を要求します。",
   }],
+  ["mail.folders.operation", {
+    es: "Consultar el estado actual de una operación de la carpeta de correo seleccionada.",
+    ja: "選択したメールフォルダーの操作 1 件の現在の状態を確認します。",
+  }],
+  ["mail.attachments.get", {
+    es: "Ver el nombre, tipo, tamaño y fecha de modificación de un adjunto y si está insertado en el mensaje. No se descarga su contenido.",
+    ja: "添付ファイルの名前、種類、サイズ、更新日時と本文内への埋め込みの有無を確認します。内容はダウンロードしません。",
+  }],
   ["mail.folders.messages", {
     es: "Ver los asuntos de los mensajes de una carpeta, si se han leído y si son borradores. No se incluye el cuerpo.",
     ja: "フォルダー内のメッセージの件名、既読・未読、下書きかどうかを確認します。本文は取得しません。",
@@ -293,7 +317,7 @@ export function readChoices(reads: readonly ReadContract[]): readonly ReadChoice
   return reads.map(contract => {
     if (!isReadContract(contract)) throw new Error("Uncompiled read choice");
     const { operation, right } = contract;
-    const section = content.get(right.id) ?? topics.get(operation.topic);
+    const section = individual.get(right.id) ?? topics.get(operation.topic);
     if (!section || operation.topic.split(".", 1)[0] !== workload(right) || operation.right !== right.id ||
         operation.effect !== "read" || right.effect !== "read" || seen.has(right.id)) {
       throw new Error("Missing or ambiguous read choice");

@@ -152,7 +152,7 @@ export const xlsxDocument = defineRead({
   fields: { format: "string", source: "string", text: "string", truncated: "boolean" },
 });
 
-// Build-only evidence export. Release and JS selection belong to m365 and exclude the unverified v1.0 redirect read.
+// Shared export: the runtime and other lanes import only these six reads.
 // Same bounded text range through the v1.0 content route, a distinct authority that follows only the documented redirect.
 export const textDownload = defineRead({
   op: "files.textDownload", topic: "files.drive", source: "Files",
@@ -170,6 +170,24 @@ export const textDownload = defineRead({
 });
 
 
-export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange, textDownload]);
+// Bounded search of one drive root under a producer-bound drive. The q text is typed and encoded by the contract.
+export const rootSearch = defineRead({
+  op: "files.drive.root.search", topic: "files.drive", source: "Files",
+  label: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },
+  description: "Search the root of a drive you can access. The response contains metadata only: name, size, file type, or child count. Matches are not guaranteed to be name-only.",
+  terms: "search find files drive buscar archivos ファイル 検索", example: { driveId: drive, q: "report" },
+  revision: "1", scope: "Files.Read", target: "drives", effect: "read",
+  version: "v1.0", method: "GET", path: "/drives/{drive-id}/root/search(q='{q}')",
+  operationId: "v1.0:api/driveitem-search.md#GET /drives/{}/root/search(q='{}')", documentation: "driveitem-search",
+  paging: "page", pagingKey: "$skipToken", driveSearch: true,
+  args: { driveId: "driveId", q: "text" }, ids: { "drive-id": "driveId" },
+  consumes: { driveId: { kind: "files.drive", from: ["files.drives.list"] } },
+  localItem: true, matchArgs: { "parentReference.driveId": "driveId" },
+  fields: { id: "driveItemId", name: "string", size: "number", file: { nullable: { mimeType: "string" } }, folder: { nullable: { childCount: "number" } } },
+});
+export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange, textDownload, rootSearch]);
+
+// Build-only evidence: the unverified v1.0 redirect read is in the shared evidence array and is excluded from release selection by the registry.
+export const buildOnlyReads = Object.freeze([textDownload]);
 // Offline export: Office text reads are proved here but not yet registered. The integrator registers them only after the m365 choice topic and verified assembly.
 export const officeReads = Object.freeze([docxDocument, pptxDocument, xlsxDocument]);

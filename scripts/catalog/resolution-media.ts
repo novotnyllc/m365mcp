@@ -56,11 +56,14 @@ export function mediaEvidence(t: Transport, source: Source, registry: ReadonlyMa
     return;
   }
   if (binary === "noteText") {
+    const shared = t.id === "onenote.sharedText";
     assert(source.id === "v1.0:me.onenote.GetPagesContent" && t.documentation === "page-get" &&
-      t.scope === "Notes.Read" && t.version === "v1.0" && binaryHelpers === undefined, "invalid page text binding");
+      (shared || t.id === "onenote.text") && t.scope === (shared ? "Notes.Read.All" : "Notes.Read") &&
+      t.version === "v1.0" && binaryHelpers === undefined, "invalid page text binding");
     assert.deepEqual(ids, { "onenotePage-id": "pageId" });
     assert.deepEqual(args, { pageId: "id" });
-    assert.deepEqual(consumes, { pageId: { kind: "onenote.page", from: ["onenote.pages"], global: true } });
+    assert.deepEqual(consumes, { pageId: { kind: shared ? "onenote.sharedPage" : "onenote.page",
+      from: [shared ? "onenote.sharedPages" : "onenote.pages"], global: true } });
     assert.deepEqual(JSON.parse(t.projection), { text: "string" });
     return;
   }

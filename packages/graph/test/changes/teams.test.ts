@@ -320,3 +320,28 @@ test("a successful HTTP status alone cannot confirm a message in another channel
   }
   assert.equal(f.writes.length, 3);
 });
+
+test("visibility changes target only the signed-in participant and require fresh viewpoint evidence", async t => {
+  const f = await fixture(t);
+  for (const [action, isHidden, path] of [["hideChat", false, "/hideForUser"], ["unhideChat", true, "/unhideForUser"]] as const) {
+    const right = change(action).right;
+    assert.deepEqual(right.scopes, ["Chat.ReadWrite"]);
+    assert.throws(() => f.plan(action, { ...f.inChat, user: { id: userId } }), { code: "invalid_arguments" });
+    const state = { id: chatId, chatType: "group", topic: "Working group" };
+    f.data.set(chat, state);
+    const plan = f.plan(action, f.inChat);
+    await assert.rejects(plan.review(), { code: "unavailable" });
+    f.data.set(chat, { ...state, viewpoint: { isHidden } });
+    const review = await plan.review();
+    assert.ok(review.fields.some(f => f.label === "Visibility" && f.value === JSON.stringify(isHidden ? "hidden" : "visible")));
+    f.data.set(chat, { ...state, viewpoint: { isHidden: !isHidden } });
+    await assert.rejects(plan.review(), { code: "unavailable" });
+    assert.throws(() => plan.prepare(review, "fixture"), { code: "unavailable" });
+    f.data.set(chat, { ...state, viewpoint: { isHidden } });
+    assert.deepEqual(await plan.prepare(await plan.review(), "fixture")(), { status: "Completed" });
+    const request = f.writes.at(-1);
+    assert.equal(request?.url, origin + "/v1.0" + chat + path);
+    assert.deepEqual(await request.json(), { user: { id: oid, tenantId: tid } });
+  }
+  assert.equal(f.writes.length, 2);
+});

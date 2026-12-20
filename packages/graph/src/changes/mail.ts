@@ -112,3 +112,24 @@ export const changes: readonly ChangeContract[] = [
     },
   }),
 ];
+
+const rulePath = "/me/mailFolders/inbox/messageRules/{messageRule-id}";
+export const disableRule = defineChange({
+  ...own, ...edit, op: "mail.rules.disable", topic: "mail.rules", scope: "MailboxSettings.ReadWrite",
+  path: rulePath, operationId: "v1.0:api/messagerule-update.md#PATCH /me/mailFolders/inbox/messageRules/{}",
+  documentation: "messagerule-update",
+  label: { en: "Disable an Inbox rule", es: "Desactivar una regla de la bandeja de entrada", ja: "受信トレイのルールを無効化" },
+  description: "Turn off one enabled Outlook Inbox rule. This can stop automatic filing, alerts or forwarding.",
+  terms: "disable turn off inbox rule desactivar regla bandeja 受信トレイ ルール 無効",
+  fields: ["isEnabled"], example: { ruleId: "ruleId", isEnabled: false },
+  ids: { "messageRule-id": "ruleId" }, consumes: { ruleId: { kind: "mail.rule", from: ["mail.rules.get"] } },
+  preflight: {
+    path: rulePath, operationId: "v1.0:api/messagerule-get.md#GET /me/mailFolders/inbox/messageRules/{}",
+    documentation: "messagerule-get", display: "displayName", scope: "MailboxSettings.Read",
+  },
+  guidance: {
+    consequence: "Stop this Inbox rule from acting on future messages. This can interrupt filing, alerts or forwarding. Earlier actions stay in place.",
+    reconcile: "Check whether this rule is off in Outlook before trying again.",
+    changed: "Review the current rule in Outlook before proposing another change.",
+  },
+});
