@@ -125,3 +125,28 @@ test('SF7 admission bounded before serving additional forms and duplicate POST p
   assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 256);
   assert.equal(f.upstream.calls.length, 0);
 });
+
+test('M1 a revoked handler returns the standard challenge, malformed live requests stay 400', async t => {
+  const f = fixture(t);
+  const grant = await f.connect();
+  const challenge = (await f.broker.fetch(new Request(resource))).headers.get('WWW-Authenticate');
+  const malformed = await f.call(grant.access_token, { 'MCP-Session-Id': 'unsupported' });
+  assert.equal(malformed.status, 400);
+  assert.equal(malformed.headers.get('WWW-Authenticate'), null);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  f.options.handle = async (_request, context) => {
+    started.resolve();
+    await release.promise;
+    context.recheck();
+    return new Response('private');
+  };
+  const pending = f.call(grant.access_token);
+  await started.promise;
+  await f.revoke(grant.access_token);
+  release.resolve();
+  const result = await pending;
+  assert.equal(result.status, 401);
+  assert.equal(result.headers.get('WWW-Authenticate'), challenge);
+  assert.equal(await result.text(), '');
+});

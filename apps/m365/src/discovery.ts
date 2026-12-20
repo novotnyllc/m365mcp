@@ -74,7 +74,11 @@ function signature(action: Option['actions'][number], lang: Language) {
 }
 
 function rank(task: string, choices: Choice[], lang: Language): string {
-  const text = task.normalize('NFKC').toLowerCase().trim();
+  const normalize = (value: string) => value.normalize('NFKC').toLowerCase().trim();
+  const text = normalize(task);
+  const exact = choices.flatMap(c => c.actions).filter(a =>
+    Object.values(a.label).some(label => normalize(label) === text));
+  if (exact.length) return exact.slice(0, 3).map(a => signature(a, lang)).join('\n');
   const words = Array.from(new Intl.Segmenter(lang, { granularity: 'word' }).segment(text))
     .filter(s => s.isWordLike).map(s => s.segment).join('_');
   // Use word boundaries for Latin phrases and match Japanese compounds without spaces.

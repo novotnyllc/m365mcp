@@ -339,3 +339,43 @@ test("wrong message, conversation and read status are rejected even on the corre
   await assert.rejects(reader.read(grant, "mail.thread", { id: "other" }), { code: "provider_error" });
   await assert.rejects(reader.read(grant, "mail.unread", {}), { code: "provider_error" });
 });
+
+test("idle mailbox counters expire after withdrawal even without another read", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  const { reader, grant, sql, store } = fixture(t, () => Response.json({ value: [] }));
+  assert.equal(reader.nextExpiry(), null);
+  const due = Date.now() + 660_000;
+  await reader.read(grant, "mail.list", {});
+  await reader.read({ ...grant, lineage: "sibling" }, "mail.list", {});
+  reader.invalidate(grant.lineage);
+  assert.equal(reader.nextExpiry(), due);
+  reader.expire(due - 1);
+  assert.equal(sql.exec("SELECT requests FROM mail_quota")[0]?.requests, 2);
+  reader.expire(due);
+  assert.equal(sql.exec("SELECT * FROM mail_quota").length, 0);
+  assert.equal(new MailReader(() => store, sql).nextExpiry(), null);
+});
+
+test("cleanup groups long backoffs by minute and preserves shared limits across restart", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  let seconds = 661;
+  const { reader, grant, sql, store, calls } = fixture(t, () =>
+    new Response(null, { status: 429, headers: { "Retry-After": String(seconds++) } }));
+  for (let i = 0; i < 10; i++) {
+    const identity = { ...grant.identity, oid: String(i) };
+    await assert.rejects(reader.read({ ...grant, identity }, "mail.list", {}), { code: "throttled" });
+  }
+  const due = Date.now() + 720_000;
+  assert.equal(reader.nextExpiry(), due);
+  t.mock.timers.tick(660_000);
+  reader.expire(Date.now());
+  const restarted = new MailReader(() => store, sql);
+  assert.equal(restarted.nextExpiry(), due);
+  await assert.rejects(restarted.read({ ...grant, lineage: "other", identity: { ...grant.identity, oid: "0" } },
+    "mail.list", {}), { code: "throttled", retryAfterSeconds: 1 });
+  assert.equal(calls.length, 10);
+  t.mock.timers.tick(60_000);
+  restarted.expire(Date.now());
+  assert.equal(sql.exec("SELECT * FROM mail_quota").length, 0);
+  assert.equal(restarted.nextExpiry(), null);
+});
