@@ -10,7 +10,7 @@ import { documentationSource, families, type Area, type Evidence, type Source } 
 import { extraChanges, extraReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
 import { calendarEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
-import { comparisons, reviewGroups } from "./catalog/resolution-groups.ts";
+import { comparisons, entryPoints, reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
 import { reference, reconcile, template, verbs, type Omission } from "./catalog/docs.ts";
@@ -306,6 +306,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
   if (mode === "--groups") return {
     ...pins, groups: reviewGroups(groups, [...decisions, ...resourceDecisions], evidence), reuses,
+    entryPoints: entryPoints(groups, [...decisions, ...resourceDecisions], evidence, transports),
     comparisons: comparisons(groups, [...decisions, ...resourceDecisions], evidence, transports, projections),
   };
   if (mode === "--coverage") verifyCoverage([...decisions, ...resourceDecisions]);

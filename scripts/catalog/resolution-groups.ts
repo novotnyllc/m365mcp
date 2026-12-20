@@ -89,3 +89,40 @@ export function comparisons(groups: ReturnType<typeof families>, decisions: Deci
     });
   }).sort((a, b) => a.sourceId === b.sourceId ? (a.authority < b.authority ? -1 : 1) : a.sourceId < b.sourceId ? -1 : 1);
 }
+
+// Prioritize scoped requests with a concrete entry point. The last selector
+// must immediately follow a registered collection, or the path must be a
+// literal under /me. Report scope and authority separately; identifying a
+// producer never authorizes calling the child or reusing another API version.
+export function entryPoints(groups: ReturnType<typeof families>, decisions: Decision[], evidence: Evidence,
+  transports: readonly Transport[]) {
+  const pending = new Set(decisions.filter(d => d.kind === "pending").map(d => d.sourceId));
+  const selected = new Set(decisions.filter(d => d.kind === "selected" || d.kind === "omission")
+    .flatMap(d => [d.transportId, ...(d.siblings ?? [])]));
+  const collections = transports.flatMap(t => {
+    if (!selected.has(t.id) || t.effect !== "read" || t.method !== "GET" || t.paging !== "page") return [];
+    const { produces } = JSON.parse(t.preconditions);
+    if (produces?.field !== "id" || !produces.kind) return [];
+    return [{ path: t.path, version: t.version, authority: t.id, scope: t.scope, reference: String(produces.kind) }];
+  });
+  const normalized = (path: string) => path.replace(/\{[\w-]+\}/g, "{}");
+  return groups.flatMap(({ topic, task, target, effect, members }) => members.flatMap(({ source }) => {
+    if (!pending.has(source.id) || !source.path || !source.method || !source.scopes.length ||
+      !/^(?:\/(?:[A-Za-z][\w.-]*|\{[\w-]*\}))+$/u.test(source.path)) return [];
+    const { path, method, version } = source;
+    const slot = path.lastIndexOf("/{");
+    const parent = path.slice(0, slot);
+    const producers = slot < 0 ? [] : collections.filter(t => t.version === version &&
+      (source.kind === "documentation" ? normalized(t.path) : t.path) === parent);
+    if (slot < 0 ? !path.startsWith("/me/") : !producers.length) return [];
+    const pages = source.kind === "operation" ? source.documentation : [source.documentation];
+    const references = pages.flatMap(slug => {
+      const page = version + ":api/" + slug + ".md";
+      const scopes = (evidence.pageScopes.get(page + "#" + source.id) ?? evidence.pageScopes.get(page) ?? [])
+        .filter(scope => source.scopes.includes(scope));
+      return scopes.length ? [{ page, scopes }] : [];
+    });
+    if (!references.length) return [];
+    return [{ sourceId: source.id, topic, method, path, task, target, effect, references, producers }];
+  }));
+}
