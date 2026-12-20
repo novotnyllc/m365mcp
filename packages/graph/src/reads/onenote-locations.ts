@@ -18,8 +18,8 @@ const labels: Record<string, [string, string, string]> = {
   recent: ["List recently accessed notebooks", "Ver blocs de notas recientes", "最近使用したノートブック一覧"],
 };
 const locations = {
-  groups: ["Microsoft 365 group", "Grupo de Microsoft 365", "Microsoft 365 グループ", "in a group you belong to directly"],
-  sites: ["SharePoint site", "Sitio de SharePoint", "SharePoint サイト", "on a verified SharePoint site in your organization"],
+  groups: ["OneNote in a Microsoft 365 group", "OneNote de un grupo de Microsoft 365", "Microsoft 365 グループの OneNote", "in a group you belong to directly"],
+  sites: ["OneNote on a SharePoint site", "OneNote de un sitio de SharePoint", "SharePoint サイトの OneNote", "on a verified SharePoint site in your organization"],
   me: ["My accessible notebooks", "Mis blocs de notas accesibles", "アクセスできるノートブック", "across your own and shared notebooks"],
 };
 
