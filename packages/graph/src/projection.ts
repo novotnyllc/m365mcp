@@ -6,6 +6,7 @@ export const identifiers = {
   id: z.string().regex(id),
   guid: z.guid(),
   versionId: z.string().regex(/^\d{1,10}\.\d{1,10}$/),
+  siteOperationId: z.string().regex(/^(?:contentTypeCopy,0x[\da-fA-F]{2,480}|[A-Za-z0-9_-]{1,256})$/),
   listItemId: z.string().regex(/^[1-9]\d{0,9}$/),
   siteId: z.string().regex(new RegExp(
     `^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?[.]sharepoint[.]com,${guid},${guid}$`)),

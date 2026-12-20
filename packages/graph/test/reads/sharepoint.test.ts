@@ -4,10 +4,12 @@ import test, { type TestContext } from "node:test";
 import { defineRead } from "../../src/contracts.ts";
 import { generalTermReads } from "../../src/reads/general-terms.ts";
 import { generalTermSpecs } from "../../src/general-terms.ts";
+import { siteNavigationSpecs } from "../../src/site-navigation.ts";
+import { heldSiteNavigation } from "../../src/reads/site-navigation.ts";
 import { heldBranchReads, pendingSiteReads, reads as currentReads } from "../../src/reads/sharepoint.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
 
-const reads = [...currentReads, ...pendingSiteReads, ...heldBranchReads, ...generalTermReads];
+const reads = [...heldSiteNavigation, ...currentReads, ...pendingSiteReads, ...heldBranchReads, ...generalTermReads];
 
 const tid = "aaaa1111-0000-0000-0000-000000000001";
 const collection = "aaaa1111-0000-0000-0000-000000000002";
@@ -83,7 +85,9 @@ function fixture(t: TestContext) {
   }
   const followed = async () => ({ siteId: (await read("sites.followed", {}, "v1.0/me/followedSites", siteSelect, site)).id });
   const library = async (args: object) => ({ ...args, listId: (await read("lists.list", args, root + "/lists", listSelect, list)).id });
-  return { calls, reader, grant, read, denied, followed, library, respond(value: unknown) { response = value; } };
+  const selectedSite = async () => ({ siteId: (await read("sites.get", await followed(), root,
+    "id,displayName,name,lastModifiedDateTime,createdDateTime,isPersonalSite,sharepointIds", site, true)).id });
+  return { calls, reader, grant, read, denied, followed, library, selectedSite, respond(value: unknown) { response = value; } };
 }
 
 test("followed sites require a matching tenant, site collection and web before issuing a reference", async t => {
@@ -612,6 +616,126 @@ test("general taxonomy pins group filters, reference families, projections and b
       { scope: "TermStore.ReadWrite.All" }, { fields: { description: "string" as const } },
       { produces: { field: "id", kind: "sharepoint.taxonomy.groups" } }]) {
       assert.throws(() => defineRead({ ...full, ...patch }));
+    }
+  }
+});
+
+test("operation lookup requires a verified site, the right issuer, the full parent chain and a matching result", async t => {
+  const { reader, grant, denied, followed, selectedSite, library, respond, read } = fixture(t);
+  await denied("sites.operations", await followed());
+  const parent = await selectedSite();
+  const args = await library(parent);
+  const row = { id: "contentTypeCopy,0x010100298A15181454D84EBB62EDD7559FCBFE", status: "running",
+    type: "contentTypeCopy", statusDetail: "PRIVATE", resourceLocation: "PRIVATE", resourceId: "PRIVATE" };
+  const select = "id,status,type,percentageComplete,createdDateTime,lastActionDateTime";
+  const operationId = (await read("sites.operations", parent, root + "/operations", select, row)).id;
+  const local = (await read("lists.operations", args, listPath + "/operations", select, row)).id;
+  const suffix = "/operations/" + encodeURIComponent(row.id);
+  const chosen = { ...parent, operationId };
+  assert.equal((await read("sites.operation", chosen, root + suffix, select, row, true)).id, operationId);
+  await read("lists.operation", { ...args, operationId: local }, listPath + suffix, select, row, true);
+  await denied("sites.operation", { ...parent, operationId: row.id });
+  await denied("sites.operation", { ...parent, operationId: local });
+  await denied("lists.operation", { ...args, operationId });
+  await denied("sites.operation", chosen, { ...grant, rights: grant.rights.filter(r => r.id !== "sharepoint.sites.operations") });
+  for (const bad of [{ ...row, id: "other" }, { ...row, error: { message: "PRIVATE" } }]) {
+    respond(bad);
+    await assert.rejects(reader.read(grant, "sharepoint.sites.operation", chosen), { code: "provider_error" });
+  }
+  for (const id of ["..", "contentTypeCopy,0x01/x", "contentTypeCopy,0x01?expand", "other,0x0101", "%2F"]) {
+    respond({ value: [{ ...row, id }] });
+    await assert.rejects(reader.read(grant, "sharepoint.sites.operations", parent), { code: "provider_error" });
+  }
+});
+
+test("list titles and historical titles each require consent and only expand Title", async t => {
+  const { reader, grant, calls, read, denied, selectedSite, library, respond } = fixture(t);
+  const args = await library(await selectedSite());
+  const entry = { id: "7", lastModifiedDateTime: time, fields: { Title: "Design", Customer: "PRIVATE" }, webUrl: "PRIVATE" };
+  respond({ value: [entry] });
+  const titles = await reader.read(grant, "sharepoint.items.titles", args);
+  assert.deepEqual(titles.items, [{ lastModifiedDateTime: time, fields: { Title: "Design" } }]);
+  assert.equal(calls.at(-1)?.url, "https://graph.microsoft.com/" + listPath + "/items?%24expand=fields%28select%3DTitle%29");
+  await denied("items.titles", { ...args, expand: "fields" });
+  await denied("items.titles", args, { ...grant, rights: grant.rights.filter(r => r.id !== "sharepoint.items.titles") });
+  respond({ value: Array(11).fill(entry) });
+  await assert.rejects(reader.read(grant, "sharepoint.items.titles", args), { code: "too_large" });
+  const item = await read("items.list", args, listPath + "/items", "", entry);
+  const chosen = { ...args, itemId: item.id };
+  const path = listPath + "/items/7/versions";
+  const earlier = { ...entry, id: "3.0", fields: { Title: "Draft", Customer: "PRIVATE" } };
+  const versionId = (await read("versions.list", chosen, path, "id,lastModifiedDateTime", earlier)).id;
+  const selected = { ...chosen, versionId };
+  respond(earlier);
+  const title = await reader.read(grant, "sharepoint.versions.title", selected);
+  assert.deepEqual(title.items, [{ id: versionId, lastModifiedDateTime: time, fields: { Title: "Draft" } }]);
+  assert.equal(calls.at(-1)?.url, "https://graph.microsoft.com/" + path +
+    "/3.0?%24select=id%2ClastModifiedDateTime&%24expand=fields%28select%3DTitle%29");
+  await denied("versions.title", { ...selected, versionId: "3.0" });
+  for (const change of [{ id: "4.0" }, { fields: {} }, { fields: { Title: "Old", title: "New" } }]) {
+    respond({ ...earlier, ...change });
+    await assert.rejects(reader.read(grant, "sharepoint.versions.title", selected), { code: "provider_error" });
+  }
+});
+
+test("column formatting is separate for site and list columns and excludes defaults and formulas", async t => {
+  const { read, denied, selectedSite, library } = fixture(t);
+  const parent = await selectedSite();
+  const args = await library(parent);
+  const row = { id: other, name: "Rate", number: { displayAs: "percentage", minimum: 0, maximum: 1, extra: "PRIVATE" },
+    calculated: { formula: "PRIVATE" } };
+  const select = "id,name,displayName,required,readOnly";
+  const siteColumn = await read("columns.site", parent, root + "/columns", select, row);
+  const local = await read("columns.list", args, listPath + "/columns", select, row);
+  const fields = "id,name,displayName,number,dateTime,currency";
+  const detail = await read("columns.siteFormat", { ...parent, columnId: siteColumn.id }, root + "/columns/" + other, fields, row, true);
+  assert.deepEqual(detail.number, { displayAs: "percentage", minimum: 0, maximum: 1 });
+  const data = await read("columns.listFormat", { ...args, columnId: local.id }, listPath + "/columns/" + other, fields,
+    { id: other, name: "Date", dateTime: { format: "dateOnly", extra: "PRIVATE" } }, true);
+  assert.deepEqual(data.dateTime, { format: "dateOnly" });
+  await denied("columns.listFormat", { ...args, columnId: siteColumn.id });
+  await denied("columns.siteFormat", { ...parent, columnId: local.id });
+});
+
+test("page position queries use only verified page, section and column references and discard HTML", async t => {
+  const { calls, reader, grant, read, denied, selectedSite, respond } = fixture(t);
+  const parent = await selectedSite();
+  const article = await read("pages.articles", parent, root + "/pages/microsoft.graph.sitePage",
+    pageSelect + ",promotionKind,showComments", { id: other, title: "Home" });
+  const page = { ...parent, pageId: article.id };
+  const path = root + "/pages/" + other + "/microsoft.graph.sitePage";
+  const sections = path + "/canvasLayout/horizontalSections";
+  const section = await read("pages.sections", page, sections, "id,layout,emphasis", { id: "1", layout: "oneColumn" });
+  const selected = { ...page, sectionId: section.id };
+  const column = await read("pages.columns", selected, sections + "/1/columns", "id,width", { id: "2", width: 12 });
+  const args = { ...selected, columnId: column.id };
+  respond({ value: [{ "@odata.type": "#microsoft.graph.textWebPart", innerHtml: "PRIVATE", data: { title: "PRIVATE" } },
+    { "@odata.type": "#microsoft.graph.standardWebPart", data: { title: "News", properties: "PRIVATE" } }] });
+  for (const [name, values, route] of [
+    ["verticalPartsAt", page, path.replace("sitePage", "sitepage") + "/getWebPartsByPosition?isInVerticalSection=true"],
+    ["columnPartsAt", args, path.replace("v1.0", "beta") + "/getWebPartsByPosition?horizontalSectionId=1&columnId=2"],
+  ] as const) {
+    const result = await reader.read(grant, "sharepoint.pages." + name, values);
+    assert.deepEqual(result.items, [{ kind: "text" }, { kind: "standard", data: { title: "News" } }]);
+    assert.equal(calls.at(-1)?.url, "https://graph.microsoft.com/" + route);
+  }
+  await denied("pages.verticalPartsAt", { ...page, isInVerticalSection: false });
+  await denied("pages.columnPartsAt", { ...args, sectionId: "1" });
+  await denied("pages.columnPartsAt", { ...args, columnId: section.id });
+  const otherSection = await read("pages.sections", page, sections, "id,layout,emphasis", { id: "2", layout: "oneColumn" });
+  await denied("pages.columnPartsAt", { ...args, sectionId: otherSection.id });
+  const bad = await read("pages.columns", selected, sections + "/1/columns", "id,width", { id: "3e4", width: 12 });
+  await denied("pages.columnPartsAt", { ...args, columnId: bad.id });
+  respond({ value: [{ "@odata.type": "#unknown", innerHtml: "PRIVATE" }] });
+  await assert.rejects(reader.read(grant, "sharepoint.pages.columnPartsAt", args), { code: "provider_error" });
+});
+
+test("held site navigation pins its exact site issuer, query shape, scope and fields", () => {
+  for (const spec of siteNavigationSpecs()) {
+    const copy = { ...spec, label: { en: "test", es: "test", ja: "test" }, example: {}, terms: "", description: "" };
+    for (const change of [{ scope: "Sites.ReadWrite.All" }, { fields: { webUrl: "string" as const } },
+      { consumes: { ...spec.consumes, siteId: { kind: "sharepoint.site", from: ["sharepoint.sites.followed"] } } }]) {
+      assert.throws(() => defineRead({ ...copy, ...change }), /Invalid site navigation/);
     }
   }
 });

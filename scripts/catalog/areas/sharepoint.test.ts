@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, review, type Source } from "../families.ts";
+import { heldSiteNavigation } from "../../../packages/graph/src/reads/site-navigation.ts";
 import { heldBranchReads, pendingSiteReads, reads as currentReads } from "../../../packages/graph/src/reads/sharepoint.ts";
 import { trustedReads } from "../resolution.ts";
+import { siteNavigationPair, siteNavigationPairs } from "./sharepoint-navigation.proofs.ts";
 import { area, assertEvidence, resolutions } from "./sharepoint.ts";
 
-const reads = [...currentReads, ...pendingSiteReads, ...heldBranchReads];
+const reads = [...heldSiteNavigation, ...currentReads, ...pendingSiteReads, ...heldBranchReads];
 
 function operation(method: string, path: string, documentation: readonly string[] = [], version = "v1.0"): Source {
   return {
@@ -134,8 +136,12 @@ test("each SharePoint read has a distinct right, an exact source and a complete 
     const read = byId.get(transport.id);
     assert(read);
     const rules = read.references?.consumes ?? {};
-    const { ids = {}, termSet } = JSON.parse(transport.preconditions);
+    const { ids = {}, termSet, navigation } = JSON.parse(transport.preconditions);
     const bound = Object.values(ids);
+    if (navigation?.position) {
+      assert.equal(transport.id, "sharepoint.pages.columnPartsAt");
+      bound.push("sectionId", "columnId");
+    }
     if (termSet) {
       assert.equal(transport.id, "sharepoint.taxonomy.set");
       bound.push("groupId");
@@ -164,7 +170,9 @@ test("stable and beta SharePoint pairs preserve selector, scope, authority, proj
     const primary = resolutions.find(r => r.sourceId === sourceId);
     assert(primary && (primary.kind === "selected" || primary.kind === "omission"));
     const { siblings, ...stable } = primary;
-    if (siblings) {
+    if (siblings && siteNavigationPairs.has(primary.sourceId)) {
+      assert.deepEqual([primary.transportId, ...siblings.map(s => s.transportId)], siteNavigationPairs.get(primary.sourceId));
+    } else if (siblings) {
       assert.deepEqual([primary.transportId, ...siblings.map(s => s.transportId)], primary.transportId === "sharepoint.items.get"
         ? ["sharepoint.items.get", "sharepoint.items.title"] : ["sharepoint.taxonomy.term", "sharepoint.taxonomy.descendant"]);
     }
@@ -271,5 +279,46 @@ test("site term navigation requires reciprocal, versioned request and schema evi
     assert.throws(() => assertEvidence({ ...evidence, apiRequests: new Map([[page, new Set(requests.slice(0, 1))]]) }));
     assert.throws(() => assertEvidence({ ...evidence, groupSchemas: new Map([[plain.id, "a"], [explicit.id, "b"]]) }));
     assert.throws(() => assertEvidence({ ...evidence, models: new Map([[plain.id, model], [explicit.id, { ...model, parent: term }]]) }));
+  }
+});
+
+test("independent site navigation siblings cannot substitute an issuer, scope, query or projection", () => {
+  assert.equal(siteNavigationPairs.size, 6);
+  for (const [id, [, sibling]] of siteNavigationPairs) {
+    const primary = resolutions.find(r => r.sourceId === id);
+    assert(primary && primary.kind === "selected");
+    const second = primary.siblings?.[0];
+    const transport = heldSiteNavigation.find(r => r.transport.id === sibling)?.transport;
+    assert(second && transport);
+    siteNavigationPair(primary, second, transport);
+    for (const change of [{ scope: "Sites.ReadWrite.All" }, { authority: primary.authority }, { projection: "{}" },
+      { preconditions: primary.preconditions }, { path: "/sites/root" }, { paging: "all" }]) {
+      assert.throws(() => siteNavigationPair(primary, { ...second, ...change }, { ...transport, ...change }));
+    }
+  }
+});
+
+test("operation alternates require the same documented request, dedicated scope, parent and response per version", () => {
+  for (const version of ["v1.0", "beta"]) {
+    const operationId = "sites.lists.GetOperations";
+    const path = "/sites/{site-id}/lists/{list-id}/operations/{richLongRunningOperation-id}";
+    const row = operation("GET", path, ["richlongrunningoperation-get"], version);
+    assert(row.kind === "operation");
+    const source = { ...row, id: version + ":" + operationId, operationId, scopes: ["Sites.Read.All"],
+      parameters: ["site-id", "list-id", "richLongRunningOperation-id", "$select", "$expand"] };
+    const model = { parent: "microsoft.graph.list", target: "microsoft.graph.richLongRunningOperation",
+      response: "microsoft.graph.richLongRunningOperation" };
+    const page = version + ":api/richlongrunningoperation-get.md";
+    const evidence = { sources: [source], pageScopes: new Map([[page, source.scopes]]),
+      apiRequests: new Map([[page, new Set(["GET /sites/{}/lists/{}/operations/{}"])]]), models: new Map([[source.id, model]]) };
+    assertEvidence(evidence);
+    assert.throws(() => assertEvidence({ ...evidence, pageScopes: new Map([[page, ["Sites.Manage.All"]]]) }));
+    assert.throws(() => assertEvidence({ ...evidence, apiRequests: new Map([[page, new Set(["GET /sites/{}/operations/{}"])]]) }));
+    for (const change of [{ selector: "groups" }, { parameters: ["site-id"] }, { body: true }]) {
+      assert.throws(() => assertEvidence({ ...evidence, sources: [{ ...source, ...change }] }));
+    }
+    for (const change of [{ parent: "microsoft.graph.site" }, { response: "microsoft.graph.list" }]) {
+      assert.throws(() => assertEvidence({ ...evidence, models: new Map([[source.id, { ...model, ...change }]]) }));
+    }
   }
 });
