@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { registerGovernance } from "./cross-workload.governance.ts";
 import type { Source } from "../families.ts";
 
 // These schema citations are specific to this metadata revision. Bind each operation
@@ -101,6 +102,8 @@ add("beta", { line: 1362465, model: "copilotSetting",
   reason: "The Copilot settings root manages the people administration policy for enhanced personalization." },
 "/copilot/settings", { GET: "copilot.GetSettings", PATCH: "copilot.UpdateSettings", DELETE: "copilot.DeleteSettings" });
 
+registerGovernance(add);
+
 export function administration(source: Source) {
   const row = reviewed.get(source.id);
   if (!row || source.kind !== "operation" || source.topic !== "Cross-workload review" ||
@@ -115,7 +118,7 @@ export function assertAdministrativeSources(sources: readonly Source[]) {
   assert.equal(new Set(entries.map(e => e.id)).size, reviewed.size, "review administrative sources");
   const fingerprint = entries.map(e => JSON.stringify([e.id, e.documentation, e.scopes])).sort();
   assert.equal(createHash("sha256").update(JSON.stringify(fingerprint)).digest("hex"),
-    "78832fc99a51402e3d7c2f3c2f12e32a879ad5e7176ca6a35c8025ddab479e73", "review administrative permissions and pages");
+    "0a9fb29bf8f1b04e4b893b9a039b0779cb894a032022aa7fc7fe04ebf4508903", "review administrative permissions and pages");
 }
 
 export function assertAdministrativeModels(version: string, revision: string, yaml: string,
@@ -140,8 +143,13 @@ export function assertAdministrativeModels(version: string, revision: string, ya
     }
   }
   if (version === "beta") {
-    for (const name of ["exactMatchDataStoreBase", "exactMatchSessionBase", "copilotPeopleAdminSetting", "enhancedPersonalizationSetting"]) {
+    for (const name of ["exactMatchDataStoreBase", "exactMatchSessionBase", "copilotPeopleAdminSetting", "enhancedPersonalizationSetting",
+      "businessFlowSettings", "governancePolicy", "accessReviewSettings"]) {
       evidence.set(name, schemas["microsoft.graph." + name]);
+    }
+    for (const route of ["businessFlows", "businessFlowsWithRequestsAwaitingMyDecision"]) {
+      const path = providerItem + "/" + route + "/{businessFlow-id}/recordDecisions";
+      evidence.set(path, paths[path]);
     }
   } else {
     for (const name of ["user", "group"]) {
@@ -149,6 +157,6 @@ export function assertAdministrativeModels(version: string, revision: string, ya
     }
   }
   assert.equal(createHash("sha256").update(JSON.stringify([...evidence])).digest("hex"),
-    version === "beta" ? "dd9a0fcf0e7542253f4f933aa4ff6c8afae7fc4b2842d6d6210f89792fa1ec17" :
-      "e4efc461726cb3ce9ac9842c855a73919ab707334bf2f732635593492d33df44", "review administrative routes and schemas");
+    version === "beta" ? "128ce27e433b6c7b0e372f7cf95b33441b12cb4634f3e0b052c419e917c4de15" :
+      "e2ceb4147be24bc4ca2e825f0786d5aa9abf04c25cf0792bddf2f24a87376d5c", "review administrative routes and schemas");
 }

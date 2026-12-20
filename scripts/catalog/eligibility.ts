@@ -5,6 +5,7 @@ import { countReview } from "./eligibility-counts.ts";
 import { assertProjectionTasks, projectionMutation } from "./eligibility-projections.ts";
 import { assertStatusReads, statusMutation } from "./eligibility-status.ts";
 import { templateActivity } from "./eligibility-template.ts";
+import { assertGovernanceTasks } from "./areas/cross-workload.governance.ts";
 import { administrativeAction } from "./eligibility-administration.ts";
 import { storeSetCount } from "./eligibility-platform.ts";
 import { embeddedAdministration } from "./eligibility-embedded.ts";
@@ -481,6 +482,7 @@ export function eligibility(input: Evidence, inventory: readonly Source[] = inpu
 
 // Checked by the catalog after alternate selection, against all decisions.
 export function assertEligibleCounterparts(decisions: readonly { sourceId: string; kind: string; transportId?: string }[]) {
+  assertGovernanceTasks(decisions);
   assertPageTasks(decisions);
   assertStatusReads(decisions);
   assertProjectionTasks(decisions);
