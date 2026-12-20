@@ -13,14 +13,14 @@ import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
 import { checkDriveHit, driveLiteral, driveQuery, searchSegment, validateDriveSearch } from "./drive-search.ts";
 import { fileChecks, rootChecks, rootEvidence } from "./file-evidence.ts";
-import { a1, addressSegment, checkCells, validateNameProducer, workbookName, workbookSelection } from "./workbook-selection.ts";
+import { a1, addressSegment, checkCells, validateNameProducer, workbookAsset, workbookName, workbookSelection } from "./workbook-selection.ts";
 import { validateCalculation, workbookFields, workbookHelpers } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
 import { eventRoleRoute } from "./event-roles.ts";
 
 const inputs = {
   ...identifiers,
-  a1, smtp, smtpList,
+  a1, smtp, smtpList, workbookName,
   text: z.string().min(1).max(256).regex(/^[^\p{Cc}\p{Cs}]+$/u),
   boolean: z.boolean(),
   integer: z.int(),
@@ -151,6 +151,7 @@ function parameters(spec: ReadSpec) {
         spec.filter?.field === "joinMeetingIdSettings/joinMeetingId" && spec.filter.op === "eq" && spec.filter.arg === key &&
         spec.produces?.kind === "meetings.online" && spec.produces.field === "id");
     }
+    if (type === "workbookName") requireSpec(spec.method === "GET" && spec.workbook && ids.name === key);
     if (type === "a1") requireSpec(key === "address" && spec.method === "GET" && spec.workbook);
     if (type === "number") requireSpec(spec.method === "POST" && spec.workbook);
     if (type === "smtp" && !(spec.method === "GET" && (spec.sharedMailboxMember || spec.sharedMember))) requireSpec(key === "email" && spec.method === "GET" && spec.path === "/users" &&
@@ -200,7 +201,7 @@ function parameters(spec: ReadSpec) {
     const slot = /^\{([a-zA-Z][\w-]*|id\|name)\}$/.exec(segment)?.[1];
     requireSpec(slot && Object.hasOwn(ids, slot));
     const key = ids[slot];
-    requireSpec(key && identifier(args[key]) && (spec.consumes?.[key] ||
+    requireSpec(key && (identifier(args[key]) || args[key] === "workbookName") && (spec.consumes?.[key] ||
       shared?.knownFolder && slot === "contactFolder-id" && key === "knownFolder"));
     if (slot === "id|name") requireSpec(args[key] === "bracedGuid" || spec.workbook && args[key] === "id");
     slots.add(slot);
@@ -254,8 +255,10 @@ function parameters(spec: ReadSpec) {
     }
     if (spec.workbook) {
       requireSpec(!spec.filter && !spec.matchArgs);
-      if (Object.hasOwn(ids, "id|name")) cells = workbookSelection(spec, bound);
-      else requireSpec(spec.paging === "page" && ["worksheets", "tables", "names", "comments"].some(suffix =>
+      if (Object.hasOwn(ids, "name") || Object.hasOwn(ids, "id") || spec.path.endsWith("/workbook/comments")) {
+        cells = workbookAsset(spec);
+      } else if (Object.hasOwn(ids, "id|name")) cells = workbookSelection(spec, bound);
+      else requireSpec(spec.paging === "page" && ["worksheets", "tables", "names"].some(suffix =>
         spec.path === "/me/drive/items/{driveItem-id}/workbook/" + suffix));
     }
     if (spec.channelToken !== undefined) {
@@ -400,7 +403,8 @@ export function defineRead(descriptor: ReadSpec) {
   const fields = projection(spec.fields, binary ? 16_000 : 4096, !!cells);
   const single = paging === "single";
   const last = single && method === "GET" && /\{([\w-]+|id\|name)\}$/.exec(path)?.[1];
-  const itemKey = last && spec.ids?.[last];
+  const nameKey = last === "name" && spec.workbook && spec.ids?.name;
+  const itemKey = last && !nameKey && spec.ids?.[last];
   if (itemKey) requireSpec(spec.fields.id === spec.args?.[itemKey] ||
     (spec.fields.id === "id" && spec.args?.[itemKey] === "guid"));
   const termSet = spec.method === "GET" && spec.termSet;
@@ -411,6 +415,7 @@ export function defineRead(descriptor: ReadSpec) {
   if (workbook || root) keys.unshift("driveId");
   if (sharedMailboxHelpers && spec.consumes?.folderId) keys.push("folderId");
   const { produces, consumes } = spec;
+  if (produces?.kind === "excel.comment") requireSpec(spec.workbook && op === "excel.comments.list");
   if (produces?.as !== undefined || produces?.kind === "excel.name" || produces?.kind === "excel.chart") {
     validateNameProducer(spec);
   }
@@ -620,6 +625,10 @@ export function defineRead(descriptor: ReadSpec) {
           typeof ids.webId !== "string" || ids.webId.toLowerCase() !== web ||
           typeof ids.tenantId !== "string" || !identifiers.guid.safeParse(ids.tenantId).success ||
           ids.tenantId.toLowerCase() !== identity?.tid?.toLowerCase()) throw new GraphError("provider_error");
+      }
+      if (workbook && op.startsWith("excel.comment") && item.contentType !== "plain") throw new GraphError("provider_error");
+      if (nameKey && (item.name !== args[nameKey] || nameKey === "nameRef" && item.scope !== "Workbook")) {
+        throw new GraphError("provider_error");
       }
       if (produces?.as && (!workbookName.safeParse(item.name).success ||
           (produces.as === "nameRef" && item.scope !== "Workbook"))) throw new GraphError("provider_error");
