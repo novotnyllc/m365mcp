@@ -6,6 +6,8 @@ import type { Identity } from './entra.ts';
 export type BrokerEnv = {
   ISSUER: string;
   ENTRA_CLIENT_ID: string;
+  ENTRA_OIDC_ISSUER?: string;
+  ENTRA_OIDC_SUBJECT?: string;
   ENTRA_OIDC: Pick<OidcTokenBinding, 'getToken'>;
   BROKER_KEYS: string;
   BROKER_POLICY: string;

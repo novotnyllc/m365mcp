@@ -1,5 +1,5 @@
 import { client, Denied, digest, opaque, requireValid, type Authorization } from './clients.ts';
-import { InteractionRequired, renew, type Credential, type EntraConfig, type Identity } from './entra.ts';
+import { hasWorkerPins, InteractionRequired, renew, type Credential, type EntraConfig, type Identity } from './entra.ts';
 import { policy, subject, Vault, type BrokerEnv, type Policy, type RecordBinding } from './state.ts';
 
 export type Right = {
@@ -106,9 +106,15 @@ export class Authority {
       clientId: env.ENTRA_CLIENT_ID,
       redirectUri: this.issuer + '/oauth/callback',
       assertion: env.ENTRA_OIDC,
+      assertionIssuer: env.ENTRA_OIDC_ISSUER,
+      assertionSubject: env.ENTRA_OIDC_SUBJECT,
       tenants: Object.fromEntries(Object.entries(this.policy.tenants).map(([tid, tenant]) => [tid, tenant.reviewed])),
       audience: options.audience,
     };
+    // A first deployment can learn its Worker identity while invitations are closed.
+    requireValid(typeof env.ENTRA_OIDC?.getToken === 'function');
+    requireValid(hasWorkerPins(this.entra) || (env.ENTRA_OIDC_ISSUER === undefined &&
+      env.ENTRA_OIDC_SUBJECT === undefined && Object.values(this.policy.tenants).every(t => !t.invited.length)));
     for (const { id, revision, effect, limits, mode, scopes, requiresEligible } of options.rights) {
       requireValid(id && revision && effect && !this.#contracts.has(id));
       const contract = [revision, effect, limits, mode, scopes, options.baseScopes];
