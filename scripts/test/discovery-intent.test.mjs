@@ -19,7 +19,8 @@ test("unsupported, hidden, ambiguous and historical actions never suggest a neig
   const { rights, discovery } = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
   const selected = rights.filter(right => right.id !== "tasks.todo.deleteTask");
   const grant = { rights: selected, eligible: selected.map(r => ({ ...r, status: "on" })), rev: "rev", recheck() {} };
-  for (const task of ["Delete my calendar", "Rename a OneDrive folder", "Elimina una tarea de To Do",
+  for (const task of ["Delete my calendar", "Borra mi calendario", "予定表を削除して",
+    "Rename a OneDrive folder", "Renombra la carpeta de OneDrive", "OneDriveのフォルダ名を変更して", "Elimina una tarea de To Do",
     "Delete a To Do task", "To Doのタスクを削除して", "Create a Planner task", "Move a contact"]) {
     await assert.rejects(discovery.discover(grant, { task }, {}), { code: "unavailable" }, task);
   }

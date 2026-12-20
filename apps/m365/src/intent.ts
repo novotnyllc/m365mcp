@@ -42,6 +42,8 @@ const objects = {
   hours: 'working work hora horas horario laboral 勤務時間 稼働時間 就業時間',
   unread: 'unopened not_read sin_leer no_leídos 未読 未開封 読んでいない',
   thread: 'conversation conversations correspondence hilo conversación スレッド やり取り 会話',
+  appointment: 'appointments cita citas アポイント 予約',
+  item: 'items entry row elemento elementos fila filas 項目 アイテム 行',
   event: 'events appointment appointments cita citas evento eventos 予定 イベント',
   view: 'today tomorrow week month upcoming yesterday agenda date dates mañana hoy ayer semana mes fecha fechas 今日 明日 昨日 来週 今週 来月 今月 日付',
   named: 'another other secondary named otro otra otros otras secundario 別の 他の セカンダリ',
@@ -158,6 +160,9 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('manager') && !keys.has('meetings')) keys.delete('report');
   if (keys.has('duration') || keys.has('meetings')) keys.delete('joined');
   if (keys.has('bucket') && /\bin\b|\ben\b|内/.test(normalized)) keys.add('container');
+  // 予定表 denotes the whole calendar. Only a separate event reference
+  // supplies an item target for a change.
+  if (normalized.includes('予定表') && !/予定(?!表)|イベント/.test(normalized)) keys.delete('event');
   const words = tokens.map(plain);
   const phrase = '_' + words.join('_') + '_';
   const acts = new Set<string>();
@@ -260,6 +265,13 @@ export function changeIntent(query: Intent, id: string) {
   const has = (key: string) => nouns.has(key);
   const command = verb === 'add' ? 'create' : verb;
   if (!(acts.has(command) || (target === 'reply' && acts.has('reply') && source === 'mail'))) return false;
+  if (source === 'calendar') {
+    return target === 'appointment' && (has('appointment') || has('event')) && !has('meetings');
+  }
+  if (source === 'sharepoint') {
+    return has('sharepoint') && has('item') && !has('folder') && !has('files');
+  }
+  if (source === 'onenote') return has('onenote') && has('page');
   if (source === 'todo' || source === 'planner') {
     if (has('todo') && source !== 'todo' || has('planner') && source !== 'planner') return false;
     if (target === source || has('sharepoint') || has('onenote')) return false;
