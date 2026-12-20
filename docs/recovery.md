@@ -17,19 +17,41 @@ Use two separate installations, two invited test accounts and two independent gr
 3. For an uncertain write, stop the workflow. Check Sent Items, the destination folder or the relevant backend with an authorized operator. Record the outcome privately. If still uncertain, leave it unresolved. Never resend on timeout, reconnect or receipt expiry.
 4. Redeploy reviewed code and configuration. Reconcile restored state offline as above. Repeat affected denial checks and an authorized control request. Reopen only after verifying current restrictions, destination state for resumed workflows and safe telemetry. Keep unresolved paths closed.
 
+## Recover after a contract change
+
+Check unresolved receipts on the original connection before switching builds when safe. Keep the [reviewed response ceiling](setup.md#expanded-release-checks-and-rollback) on the mail recovery entry. Reapply current restrictions and verify the deployed version. Switching entries drops unavailable choices. Changing a contract revision can retire a choice even under the same Microsoft scopes.
+
+Receipt revision `graph:change-receipt:v2` binds the acknowledgment and result checks to affected approvals. Updated change contracts can require fresh consent. The existing mail send permission still applies, but a pending send on the older transport needs fresh review. An older receipt retains its recorded outcome. Status checks suppress raw provider IDs, including those on older receipts.
+
+The [mail revision test](../apps/m365/test/mail-revision.test.mjs) covers both directions. A connection holding only obsolete mail read access loses access and refresh. A mixed grant can retain an unchanged right under a new revision. Restoring the previous code never restores a removed right. Full policy suspension retires all grants. Reconnect with the correct account, select the necessary rights again, refresh discovery and obtain fresh references. Never transfer an approval or retry an uncertain effect.
+
+## Provider and file checks
+
+- Keep Graph calls on their reviewed API version. Beta behavior can change. Suspend an affected operation on response drift and requalify it before reuse. Never retry an uncertain change on a different version.
+- [Office extraction](office-files.md) is partial. Word rejects legacy VML elements and `w:pict`, including text boxes. An unused namespace declaration alone is harmless. Packages with macros, ActiveX, embedded objects or other forbidden active elements can be rejected. Stop on rejection. Do not strip checks to force a read.
+- Local writer tests do not establish a deployed file-change capability. A response confirming a file ID, size or version establishes metadata only. For an uncertain file operation, verify the intended version and compare its stored bytes with the expected bytes through an independently authorized path. If this is unavailable, leave content unverified. Never repeat an upload to establish its outcome.
+
 ## Mail receipts
 
-On the original authorized connection, call `microsoft365_execute` with only `{"status":"<intentId>"}` using the ID from the [proposal](consent.md#approve-one-change). A status check never dispatches a change.
+On the original authorized connection, call `microsoft365_execute` with only `{"status":"<intentId>"}` using the ID from the [proposal](consent.md#approve-one-change). A status check never dispatches a change. The same receipt states apply to other approved changes when enabled.
 
 | Receipt | What to do |
 | --- | --- |
 | `Proposed` | Review or cancel the pending change in the browser. |
 | `NotSent` | No dispatch occurred. Inspect the latest target before requesting a fresh review. |
 | `Rejected` | Graph refused the request. Resolve the reported problem or conflict before a fresh review. |
-| `Completed` | Use the returned message ID for the move or draft. Check the result in Outlook. |
-| `Accepted` | Graph accepted a new send for processing. Delivery remains unconfirmed. Do not send again. |
+| `Completed` | Graph returned evidence matching the reviewed change. Check the result at its destination. For mail, use the new message reference if present and still valid. |
+| `Accepted` | Graph acknowledged the request. Completion and any delivery remain unconfirmed. Check the destination and do not repeat the request. |
 | `Unknown` | Dispatch may be in progress or the final result could not be verified. Stop dependent work. |
 | `Unavailable` | The connection cannot retrieve the receipt. The effect may still have happened. |
+
+A verified 200 or 201 response can establish completion. The service checks provider identifiers against the approved target without returning or storing them in new change receipts. The original mail operations can still return a short-lived, grant-bound message reference. Use an authorized read for any other follow-up.
+
+An expected empty 204 response means `Accepted`. For a OneNote append, check the end of the selected page for the exact paragraph. For a new page, section, section group or notebook, inspect the selected destination for the proposed name. Do not retry while the result is uncertain. Any new request requires fresh approval. For a deletion or update, check the affected item. A redirect, mismatched response URL or contradictory body or headers leave the result `Unknown`. Keep uncertain work stopped. Never use another intent to retry it.
+
+**After an outage**, check status on the original connection before reconnecting. A completed change can outlast its [message reference](permissions.md#using-mail-references). The reference expires within ten minutes even when the receipt remains available. If the reference is missing or expired, locate the item in Outlook or repeat an authorized read. Never repeat the change to obtain a new reference.
+
+If an upgrade or rollback retired the connection, verify the result in Outlook before resuming. Reconnect and select the required choices again for future work. A new connection cannot recover prior receipts or approvals. Resume a read with fresh discovery and references. For a change known to be unsent, confirm the current target and request fresh approval.
 
 A lost response, interrupted result recording or unverifiable provider response can leave an unknown outcome even when Outlook changed. For example, a missing or transformed body in the response to a new draft, reply or body edit yields `Unknown`. Check the intended account in Outlook. Compare Sent Items against the recipients, time, subject and body. For a move inspect both folders. For a draft inspect Drafts, the conversation and the exact changed fields. A delayed sync or missing item cannot prove failure. Recheck status and keep uncertain work stopped.
 

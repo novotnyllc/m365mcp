@@ -22,11 +22,13 @@ setup_entra --kind m365 --origin "$M365_ORIGIN" --client-id "$M365_ID" --verify-
 setup_entra --kind ferry --origin "$FERRY_ORIGIN" --client-id "$FERRY_ID" --backend-app-id "$BACKEND_ID" --verify-consent --consent individual-read
 ```
 
-Require `verifiedConsent: true` and `consentMode: individual-read`. Expect one grant for Microsoft 365 and two for Ferry. The checks require a matching signed-in `Member`, exact resource service principals and scopes, and reject other users, duplicate grants, `AllPrincipals` and app-role assignments. On drift or incomplete directory results stop and reconcile independently. Recheck after every authorization change.
+Pair these grant results with [pinned home registration verification](setup.md#verify-registration-and-grants-before-deployment) for the full registered manifest before deployment. Require `verifiedConsent: true` and `consentMode: individual-read`. Expect one grant for Microsoft 365 and two for Ferry. The checks require a matching signed-in `Member`, exact resource service principals and scopes, and reject other users, duplicate grants, `AllPrincipals` and app-role assignments. On drift or incomplete directory results stop and reconcile independently. Recheck after every authorization change.
 
 Keep the private policy's `approved` workload scopes at `User.Read` and `Mail.Read` for Microsoft 365 or `Fixture.Read` for Ferry. Allow only `mail.read` or `fixture.read`, respectively. OIDC permissions stay outside the workload lists. Run the [deployment checks](setup.md#configure-and-qualify-access) with these restrictions, including runtime membership and denial for other accounts.
 
 ## Later expansion
+
+The expanded Microsoft 365 `--manifest release` is tenant-only. The `individual-catalog` check covers the ordinary catalog. A single invitation under a tenant grant still requires [tenant verification](setup.md#obtain-tenant-approval-separately). Never switch consent modes to clear a verification failure.
 
 Only proceed after a separate review authorizes broader access for the same member. Before expanding a Microsoft 365 registration, qualify the full `reviewed` ceiling on serving and rollback builds. Keep local `approved` and `rights` at their previously verified settings. For a startup registration, preview the change with the original member grant.
 

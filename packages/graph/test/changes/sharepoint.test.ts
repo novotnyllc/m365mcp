@@ -110,6 +110,55 @@ test("only a reviewed title and exact strong item version can reach the fields e
   assert.equal(f.calls.length, f.before + 3);
 });
 
+test("a rename accepts matching optional identity and a consistent new version", async t => {
+  const f = await fixture(t);
+  const plan = f.ready();
+  const review = await plan.review();
+  const changed = '"new-version"';
+  f.json({ "@odata.type": "#microsoft.graph.fieldValueSet", Title: f.input.title, id: current.id,
+    sharepointIds: current.sharepointIds, parentReference: { siteId: site }, value: "custom column",
+    "@odata.etag": changed, eTag: changed }, { ETag: changed });
+  const start = plan.prepare(review, "synthetic");
+  assert.deepEqual(await start(), { status: "Completed" });
+  await assert.rejects(start());
+  assert.deepEqual(f.calls.slice(f.before).map(call => call.method), ["GET", "GET", "PATCH"]);
+});
+
+test("a contradictory rename receipt stays Unknown and never repeats the approved PATCH", async t => {
+  const f = await fixture(t);
+  const changed = '"new-version"';
+  const title = f.input.title;
+  const invalid = [
+    { id: "43" }, { id: null }, { ID: "43" }, { listItemId: "43" },
+    { title: "Other" }, { TITLE: title }, { Title: null },
+    { "@odata.etag": eTag }, { eTag }, { ETag: eTag }, { "@odata.etag": null },
+    { "@odata.etag": changed, eTag: '"another"' }, { eTag: 'W/"weak"' },
+    { deleted: {} }, { "@removed": {} }, { "@odata.type": "#microsoft.graph.listItem" },
+    { value: [] }, { fields: { Title: "Other" } }, { "@odata.deltaLink": "PRIVATE" }, { "@odata.nextLink": "PRIVATE" },
+    { parentReference: { siteId: site.replace("example", "other") } },
+    { parentReference: { sharepointIds: { ...sharepointIds, listId: columnId } } },
+    ...Object.keys(current.sharepointIds).map(key =>
+      ({ sharepointIds: { ...current.sharepointIds, [key]: key === "listItemId" ? "43" : columnId } })),
+  ];
+  for (const reply of [
+    ...invalid.map(extra => () => Response.json({ Title: title, ...extra })),
+    () => Response.json({ Title: title }, { headers: { ETag: eTag } }),
+    () => Response.json({ Title: title, "@odata.etag": changed }, { headers: { ETag: '"another"' } }),
+    () => new Response('{"Title":"Other","Title":"Final draft"}', { headers: { "Content-Type": "application/json" } }),
+  ]) {
+    const plan = f.ready();
+    const review = await plan.review();
+    const before = f.calls.length;
+    f.responses.push(reply);
+    const start = plan.prepare(review, "synthetic");
+    assert.deepEqual(await start(), { status: "Unknown" });
+    await assert.rejects(start());
+    assert.throws(() => plan.prepare(review, "synthetic"));
+    assert.deepEqual(f.calls.slice(before).map(call => call.method), ["PATCH"]);
+    assert.equal(f.calls.at(-1)?.headers.get("If-Match"), eTag);
+  }
+});
+
 test("a conflicting edit is terminal and an ambiguous response is never replayed", async t => {
   const f = await fixture(t);
   for (const [respond, outcome] of [

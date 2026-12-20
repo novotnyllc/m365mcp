@@ -19,3 +19,27 @@ test("navigation evidence uses exact JSON declarations and corresponding parent 
   assert.equal(index(item.replace("{id}", "{other}"), {}).parent, undefined);
   assert.equal(index(path, get("undeclared")).response, undefined);
 });
+
+test("an explicitly typed format or sort property can corroborate a nullable range without resolving the union", () => {
+  const type = "microsoft.graph.workbookRange";
+  const ref = { $ref: "#/components/schemas/" + type };
+  const empty = { type: "object", nullable: true };
+  const parent = "/drives/{id}/items/{item}/workbook/names/{name}/range()";
+  function model(key: string, declaration: string, pair: unknown[]) {
+    const path = parent + "/" + key;
+    const get = { responses: { "2XX": { content: { "application/json": { schema: { anyOf: pair } } } } } };
+    return modelIndex({ [parent]: { get }, [path]: {
+      description: "Provides operations to manage the " + declaration + " property of the " + type + " entity.",
+    } }, { schemas: { [type]: {} } })(path, {});
+  }
+  for (const key of ["format", "sort"]) {
+    const row = model(key, key, [ref, empty]);
+    assert.equal(row.propertyOwner, type);
+    assert.equal(row.parent, undefined);
+    for (const pair of [[empty, ref], [ref], [ref, empty, empty], [ref, { ...empty, title: "other" }]]) {
+      assert.equal(model(key, key, pair).propertyOwner, undefined);
+    }
+  }
+  assert.equal(model("format", "sort", [ref, empty]).propertyOwner, undefined);
+  assert.equal(model("values", "values", [ref, empty]).propertyOwner, undefined);
+});

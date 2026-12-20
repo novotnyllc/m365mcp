@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineChange, isChangeContract } from "../../src/change.ts";
@@ -15,6 +16,8 @@ const base = "https://graph.microsoft.com/v1.0/me/onenote";
 const text = "Prepare <b>tea</b> & biscuits.\nBring a map.";
 const paragraph = "<p>Prepare &lt;b&gt;tea&lt;/b&gt; &amp; biscuits.<br/>Bring a map.</p>";
 const title = "Food & <gear>";
+const documentHTML = "<!DOCTYPE html><html><head><title>Food &amp; &lt;gear&gt;</title></head><body>" + paragraph + "</body></html>";
+const content = Buffer.from(documentHTML).toString("base64url");
 
 async function fixture(t: TestContext) {
   const db = new DatabaseSync(":memory:");
@@ -104,10 +107,10 @@ test("create and append recheck the shared destination and send escaped text onc
         $expand: create ? "parentNotebook" : "parentNotebook,parentSection",
       });
     }
-    replies.push(create ? Response.json({ id: "1-created", title, parentSection: section }, { status: 201 }) :
+    replies.push(create ? Response.json({ id: "1-created", title, content, parentSection: section }, { status: 201 }) :
       new Response(null, { status: 204 }));
     const submit = effect.prepare(approved, "synthetic");
-    assert.deepEqual(await submit(), { status: "Completed" });
+    assert.deepEqual(await submit(), { status: create ? "Completed" : "Accepted" });
     await assert.rejects(submit());
     assert.throws(() => effect.prepare(approved, "synthetic"));
     assert.equal(calls.length, 1);
@@ -117,8 +120,7 @@ test("create and append recheck the shared destination and send escaped text onc
     assert.equal(call.method, create ? "POST" : "PATCH");
     assert.equal(call.url, base + path + (create ? "/pages" : "/content"));
     assert.equal(call.headers.get("content-type"), create ? "text/html; charset=utf-8" : "application/json");
-    assert.equal(await call.text(), create ?
-      "<!DOCTYPE html><html><head><title>Food &amp; &lt;gear&gt;</title></head><body>" + paragraph + "</body></html>" :
+    assert.equal(await call.text(), create ? documentHTML :
       JSON.stringify([{ action: "append", target: "body", content: paragraph }]));
   }
   assert.equal(targets.size, 1);
@@ -284,7 +286,7 @@ test("a missing notebook proof cannot change the destination to the personal roo
 
 test("a page creation needs its approved section and title with no contradictory notebook", async t => {
   const { plan, calls, replies } = await fixture(t);
-  const created = { id: "1-created", title, parentSection: { id: section.id } };
+  const created = { id: "1-created", title, content, parentSection: { id: section.id } };
   for (const change of [
     { parentSection: undefined }, { parentSection: null }, { parentSection: {} }, { parentSection: { id: "other" } },
     { title: "Different" }, { id: section.id }, { id: notebook.id }, { parentNotebook: other },
@@ -319,5 +321,35 @@ test("direct sections and groups require the approved notebook and name, with no
       assert.throws(() => effect.prepare(approved, "synthetic"));
       assert.deepEqual(calls.splice(0).map(call => call.method), ["GET", "POST"]);
     }
+  }
+});
+
+test("a page confirmation compares decoded text exactly and does not follow content URLs", async t => {
+  const { plan, calls, replies, grant } = await fixture(t);
+  grant.rights = grant.rights.filter(r => ["onenote.notebooks", "onenote.notebookSections", "onenote.createPage"].includes(r.id));
+  const encoded = (html: string) => Buffer.from(html).toString("base64url");
+  const reformatted = documentHTML.replace(paragraph, '<div style="position:absolute;left:45px;top:90px">\n' +
+    '<p lang="en"><span>Prepare &lt;b&gt;tea&lt;/b&gt; &#38; biscuits.</span></p>\n<p>Bring a map.</p></div>');
+  for (const [body, expected] of [
+    [encoded(reformatted), "Completed"],
+    [undefined, "Unknown"], [null, "Unknown"], [text, "Unknown"], [documentHTML, "Unknown"],
+    [content + "*", "Unknown"], [Buffer.from([0xff, 0xfe]).toString("base64url"), "Unknown"],
+    [encoded(documentHTML.replace("tea", "coffee")), "Unknown"],
+    [encoded(documentHTML.replace("tea", "tea ")), "Unknown"],
+    [encoded(documentHTML.replace("<br/>", "<br/><br/>")), "Unknown"],
+    [encoded(documentHTML.replace("Food", "Other")), "Unknown"],
+    [encoded(documentHTML.replace("<p>", "<p hidden>")), "Unknown"],
+    [encoded(documentHTML.replace("</p>", "<a href='https://example.test'>extra</a></p>")), "Unknown"],
+    [encoded(documentHTML.replace("</body>", "<p>extra</p></body>")), "Unknown"],
+    [encoded(documentHTML.replace("</body>", "")), "Unknown"],
+    [encoded(" ".repeat(65_536) + documentHTML), "Unknown"],
+  ] as const) {
+    replies.push(Response.json(section), Response.json({ id: "1-created", parentSection: { id: section.id },
+      title, content: body, contentUrl: "https://example.test", text }, { status: 201 }));
+    const effect = plan("createPage");
+    const submit = effect.prepare(await effect.review(), "synthetic");
+    assert.deepEqual(await submit(), { status: expected });
+    await assert.rejects(submit());
+    assert.deepEqual(calls.splice(0).map(call => call.method), ["GET", "POST"]);
   }
 });

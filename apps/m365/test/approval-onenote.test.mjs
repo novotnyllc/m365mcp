@@ -32,6 +32,16 @@ async function fixture(t) {
     append: { op: "onenote.appendPage", args: { ...common, pageId } } };
 }
 
+test("OneNote creation recovery requires destination inspection and fresh approval in every language", () => {
+  for (const change of changes.filter(c => c.operation.op.startsWith("onenote.create"))) {
+    assert.match(change.guidance.reconcile, /Check .*OneNote.*Do not retry while.*fresh approval/);
+    assert.doesNotMatch(change.guidance.reconcile, /before trying again/);
+    const { translations } = approvedChange(change);
+    assert.match(translations.es.reconcile, /OneNote.*No .*incierto.*otra aprobación/);
+    assert.match(translations.ja.reconcile, /OneNote.*不明.*改めて承認/);
+  }
+});
+
 test("OneNote creation and append show the shared notebook hierarchy and stop on role loss", async t => {
   const { f, calls, create, append, account, notebook, preview, row } = await fixture(t);
   const one = await account.propose(create);
@@ -48,6 +58,45 @@ test("OneNote creation and append show the shared notebook hierarchy and stop on
   assert.match(await (await f.consent(current)).text(), /Not sent/);
   assert.ok(calls.every(r => r.method === "GET"));
 });
+
+for (const [lang, accepted, unknown] of [
+  ["en", /Accepted.*Completion is unconfirmed.*end of the page.*Do not repeat/, /Unknown.*end of the page/],
+  ["es", /Aceptado.*no se ha confirmado.*final de la página.*No repitas/, /Resultado desconocido.*final de la página/],
+  ["ja", /受付済み.*完了は確認されていません.*ページ末尾.*繰り返さない/, /結果不明.*ページ末尾/],
+]) {
+  test("OneNote " + lang + " distinguishes an acknowledged append from an ambiguous response without replay", async t => {
+    const { account, f, preview, append, restart, calls, row } = await fixture(t);
+    const read = f.graph;
+    let length = "0";
+    f.graph = request => request.method === "GET" ? read(request)
+      : new Response(null, { status: 204, headers: { "Content-Length": length } });
+    const approve = async proposal => {
+      const review = await preview(proposal, {}, lang);
+      return (await f.consent(review, [], "allow", { "Accept-Language": lang, Accept: "text/html" })).text();
+    };
+    const first = await account.propose(append);
+    const html = await approve(first);
+    assert.match(html, accepted);
+    assert.doesNotMatch(html, /Completed|Completado|Delivery is unconfirmed/);
+    assert.equal(row(first.intentId).unresolved, 0);
+    length = "8";
+    const another = { ...append, args: { ...append.args, text: "Pack a map" } };
+    const second = await account.propose(another);
+    assert.match(await approve(second), unknown);
+    restart();
+    assert.equal(row(second.intentId).unresolved, 1);
+    const count = calls.length;
+    const receipt = await account.propose(append, first.intentId);
+    assert.equal(receipt.status, "Accepted");
+    assert.match(receipt.guidance, /Completion is unconfirmed.*end of the page/);
+    assert.equal((await account.propose(another, second.intentId)).status, "Unknown");
+    assert.equal(calls.length, count);
+    const next = await preview(await account.propose(append), {}, lang);
+    assert.match(await next.clone().text(), /required name="acknowledgment"/);
+    assert.equal((await f.consent(next)).status, 400);
+    assert.deepEqual(calls.filter(r => r.method !== "GET").map(r => r.method), ["PATCH", "PATCH"]);
+  });
+}
 
 test("a lost append is never repeated and an independent creation requires reconciliation", async t => {
   const { account, f, preview, create, append, restart, calls } = await fixture(t);

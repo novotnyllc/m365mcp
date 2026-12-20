@@ -4,15 +4,24 @@
 export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly: boolean) {
   if (readOnly) return;
   const privateEvent = /\b(?:appointment|cita)\b|予約/u.test(text);
-  const noGuests = /\b(?:without|no|sin)\s+(?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b|招待(?:状|を)?(?:せず|なし|しない)|参加者なし/u.test(text);
+  const noGuests = /\b(?:without|no|sin)\s+(?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b|招待(?:状)?(?:を|は)?(?:せず|なし|しない|不要|いらない)|参加者なし/u.test(text);
   const meeting = /\b(?:meetings?|conference|call|reunion|reuniones|videollamada|junta|attendees?|guests?|asistentes?|invitados?|participantes?)\b|会議|打ち合わせ|ミーティング|参加者|出席者/u.test(text);
-  const invitation = /\b(?:invitation|invite|invites|invitations|invitacion|invitaciones|convocatoria|rsvp|organizer|organiser|organizador|anfitrion)\b|招待|主催者|出欠/u.test(text);
+  const invitation = /\b(?:invitation|invite|invites|invitations|invita(?:r)?|invitacion|invitaciones|convocatoria|rsvp|organizer|organiser|organizador|anfitrion)\b|招待|主催者|出欠/u.test(text);
   const single = /\b(?:occurrence|instance|session|sesion|ocurrencia|instancia)\b|今回|この回|この一回/u.test(text);
   const event = /\b(?:event|evento|booking|slot|calendar|calendario|agenda)\b|予定(?!表)|イベント|カレンダー|予定表/u.test(text);
   if (/\b(?:sharepoint|onedrive|onenote|notebook|file|archivo|to do|todo|documents?|documentos?)\b|ファイル|ノートブック/u.test(text)) return;
-  if (!(privateEvent || meeting || invitation || single || event)) return;
-  if (invitation && /\b(?:send|deliver|enviar|envia)\b.*\b(?:email|correo)\b/u.test(text)) return 'unsupported';
-  if (/\b(?:mail|email|correo|attachment|adjunto|folder|carpeta|task|tarea|planner|chat|channel|canal|post|transcript|recording|attendance)\b|メール|フォルダ|タスク|チャット|チャネル|文字起こし|録画|出席レポート/u.test(text)) return;
+  // Reserving a time block needs a time or duration. A reservation
+  // alone could concern travel, a restaurant or a meeting room.
+  const block = /\b(?:reserve|block|book|(?:bloquea|reserva)(?:me|nos)?)\b.*\b(?:hours?|minutes?|horas?|minutos?|tiempo|time)\b|(?:時間|分).*(?:確保|空けて)/u.test(text);
+  if (!(privateEvent || meeting || invitation || single || event || block)) return;
+  if (block && /\b(?:table|mesa|hotel|restaurant|restaurante|room|sala|flight|vuelo)\b|会議室|ホテル|レストラン/.test(text)) return 'unsupported';
+  // Distinguish creating an invitation with delivery by email from
+  // emailing an existing invitation. The latter is not a calendar action.
+  const scheduling = /\b(?:book|schedule (?:(?:a|an|my|the|new|our|this|weekly) )?meeting|arrange|set up|create|organize|organise|organiza(?:r)?|programa(?:r)?|crea(?:r)?|convoca(?:r)?)\b|開催し|設定し|作成し/u.test(text);
+  const medium = meeting && invitation && scheduling ?
+    text.replace(/\b(?:by|via|por) (?:e-?mail|correo(?: electronico)?)\b|メール(?:で|にて)/gu, '') : text;
+  if (invitation && /\b(?:e-?mail|correo)\b|メール/u.test(medium)) return 'unsupported';
+  if (/\b(?:mail|email|correo|attachment|adjunto|folder|carpeta|task|tarea|planner|chat|channel|canal|post|transcript|recording|attendance)\b|メール|フォルダ|タスク|チャット|チャネル|文字起こし|録画|出席レポート/u.test(medium)) return;
   if (meeting && /\b(?:without|sin) (?:notifying|sending updates|avisar|notificar)\b|通知(?:しない|せず)/u.test(text)) return 'unsupported';
   const declineReply = /\b(?:rsvp|reply|respond|say) no\b|\b(?:responde|contesta|dile|di) que no\b/u.test(text);
   if (/\b(?:never|do not|don't|no quiero|no cambies|no canceles)\b|しないで|やめてください/u.test(text)) return;
@@ -22,7 +31,7 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   // An inability to attend is negative even though it contains “attend”.
   const inability = /\b(?:cannot|can't|won't|unable to|will not) (?:make|attend|join|come|be there)|\bno (?:puedo |voy a )?(?:asistir|ir)\b|参加(?:できない|しません)/u.test(text);
   const tentative = /\b(?:tentative(?:ly)?|maybe|provisiona(?:l|lmente)|quiza[s]?|tal vez|might attend|may be able|may attend|might make|not sure|possibly)\b|仮(?:の)?(?:出席|承諾|参加)|仮で|未定|暫定/u.test(text);
-  const yes = !inability && /\b(?:accept|(?:rsvp|reply|respond|say) yes|confirm attendance|attending|will attend|will be there|will join|voy a asistir|count me in|i'll be there|acepta(?:r|la)?|(?<!no )asistire|confirmar? asistencia|si asistire)\b|承諾|出席(?:で|する|します)|参加(?:で|と回答|する|します)|受諾/u.test(text);
+  const yes = !inability && /\b(?:accept|(?:rsvp|reply|respond|say) yes|confirm attendance|accepting|(?:i am|i'm) attending|(?:will|i'll) (?:attend|be there|join)|voy a asistir|count me in|acepta(?:r|la)?|(?<!no )asistire|confirmar? asistencia|si asistire)\b|承諾|出席(?:で|する|します)|参加(?:で|と回答|する|します)|受諾/u.test(text);
   const no = inability || /\b(?:decline|reject|turn down|(?:rsvp|reply|respond|say) no|cannot attend|can't attend|won't attend|declina(?:r)?|rechaza(?:r)?|no asistire|no puedo asistir)\b|辞退|欠席|不参加|断って|断る/u.test(text);
   const recipient = meeting || invitation || single || privateEvent;
   const response = /\b(?:respond|reply|tell|send|rsvp|mark|answer|put me down|contesta|responde|dile|avisa|marca|confirma|confirmar)\b|回答|返事|返信|通知|伝え|連絡|受けて/u.test(text);
@@ -38,11 +47,11 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   const cancel = acts.has('delete') ||
     /\b(?:cancel|call off|scrap|take .+ off|cancela(?:r)?|anula(?:r)?|suprime|borra(?:r)?)\b|キャンセル|中止|削除|取消|取り消|消して/u.test(text);
   const invite = !noGuests && /(?:^invite\s|\band invite\b|\b(?:send (?:an? |the )?(?:meeting )?(?:invitations?|invites?)|convoca(?:r)?|invita(?:r)?|enviar? (?:las? |una )?invitacion(?:es)?)\b)|招待(?:を)?(?:送|し|する)|案内を送/u.test(text);
-  const create = acts.has('create') || invite ||
+  const create = acts.has('create') || invite || block || (scheduling && meeting && invitation) ||
     /\b(?:book|block|bloquea(?:r)?|reserve|arrange|set up|schedule (?:a|an|my|the|our|this|new|weekly)|put .+ on|programa(?:r)?|reserva(?:r)?|agenda(?:r|me)? una|crea(?:r)?)\b|入れて|押さえ|確保|設定し|作成|登録し|予定を立て/u.test(text);
   if (!reschedule && !cancel && !create) return;
   if (invitation && !meeting && !create && !privateEvent) return 'unsupported';
-  const appointment = privateEvent || noGuests ||
+  const appointment = privateEvent || noGuests || block ||
     (event && /\b(?:block|bloquea|tiempo|hora|time|work session|work block|focus)\b|時間(?:を|の)?(?:確保|予約|作成)/u.test(text)) || /\b(?:event|evento|block|slot)\b|予定(?!表)|イベント/u.test(text);
   if (cancel || reschedule) {
     // Neither mutation supports changing an entire existing series.

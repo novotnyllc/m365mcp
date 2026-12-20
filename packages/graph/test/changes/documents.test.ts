@@ -6,7 +6,7 @@ import { defineChange, isChangeContract } from "../../src/change.ts";
 import { changes, rootChanges } from "../../src/changes/documents.ts";
 import type { Format } from "../../src/changes/documents-target.ts";
 import { createDocument, documentMime, readDocument, updateDocument } from "../../src/documents.ts";
-import { listDrives, rootChildren, reads, officeReads, driveRootGet } from "../../src/reads/files.ts";
+import { listDrives, rootChildren, itemChildren, reads, officeReads, driveRootGet } from "../../src/reads/files.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
 
 const tid = "00000000-0000-0000-0000-000000000001";
@@ -469,13 +469,49 @@ for (const [format, create] of [["docx", true], ["pptx", true], ["text", true], 
       return outcome;
     }
     assert.deepEqual(await run(Response.json(sparse, { status }), Response.json(full)), { status: "Completed" });
-    for (const patch of [{ parentReference: { ...parentReference, driveId: undefined } },
-      { parentReference: { ...parentReference, id: undefined } }, { parentReference: { ...parentReference, siteId: webId } },
-      { parentReference: { ...parentReference, path: "/drive/root:/Moved" } },
-      { eTag: undefined }, { cTag: undefined }, { "@odata.etag": '"different"' }, { shared: {} }, { remoteItem: {} },
-      { file: {} }, { sharepointIds: null }, { sharepointIds: { ...metadata.sharepointIds, listId: undefined } },
+    const partial = [{ parentReference: { ...parentReference, driveId: undefined } },
+      { parentReference: { ...parentReference, id: undefined } }, { eTag: undefined }, { cTag: undefined },
+      { file: {} }, { sharepointIds: { ...metadata.sharepointIds, listId: undefined } }];
+    for (const patch of partial) {
+      const receipt = Response.json({ ...sparse, ...patch }, { status });
+      assert.deepEqual(await run(receipt, create ? undefined : Response.json(full)), { status: create ? "Unknown" : "Completed" });
+    }
+    for (const patch of [{ parentReference: { ...parentReference, siteId: webId } },
+      { parentReference: { ...parentReference, driveId: "b!other" } }, { parentReference: { ...parentReference, id: "other" } },
+      { parentReference: { ...parentReference, path: "/drive/root:/Moved" } }, { file: { mimeType: "wrong" } },
+      { "@odata.etag": '"different"' }, { shared: {} }, { remoteItem: {} }, { sharepointIds: null },
       ...(!create ? [{ id: "another" }, { eTag: metadata.eTag }, { cTag: "content" }] : [])]) {
       assert.deepEqual(await run(Response.json({ ...sparse, ...patch }, { status })), { status: "Unknown" });
+    }
+    if (!create) {
+      const minimum = { id: full.id, name: full.name, size: full.size, file: {} };
+      assert.deepEqual(await run(Response.json(full)), { status: "Completed" });
+      for (const patch of [{ eTag: metadata.eTag }, { cTag: "content" },
+        { parentReference: { ...parentReference, driveId: "b!other" } },
+        { parentReference: { ...parentReference, id: "another" } }, { parentReference: { ...parentReference, siteId: webId } },
+        { sharepointIds: { ...full.sharepointIds, listId: tid } }]) {
+        assert.deepEqual(await run(Response.json({ ...full, ...patch })), { status: "Unknown" });
+      }
+      for (const patch of [{}, { parentReference: { siteId } }, { sharepointIds: full.sharepointIds },
+        { "@odata.etag": full.eTag }, { parentReference: { id: parentReference.id, driveId } }]) {
+        assert.deepEqual(await run(Response.json({ ...minimum, ...patch }), Response.json(full)), { status: "Completed" });
+      }
+      for (const patch of [{ name: "wrong.txt" }, { size: minimum.size + 1 }, { id: "other" }, { file: undefined },
+        { parentReference: { name: "other" } }, { parentReference: { siteId: webId } },
+        { sharepointIds: { listId: siteId } }, { cTag: "content" }, { cTag: "bad\n" }, { "@odata.etag": metadata.eTag }]) {
+        assert.deepEqual(await run(Response.json({ ...minimum, ...patch })), { status: "Unknown" });
+      }
+      for (const patch of [{ eTag: metadata.eTag }, { cTag: "content" }, { sharepointIds: undefined },
+        { parentReference: { ...parentReference, id: "another" } }, { parentReference: { ...parentReference, driveId: "b!different" } }]) {
+        assert.deepEqual(await run(Response.json(minimum), Response.json({ ...full, ...patch })), { status: "Unknown" });
+      }
+      for (const tag of [metadata.eTag, '"drift"', full.eTag]) {
+        const receipt = Response.json(minimum, { headers: { etag: tag } });
+        assert.deepEqual(await run(receipt, tag === metadata.eTag ? undefined : Response.json(full)),
+          { status: tag === full.eTag ? "Completed" : "Unknown" });
+      }
+      assert.deepEqual(await run(Response.json(minimum), Response.redirect("https://example.invalid")), { status: "Unknown" });
+      assert.deepEqual(await run(Response.json(minimum), Response.json(minimum)), { status: "Unknown" });
     }
     for (const patch of [{ eTag: '"changed"' }, { cTag: "other" }, { sharepointIds: undefined },
       { id: "unrelated" }, { size: full.size + 1 }, { file: {} }, { shared: {} }, { "@odata.etag": '"changed"' },
@@ -495,3 +531,70 @@ for (const [format, create] of [["docx", true], ["pptx", true], ["text", true], 
     assert.equal(calls.at(-1)?.method, "PUT");
   });
 }
+
+test("TXT review binds a bare site GUID to the authenticated root listing before and after content", async t => {
+  const { grant, reader, responses, checks, calls, args, item, result, plan } = await setup(t, "text", false);
+  const parentReference = { driveId, id: root.id, path: "/drives/b!drive/root:", siteId };
+  const file = { ...item, id: "rootFile", parentReference };
+  responses.push(() => Response.json({ value: [file] }));
+  const listing = await reader.read(grant, rootChildren.right.id, { driveId: args.driveId });
+  const input = { ...args, driveItemId: listing.items[0]?.id };
+  const meta = () => Response.json(file);
+  const content = checks[1];
+  assert.ok(content);
+  for (const patch of [{ id: "other" }, { eTag: '"changed"' }, { cTag: "changed" }, { "@odata.etag": '"changed"' },
+    { shared: {} }, { remoteItem: {} }, { parentReference: { ...parentReference, driveId: "b!other" } },
+    { parentReference: { ...parentReference, id: "unrelated" } },
+    { parentReference: { ...parentReference, siteId: webId } },
+    { parentReference: { ...parentReference, path: "/drives/b!drive/root:/Moved" } },
+    { sharepointIds: { ...metadata.sharepointIds, listId: webId } }]) {
+    const before = calls.length;
+    responses.push(() => Response.json({ ...file, ...patch }));
+    await assert.rejects(plan(input).review());
+    assert.equal(calls.length, before + 1);
+    assert.equal(calls.at(-1)?.url.split("?")[0], resource + file.id);
+    responses.push(meta, content, () => Response.json({ ...file, ...patch }));
+    await assert.rejects(plan(input).review());
+    assert.equal(calls.length, before + 4);
+  }
+  assert.ok(calls.every(request => request.method === "GET"));
+  responses.push(meta, content, meta, () => Response.json({ ...result, id: file.id, parentReference }));
+  const p = plan(input);
+  const approved = await p.review();
+  assert.equal(approved.fields.find(field => field.label === "Folder path")?.value, "/");
+  assert.equal(approved.fields.find(field => field.label === "Parent ID")?.value, root.id);
+  assert.deepEqual(await p.prepare(approved, "fixture")(), { status: "Completed" });
+  assert.equal(calls.at(-1)?.url, resource + "rootFile/content");
+  assert.equal(calls.at(-1)?.headers.get("If-Match"), metadata.eTag);
+  assert.equal(calls.filter(request => request.method === "PUT").length, 1);
+});
+
+test("a nested bare GUID update requires the protected folder chain and a fresh matching parent", async t => {
+  const { grant, reader, args, item, plan, responses, calls, checks } = await setup(t, "text", false);
+  const first = { ...folder, parentReference: { driveId, siteId, id: root.id, path: "/drives/b!drive/root:" } };
+  const parent = { driveId, siteId, id: first.id, path: "/drives/b!drive/root:/Notes", name: first.name };
+  const file = { ...item, parentReference: parent };
+  responses.push(() => Response.json({ value: [first] }));
+  const folders = await reader.read(grant, rootChildren.right.id, { driveId: args.driveId });
+  const folderArgs = { driveId: args.driveId, driveItemId: folders.items[0]?.id };
+  const child = async (value: typeof file) => {
+    responses.push(() => Response.json({ value: [value] }));
+    const page = await reader.read(grant, itemChildren.right.id, folderArgs);
+    return plan({ ...args, driveItemId: page.items[0]?.id });
+  };
+  const unbound = await child({ ...file, sharepointIds: { ...metadata.sharepointIds, listId: webId } });
+  const count = calls.length;
+  await assert.rejects(unbound.review());
+  assert.equal(calls.length, count);
+  const p = await child(file);
+  responses.push(() => Response.json({ ...file, parentReference: { ...parent, id: "elsewhere" } }));
+  await assert.rejects(p.review());
+  assert.ok(calls.every(request => request.method === "GET" && !request.url.endsWith("contentStream")));
+  const content = checks[1];
+  assert.ok(content);
+  const meta = () => Response.json(file);
+  responses.push(meta, content, meta);
+  const review = await p.review();
+  assert.equal(review.fields.find(field => field.label === "Folder path")?.value, "/Notes");
+  assert.equal(review.fields.find(field => field.label === "Parent ID")?.value, first.id);
+});

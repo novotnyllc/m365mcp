@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, documentationSource } from "../families.ts";
-import { area, resolutions } from "./people.ts";
+import { area, assertEvidence, resolutions } from "./people.ts";
 
 function decide(request: string, page = "fixture") {
   return classify(area, documentationSource("v1.0", page, [], { topic: "People", subgroup: "fixtures", request }));
@@ -55,7 +55,25 @@ test("a selected user cannot stand in for a shared folder grant", () => {
   }
   assert.equal(decide("GET /me/contactFolders/{}/contacts")?.reason, undefined);
   assert.equal(decide("GET " + folder + "/contacts/{}/photo")?.reason, undefined);
-  assert(!resolutions.some(proof => proof.kind !== "excluded" && proof.path.startsWith("/users/")));
+  const shared = resolutions.filter(proof => proof.kind !== "excluded" && proof.path.includes("/contactFolders") && proof.target === "users");
+  assert.equal(shared.length, 3);
+  for (const proof of shared) {
+    assert(proof.kind === "omission");
+    assert.equal(proof.documentation, "outlook-get-shared-contacts-folders");
+    assert.equal(proof.scope, "Contacts.Read.Shared");
+    assert.equal(proof.method, "GET");
+    assert.equal(proof.sourceId, "v1.0:concepts/" + proof.documentation + ".md#GET " + proof.path);
+    const controls = JSON.parse(proof.preconditions);
+    assert.deepEqual(controls.consumes.userId, { kind: "people.member", from: ["people.directory.member"] });
+    assert.equal(controls.sharedHelpers[0].authority, "people.directory.member");
+    if (proof.path === folder) {
+      assert.deepEqual(JSON.parse(proof.projection), { id: "id" });
+      assert.equal(controls.args.knownFolder, "id");
+    } else {
+      assert.equal(controls.sharedHelpers[1].authority, "people.shared.folder");
+      assert.deepEqual(controls.matchArgs, { parentFolderId: "folderId" });
+    }
+  }
 });
 
 test("approved contacts changes have no directory target, delivery, sharing or unguarded deletion", () => {
@@ -79,4 +97,102 @@ test("approved contacts changes have no directory target, delivery, sharing or u
       if (proof.version === "beta") assert.equal(JSON.parse(get.preconditions).customContactFolder, true);
     }
   }
+});
+
+test("organization-wide counts, sync and read-only directory changes preserve targeted contact reads", () => {
+  for (const version of ["v1.0", "beta"]) {
+    for (const [operationId, method, path] of [
+      ["contacts.GetCount-60f9", "GET", "/contacts/$count"],
+      ["contacts.delta", "GET", "/contacts/delta()"],
+      ["contacts.orgContact.UpdateOrgContact", "PATCH", "/contacts/{orgContact-id}"],
+      ["contacts.orgContact.DeleteOrgContact", "DELETE", "/contacts/{orgContact-id}"],
+      ["contacts.orgContact.restore", "POST", "/contacts/{orgContact-id}/restore"],
+    ] as const) {
+      const row = { kind: "operation", version, id: version + ":" + operationId, operationId, method, path,
+        topic: "People", subgroup: "Directory", documentation: [], grouped: [], scopes: [], selector: "directory",
+        unusual: false, body: false, parameters: [] } as const;
+      const decision = classify(area, row);
+      assert(decision?.status === "excluded");
+      assert.equal(decision.evidence, "https://learn.microsoft.com/en-us/graph/api/resources/orgcontact?view=graph-rest-" + version);
+      assert.notEqual(classify(area, { ...row, operationId: "unverified" })?.status, "excluded");
+      assert.notEqual(classify(area, { ...row, path: "/contacts/{orgContact-id}", method: "GET" })?.status, "excluded");
+    }
+  }
+  for (const path of ["/contacts/{}/manager", "/contacts/{}/memberOf", "/contacts/{}/directReports", "/me/contacts"]) {
+    assert.notEqual(decide("GET " + path)?.status, "excluded");
+  }
+});
+
+test("each selected colleague read retains its delegated permission and separate member rechecks", () => {
+  const colleagues = resolutions.filter(proof => proof.kind !== "excluded" && proof.transportId.startsWith("people.colleague."));
+  assert.equal(colleagues.length, 15);
+  for (const proof of colleagues) {
+    assert(proof.kind === "selected" || proof.kind === "alternate");
+    assert.equal(proof.scope, proof.path.endsWith("/photo") ? "ProfilePhoto.Read.All" :
+      proof.path.endsWith("/directReports") ? "User.ReadBasic.All" : "User.Read.All");
+    assert.equal(proof.effect, "read");
+    assert.match(proof.path, /^\/users\/\{user-id\}\//);
+    const controls = JSON.parse(proof.preconditions);
+    assert.equal(controls.sharedResource, "people");
+    assert.deepEqual(controls.sharedSelect, proof.path.includes("/profile/") ? ["allowedAudiences"] : undefined);
+    assert.deepEqual(controls.consumes.userId, { kind: "people.member", from: ["people.directory.member"] });
+    assert.equal(controls.sharedHelpers[0].authority, "people.directory.member");
+    assert.equal(controls.sharedHelpers[0].scope, "User.Read.All");
+  }
+});
+
+test("other-member profile administration requires an exact page, target, method and grant", () => {
+  const row = {
+    kind: "operation", version: "beta", topic: "People", subgroup: "Profile", id: "beta:users.profile.UpdatePositions",
+    operationId: "users.profile.UpdatePositions", method: "PATCH", path: "/users/{user-id}/profile/positions/{workPosition-id}",
+    documentation: ["workposition-update"], grouped: [], scopes: ["User.ReadWrite", "User.ReadWrite.All"],
+    selector: "user", unusual: false, body: true, parameters: [],
+  } as const;
+  const decision = classify(area, row);
+  assert(decision?.status === "excluded");
+  assert.equal(decision.evidence, "workposition-update");
+  for (const change of [
+    { path: "/me/profile/positions/{workPosition-id}" }, { version: "v1.0" }, { scopes: ["User.ReadWrite"] },
+    { method: "GET" }, { operationId: "users.profile.UpdateNotes", path: "/users/{user-id}/profile/notes/{personAnnotation-id}" },
+    { documentation: ["profile-get"] }, { method: "DELETE" }, { path: "/users/{user-id}/contacts/{contact-id}" },
+  ]) assert.notEqual(classify(area, { ...row, ...change })?.status, "excluded");
+  const photo = { ...row, method: "PUT", path: "/users/{user-id}/photo/$value", operationId: "users.UpdatePhotoContent",
+    scopes: ["User.ReadWrite.All", "ProfilePhoto.ReadWrite.All"], documentation: ["profilephoto-update"] };
+  assert.equal(classify(area, photo)?.status, "excluded");
+  for (const path of ["/me/photo/$value", "/users/{user-id}/contacts/{contact-id}/photo/$value", "/groups/{group-id}/photo/$value"]) {
+    assert.notEqual(classify(area, { ...photo, path })?.status, "excluded");
+  }
+});
+
+test("directory exclusions stop on absent or changed read-only resource evidence", () => {
+  const evidence = { sources: [], pageScopes: new Map(), resourcePages: new Map<string, string>() };
+  assert.throws(() => assertEvidence(evidence), /review colleague profile audience/);
+  for (const slug of ["skillproficiency", "languageproficiency", "workposition", "projectparticipation",
+    "personcertification", "educationalactivity", "itempublication", "personaward", "itempatent"]) {
+    evidence.resourcePages.set("beta:resources/" + slug + ".md", "|allowedAudiences|String|`organization`, `everyone`|");
+  }
+  assert.throws(() => assertEvidence(evidence), /review organizational contact/);
+  const page = "Organizational contacts are managed by an organization's administrators. " +
+    "read-only in Microsoft Graph ../api/orgcontact-list.md ../api/orgcontact-delta.md";
+  for (const version of ["v1.0", "beta"]) evidence.resourcePages.set(version + ":resources/orgcontact.md", page);
+  assert.throws(() => assertEvidence(evidence), /changed organization contact inventory/);
+  evidence.resourcePages.set("beta:resources/orgcontact.md", page.replace("read-only", "editable"));
+  assert.throws(() => assertEvidence(evidence), /review organizational contact/);
+});
+
+test("unsupported contact photo deletion and administrator methods do not remove user tasks", () => {
+  const op = { kind: "operation", version: "v1.0", topic: "People", subgroup: "Photos", id: "fixture",
+    operationId: "me.contacts.DeletePhotoContent", method: "DELETE", path: "/me/contacts/{contact-id}/photo/$value",
+    documentation: [], grouped: [], scopes: [], selector: "me", unusual: false, body: false, parameters: [] } as const;
+  const photo = classify(area, op);
+  assert(photo?.status === "excluded");
+  assert.match(photo.evidence, /resources\/profilephoto/);
+  for (const change of [{ method: "GET" }, { method: "PUT" }, { path: "/me/photo/$value" }, { path: "/groups/{group-id}/photo/$value" },
+    { documentation: ["new-evidence"] }]) assert.notEqual(classify(area, { ...op, ...change })?.status, "excluded");
+  const manager = { ...op, operationId: "me.DeleteRefManager", path: "/me/manager/$ref" };
+  assert.equal(classify(area, manager)?.status, "excluded");
+  assert.notEqual(classify(area, { ...manager, method: "GET" })?.status, "excluded");
+  const tenant = { ...op, operationId: "copilot.settings.GetPeople", path: "/copilot/settings/people", method: "GET" };
+  assert.equal(classify(area, { ...tenant, version: "beta" })?.status, "excluded");
+  assert.notEqual(classify(area, tenant)?.status, "excluded");
 });

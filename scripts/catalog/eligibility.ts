@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { documentedTemplateRequests, templateActivity } from "./eligibility-template.ts";
 import { administrativeAction } from "./eligibility-administration.ts";
+import { storeSetCount } from "./eligibility-platform.ts";
+import { embeddedAdministration } from "./eligibility-embedded.ts";
 import { generatedMutation } from "./eligibility-generated.ts";
 import { applicationData } from "./eligibility-application.ts";
 import type { Evidence, Source } from "./families.ts";
@@ -355,7 +358,7 @@ function modelLimit(source: Source, resources: Evidence["resourcePages"]) {
   return exclude(page, "Outside delegated productivity scope (" + task + ").");
 }
 
-function assess(row: Source, input: Evidence): Finding {
+function assess(row: Source, input: Evidence, templates: ReadonlySet<string>): Finding {
   const { version, method, path, scopes } = row;
   const metadata = row.kind === "operation" ? input.operationEvidence?.get(row.id) : undefined;
   const page = (slug: string) => version + ":api/" + slug + ".md";
@@ -378,7 +381,8 @@ function assess(row: Source, input: Evidence): Finding {
     }
   }
   const limit = resourceLimit({ path, version, method }) ?? applicationData(row, input.resourcePages) ??
-    administrativeAction(row, input, hint) ?? modelLimit(row, input.resourcePages);
+    administrativeAction(row, input, hint) ?? embeddedAdministration(row, input) ?? templateActivity(row, input, templates) ??
+    storeSetCount(row, input) ?? modelLimit(row, input.resourcePages);
   if (limit) return limit;
   if (pages.length) {
     return { kind: "pending", evidence: pages.join(", "), reason: scopes.length
@@ -454,12 +458,13 @@ function comparisons(input: Evidence, findings: Map<string, Finding>) {
 // cannot select a transport, propagate a permission, or merge two routes.
 export function eligibility(input: Evidence) {
   const findings = new Map<string, Finding>();
+  const templates = documentedTemplateRequests(input);
   for (const row of input.sources) {
     assert(!findings.has(row.id), "duplicate eligibility source " + row.id);
     const name = row.kind === "operation" ? row.operationId : "api/" + row.documentation + ".md#" + row.request;
     assert((row.version === "v1.0" || row.version === "beta") && row.id === row.version + ":" + name,
       "invalid eligibility version or identity " + row.id);
-    findings.set(row.id, assess(row, input));
+    findings.set(row.id, assess(row, input, templates));
   }
   if (input.groupSchemas) comparisons(input, findings);
   return Array.from(findings, ([sourceId, finding]) => ({ sourceId, ...finding }));

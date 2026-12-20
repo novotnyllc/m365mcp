@@ -799,9 +799,12 @@ test("expanded upgrades pin the old grant, tenant, resource and IDs before PATCH
   assert.deepEqual(plan.previous, previous);
   assert.deepEqual(plan.additions, releaseScopes.slice(-2));
   const apply = [...args, "--apply", plan.digest];
-  d.grant.scope = previous.slice(0, -1).join(" ");
+  d.grants[0]!.scope = "  " + userGrant.scope + " ";
+  d.grant.scope = " " + previous.toReversed().join(" ") + "  ";
+  assert.deepEqual(await setup(args, d), plan);
+  d.grant.scope = " " + previous.slice(0, -1).join(" ") + " ";
   await assert.rejects(setup(apply, d), /fingerprint/);
-  d.grant.scope = previous.toReversed().join(" ");
+  d.grant.scope = " " + previous.toReversed().join(" ") + " ";
   const permission = d.exposed[0]!;
   const saved = permission.id;
   permission.id = id(655);
@@ -824,6 +827,9 @@ test("expanded upgrades pin the old grant, tenant, resource and IDs before PATCH
   assert.ok("verifiedConsent" in done && done.verifiedConsent);
   assert.equal(done.manifestFingerprint, previousReceipt(releaseScopes, d.exposed));
   assert.notEqual(done.manifestFingerprint, pin);
+  d.grants[0]!.scope = userGrant.scope;
+  d.grant.scope = "  " + releaseScopes.join(" ") + " ";
+  assert.deepEqual(await setup(verify, d), done);
   await assert.rejects(setup([...prepare, ...receipt], d), /fingerprint/);
   assert.equal(d.writes.length, 1);
 });
@@ -839,7 +845,7 @@ test("release input rejects CLI scope lists, wrong clients, malformed grants and
     await assert.rejects(setup([...d.create.map(s => s === "m365" ? kind : s), ...selection], d), /tenant consent only/);
   }
   const original = d.grant.scope;
-  for (const scope of [original + " Mail.Read", original + "  ", original.slice(0, -1), "", original + " Directory.Read.All"]) {
+  for (const scope of [original + " Mail.Read", original.replace(" ", "  "), original.slice(0, -1), "", original + " Directory.Read.All"]) {
     d.grant.scope = scope;
     await assert.rejects(setup(args, d), /Incomplete|Unexpected/);
   }
@@ -896,4 +902,115 @@ test("stage upgrades stay separate from Sample Workspace's individual read appro
   assert.deepEqual(await setup(verify, workspace), before);
   assert.deepEqual(workspace.grants, grants);
   assert.deepEqual(workspace.writes, []);
+});
+
+test("only boundary ASCII spaces may pad grant scopes across installer modes", async () => {
+  const d = await existingMail();
+  const legacy = [...d.verify, "--manifest", "mail-read"];
+  const upgrade = [...d.upgrade, ...selection];
+  const commands = [legacy, upgrade];
+  const baseline = await Promise.all(commands.map(args => setup(args, d)));
+  const original = d.grant.scope;
+  d.grant.scope = "  " + original + "  ";
+  assert.deepEqual(await Promise.all(commands.map(args => setup(args, d))), baseline);
+  for (const scope of ["", "  ", "\t" + original, original + "\r", original + "\n", original + "\u00a0",
+    original.replace(" ", "\t"), original.replace(" ", "  "), original.replace(" ", "\u2003"),
+    original + " Mail.Read", original + " mail.read", original + " Mail.Read/", original + " Directory.Read.All"]) {
+    d.grant.scope = scope;
+    for (const args of commands) await assert.rejects(setup(args, d), /Unexpected delegated scope/);
+  }
+  assert.deepEqual(d.writes, []);
+});
+
+test("individual fixture grant readback tolerates padding without accepting scope drift", async () => {
+  const d = await stage("ferry");
+  const verify = individual(d.verify);
+  const before = await setup(verify, d);
+  d.grants[0]!.scope = " openid profile offline_access ";
+  d.grants[1]!.scope = "  Fixture.Read ";
+  assert.deepEqual(await setup(verify, d), before);
+  for (const scope of [" Fixture.Read\n", " Fixture.Read Fixture.Read ", " Fixture.Write ", "  "]) {
+    d.grants[1]!.scope = scope;
+    await assert.rejects(setup(verify, d), /Unexpected delegated scope/);
+  }
+  assert.deepEqual(d.writes, []);
+});
+
+test("grant verification is independent of home registration, callback and Worker trust drift", async () => {
+  const d = await existingMail();
+  const manifest = ["--manifest", "mail-read"];
+  const verify = [...d.verify, ...manifest];
+  const home = [...d.finalize, "--verify-registration", ...manifest];
+  const grants = await setup(verify, d);
+  assert.partialDeepStrictEqual(grants, { verification: "delegated-grants-only", homeTenant: tenant,
+    servicePrincipalId: id(21), verifiedConsent: true, homeRegistrationVerified: false });
+  const registration = await setup(home, d);
+  assert.partialDeepStrictEqual(registration, { verification: "home-registration-only", homeTenant: tenant,
+    servicePrincipalId: id(21), homeRegistrationVerified: true, changes: [] });
+  assert.ok(!("verifiedConsent" in registration) && !("adminConsentUrl" in registration));
+  const app = d.applications[0]!;
+  for (const change of [{ requiredResourceAccess: d.expanded }, { web: { redirectUris: [] } }]) {
+    d.applications[0] = { ...app, ...change };
+    assert.deepEqual(await setup(verify, d), grants);
+    await assert.rejects(setup(home, d), /Registration drift/);
+  }
+  d.applications[0] = app;
+  d.credentials[0]!.subject = "worker:sibling";
+  assert.deepEqual(await setup(verify, d), grants);
+  await assert.rejects(setup(home, d), /federated trust/);
+  d.credentials.length = 0;
+  await assert.rejects(setup(home, d), /Finalize/);
+  assert.deepEqual(await setup(verify, d), grants);
+  d.applications.length = 0;
+  await assert.rejects(setup(home, d), /Missing app/);
+  assert.deepEqual(d.writes, []);
+});
+
+test("a customer can verify grants without reading home objects but cannot attest the registration", async () => {
+  const d = await provision("m365", selection);
+  const customer = id(88);
+  d.account.tenantId = d.token.tenant = customer;
+  d.organizations[0] = { id: customer, displayName: "Example Consumer" };
+  d.grants.push({ ...tenantGrant, id: "granted", scope: " " + releaseScopes.join(" ") + " " });
+  d.writes.length = 0;
+  let homeRequests = 0;
+  const send = async (url: string, init: RequestInit) => {
+    if (url.includes("/applications") || url.includes("/owners") || url.includes("/federatedIdentityCredentials")) {
+      homeRequests++;
+      return new Response(null, { status: 403 });
+    }
+    return d.send(url, init);
+  };
+  const local = (args: string[]) => args.map(arg => arg === tenant ? customer : arg);
+  const verify = local([...d.verify, ...selection]);
+  const grants = await setup(verify, { ...d, send });
+  assert.partialDeepStrictEqual(grants, { tenant: customer, homeTenant: tenant,
+    verification: "delegated-grants-only", verifiedConsent: true, homeRegistrationVerified: false });
+  assert.equal(homeRequests, 0);
+  await assert.rejects(setup(local([...d.finalize, "--verify-registration"]), { ...d, send }), /Graph GET failed/);
+  assert.equal(homeRequests, 1);
+  d.grants.length = 0;
+  await assert.rejects(setup(verify, { ...d, send }), /Missing tenant consent/);
+  assert.deepEqual(d.writes, []);
+});
+
+test("pinned home verification never writes, prompts for consent or substitutes for a missing grant", async () => {
+  const d = await provision("ferry");
+  const home = [...d.finalize, "--verify-registration"];
+  const args = [...home, "--manifest", "catalog"];
+  const terminal = { ...d, interactive: true };
+  d.writes.length = 0;
+  const result = await setup(args, terminal);
+  assert.partialDeepStrictEqual(result, { verification: "home-registration-only", homeRegistrationVerified: true });
+  assert.ok(!("adminConsentUrl" in result) && !("verifiedConsent" in result));
+  const pending = await setup([...d.finalize, ...admin], d);
+  assert.partialDeepStrictEqual(pending, { homeRegistrationVerified: true, verifiedConsent: false });
+  await assert.rejects(setup(d.verify, d), /Missing tenant consent/);
+  await assert.rejects(setup(home, d), /manifest/);
+  for (const extra of [["--apply", "anything"], ["--verify-consent"], ["--prepare-admin-consent"], ["--consent", "tenant"]]) {
+    await assert.rejects(setup([...args, ...extra], d), /read-only/);
+  }
+  d.principals.length = 0;
+  await assert.rejects(setup(args, d), /Finalize/);
+  assert.deepEqual(d.writes, []);
 });

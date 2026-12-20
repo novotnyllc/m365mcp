@@ -6,7 +6,7 @@ import { GraphError, type Operation } from '@m365mcp/graph/src/mail.ts';
 import { referenceExample } from '@m365mcp/graph/src/reference-format.ts';
 import { operations, rights } from '@m365mcp/graph/src/catalog.ts';
 import { selectionIntent, propertyScore } from './selection-intent.ts';
-import { readIntent } from './read-intent.ts';
+import { readIntent, readScope } from './read-intent.ts';
 import { excelIntent } from './excel-intent.ts';
 import { intent, affinity, changeIntent } from './intent.ts';
 import { canRun, programRight } from './program-policy.ts';
@@ -174,7 +174,7 @@ const mailReferences = {
     message: 'Use a message id from mail.list, mail.search or another message result.',
     conversation: 'For id, use conversationId from a mail.list or mail.search result.',
     folder: 'Use a folder id from mail.folders or mail.children.',
-    destination: 'Use a separate folder id from mail.folders or mail.children for destinationId.',
+    destination: 'For destinationId use a folder id from mail.folders or mail.children. Outlook must supply a stable Internet message ID, even for drafts. If it is missing before submission, move the message manually in Outlook.',
     missing: 'No destination folder lookup is available with this access.',
     receipt: 'A completed change can also return a new id.',
     prior: 'Use the id returned by a completed change on this connection.',
@@ -186,7 +186,7 @@ const mailReferences = {
     message: 'Usa el id de un mensaje de mail.list, mail.search u otro resultado de correo.',
     conversation: 'Para id, usa el valor de conversationId de un resultado de mail.list o mail.search.',
     folder: 'Usa el id de una carpeta de mail.folders o mail.children.',
-    destination: 'Para destinationId, usa el id de una carpeta de mail.folders o mail.children.',
+    destination: 'Para destinationId, usa el id de una carpeta de mail.folders o mail.children. Outlook debe proporcionar un identificador de mensaje de Internet estable, incluso en borradores. Si falta antes de enviar la solicitud, mueve el mensaje manualmente en Outlook.',
     missing: 'Este acceso no permite buscar la carpeta de destino.',
     receipt: 'Un cambio completado también puede devolver un nuevo id.',
     prior: 'Usa el id devuelto por un cambio completado en esta conexión.',
@@ -198,7 +198,7 @@ const mailReferences = {
     message: 'mail.list や mail.search などの結果からメッセージの id を使います。',
     conversation: 'id には mail.list または mail.search の結果の conversationId を使います。',
     folder: 'mail.folders または mail.children の結果のフォルダーの id を使います。',
-    destination: 'destinationId には mail.folders または mail.children の結果のフォルダーの id を使います。',
+    destination: 'destinationId には mail.folders または mail.children の結果のフォルダーの id を使います。下書きでも、Outlook が提供する安定したインターネット メッセージ ID が必要です。移動の要求前に取得できない場合は Outlook で手動で移動してください。',
     missing: '現在のアクセス権では移動先のフォルダーを検索できません。',
     receipt: '完了した変更の結果からも新しい id を取得できる場合があります。',
     prior: 'この接続で完了した変更の結果の id を使います。',
@@ -280,12 +280,14 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   const words = Array.from(new Intl.Segmenter(lang, { granularity: 'word' }).segment(text))
     .filter(s => s.isWordLike).map(s => s.segment);
   const request = intent(text, words);
+  if (request.outcome === 'unsupported') throw new GraphError('unavailable');
   // Resolve once. Never offer a neighboring function when the requested
   // calculator is absent, or infer its availability from the shared scope.
   const formula = excelIntent(task);
   const phrase = '_' + words.join('_') + '_';
   const identifier = /^[\w-]+(?:\.[\w-]+)+$/.test(text);
   const read = !identifier && !request.directed && !formula;
+  const scope = read ? readScope(request.keys) : undefined;
   const property = read ? selectionIntent(text, request.keys) : undefined;
   const preferred = read ? readIntent(text, request.keys) : undefined;
   const japanese = (word: string) => /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(word);
@@ -339,6 +341,7 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
       score('', 'send enviar envía 送信 送って') && score('', 'draft drafts reply replies response responses borrador borradores respuesta respuestas contestación contestaciones 下書き 返信 返事 回答')) {
     return guidance[lang].send;
   }
+  if (request.outcome === 'ambiguous') return guidance[lang].clarify;
   const draft = score('', 'draft drafts borrador borradores 下書き');
   const reply = score('', 'reply respond response replies reply_all respuesta respuestas responder contestar 返事 返信');
   const compose = score('', 'create compose prepare start write new fresh unsent crear redactar preparar preparado nuevo nueva 作成 新規 作って');
@@ -380,8 +383,8 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
         if (formula && !change && action.op === 'excel.functions.' + formula.name) weight = formula.score;
       } else if (!identifier) {
         if (change) {
-          if (changeIntent(request, id)) weight = 50 + (choice.context ? 0 : affinity(request, id));
-        } else if (!request.directed) {
+          if (changeIntent(request, id, context > 0)) weight = 50 + (choice.context ? 0 : affinity(request, id));
+        } else if (!request.directed && (!scope || action.op.startsWith(scope))) {
           weight = score(action.op, action.terms) + readScore(action) + affinity(request, action.op);
           // Property/owner evidence outranks a label, which in turn
           // outranks matching a word in a field or source description.
@@ -395,7 +398,11 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
     return off ? hits.sort((a,b) => b.score - a.score).slice(0, 1) : hits;
   }).filter(m => m.score > 0).sort((a, b) => b.score - a.score);
   const first = matches[0];
+  if (!first && scope) return guidance[lang].clarify;
   if (!first) throw new GraphError('unavailable');
+  // A lexical advantage cannot choose between different mutations.
+  if (first.score < 100 && matches.filter(m => m.choice.right.effect !== 'read').length > 1)
+    return guidance[lang].clarify;
   const tied = matches.filter(m => m.score === first.score);
   if (tied.length > 1 && tied.some(m => m.choice.status !== 'on' || m.choice.right.effect !== 'read')) {
     return guidance[lang].clarify;

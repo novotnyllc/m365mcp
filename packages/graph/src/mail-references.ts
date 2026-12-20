@@ -62,7 +62,7 @@ export async function resolveMail(grant: GraphGrant, store: CursorStore, value: 
   if (folder !== (kind === "folder") || (kind === "conversation" && !messageReads.includes(saved.op))) invalid();
   const entry = saved.items.find(row => (kind === "conversation" ? row.threadKey : row.key) === key);
   const target = kind === "conversation" ? entry?.thread : entry?.value;
-  if (!target) invalid();
+  if (!target || (saved.op === "mail.move" && (!entry?.thread || !saved.parent))) invalid();
   const { expiresAt } = saved;
   function recheck() {
     grant.recheck();
@@ -84,10 +84,12 @@ export async function issueMail(grant: GraphGrant, store: CursorStore, op: strin
   const thread = messageReads.includes(op);
   const items = rows.map(row => ({
     key: randomBytes(16).toString("base64url"), value: row.id,
-    ...(thread && { threadKey: randomBytes(16).toString("base64url"), thread: row.conversationId }),
+    ...(thread && { threadKey: randomBytes(16).toString("base64url") }),
+    ...((thread || op === "mail.move") && { thread: row.conversationId }),
   }));
   const data = page.safeParse({ type: "mail-references-v2", account: owner, expiresAt, op, revision, parent, items });
-  if (!data.success || thread && data.data.items.some(item => !item.thread)) throw new GraphError("provider_error");
+  if (!data.success || op === "mail.move" && !parent ||
+    (thread || op === "mail.move") && data.data.items.some(item => !item.thread)) throw new GraphError("provider_error");
   const body = JSON.stringify(data.data);
   if (body.length > 16_384) throw new GraphError("too_large");
   function recheck() {

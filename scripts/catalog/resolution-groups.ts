@@ -101,10 +101,10 @@ export function entryPoints(groups: ReturnType<typeof families>, decisions: Deci
     .flatMap(d => [d.transportId, ...(d.siblings ?? [])]));
   const collections = transports.flatMap(t => {
     if (!selected.has(t.id) || t.effect !== "read" || t.method !== "GET" || t.paging !== "page") return [];
-    const { produces, sharedMailboxMember, sharedMailbox } = JSON.parse(t.preconditions);
+    const { produces, sharedMailboxMember, sharedMailbox, sharedMember, sharedResource } = JSON.parse(t.preconditions);
     // These references are sealed to the three delegated Inbox reads. A
     // matching /users collection cannot seed arbitrary user-context tasks.
-    if (sharedMailboxMember || sharedMailbox) return [];
+    if (sharedMailboxMember || sharedMailbox || sharedMember || sharedResource) return [];
     if (produces?.field !== "id" || !produces.kind) return [];
     return [{ path: t.path, version: t.version, authority: t.id, scope: t.scope, reference: String(produces.kind) }];
   });

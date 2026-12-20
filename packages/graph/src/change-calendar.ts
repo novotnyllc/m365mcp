@@ -1,3 +1,4 @@
+import { effectReceipt, receiptRevision } from "./effect-receipt.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { smtp, smtpList } from "./calendar-guard.ts";
@@ -86,18 +87,10 @@ function sameTime(raw: unknown, expected: { dateTime: string }) {
 
 type CurrentEvent = ReturnType<typeof inspectEvent> & { eventId: string };
 
-async function outcome(response: Response, status: number, payload?: ReturnType<typeof proposal>,
+async function outcome(response: Response, url: string, status: number, payload?: ReturnType<typeof proposal>,
   event?: CurrentEvent, moved?: ReturnType<typeof interval>): Promise<EffectOutcome> {
-  if (response.redirected || response.status !== status) {
-    void response.body?.cancel().catch(() => {});
-    if (!response.redirected && [404, 409, 410, 412].includes(response.status)) return { status: "Rejected", conflict: true };
-    if (!response.redirected && [400, 401, 403, 405, 413, 415, 422, 429].includes(response.status)) return { status: "Rejected" };
-    return { status: "Unknown" };
-  }
-  if (status === 202 || status === 204) {
-    requireState(!response.body);
-    return { status: status === 202 ? "Accepted" : "Completed" };
-  }
+  const receipt = await effectReceipt(response, url, status);
+  if (receipt) return receipt;
   const row = await graphObject(response, status);
   if (event && moved) {
     requireState(!Object.hasOwn(row, "@odata.nextLink") && row.id === event.eventId && row.isOrganizer === true &&
@@ -195,6 +188,7 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
     projection: JSON.stringify(create ? ["id", "subject", "start", "end", "attendees", "recurrence", "type", "isOrganizer", "isCancelled"]
       : update ? ["id", "start", "end", "attendees", "type", "isOrganizer", "isCancelled"] : []),
     preconditions: JSON.stringify({ guard: "calendar", calendarAction: action, ...(named && { named }), args, consumes, fields, status,
+      ...((status === 202 || status === 204) && { receiptRevision }),
       role: create ? "owner" : response ? "attendee" : "organizer", timeZone: "UTC", requiresRights, preflights,
       ...(create ? { pattern: "weekly", attendeeType: invite ? "required" : null }
         : { ifMatch: true, seriesMatch: true, occurrence, ...(response && { sendResponse: true }) }) }),
@@ -318,7 +312,7 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
       const request = wire(state.url, method, controller, bearer, json, state.event?.tag);
       return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
         state.recheck();
-        try { return await outcome(await send(request, throttle), status, created, state.event, moved); }
+        try { return await outcome(await send(request, throttle), request.url, status, created, state.event, moved); }
         catch { return { status: "Unknown" }; }
       });
     }

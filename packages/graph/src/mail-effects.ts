@@ -1,7 +1,8 @@
-import { boundedText } from "@m365mcp/broker/src/body.ts";
+import { createHash } from "node:crypto";
+import { effectReceipt, receiptRevision } from "./effect-receipt.ts";
 import type { MailProof } from "./mail-references.ts";
 import { editBody } from "./draft-body.ts";
-import { detail, GraphError, id, object } from "./mail.ts";
+import { conversation, detail, GraphError, id, object } from "./mail.ts";
 import { address, effectRights, normalize, removalRight } from "./mail-effect-contracts.ts";
 import { backoff, graphObject, type GraphGrant, type MailReader } from "./transport.ts";
 
@@ -20,7 +21,7 @@ const base64Id = /^[A-Za-z0-9+/_-]{1,512}={0,2}$/;
 const groups = ["to", "cc", "bcc"] as const;
 type People = Record<typeof groups[number], string[]>;
 type Field = { label: string; value: string };
-type FolderContext = { root: string; deleted: string; source: string[]; destination: string[] };
+type FolderContext = { continuity: string; root: string; deleted: string; source: string[]; destination: string[] };
 export type MailReview = {
   expiresAt?: number; title: string; fields: readonly Field[]; changeKey?: string; etag?: string; removal?: true; preconditions?: FolderContext;
 };
@@ -28,6 +29,7 @@ export type MailOutcome = { status: "Completed" | "Accepted" | "Rejected" | "Unk
 type State = {
   review: string;
   target?: string;
+  moved?: { parent: string; thread: string };
   recheck(): void;
   etag?: string;
   removal: boolean;
@@ -130,24 +132,15 @@ async function once(wire: Request, throttle: (wait: number) => void) {
 async function outcome(wire: Request, state: State, throttle: (wait: number) => void): Promise<MailOutcome> {
   try {
     const response = await once(wire, throttle);
-    const { status } = response;
-    if (response.redirected || status >= 300) {
-      void response.body?.cancel().catch(() => {});
-      if (!response.redirected) {
-        if ([404, 409, 410, 412].includes(status)) return { status: "Rejected", conflict: true };
-        if ([400, 401, 403, 405, 413, 415, 422, 429].includes(status)) return { status: "Rejected" };
-      }
-    } else if (state.route === send) {
-      const empty = !response.body || await boundedText(response, 1) === "";
-      if (status === 202 && empty) return { status: "Accepted" };
-    } else {
-      const data = await graphObject(response, state.route === edit ? 200 : 201);
-      if (state.route === edit && (Object.hasOwn(data, "@odata.etag") || response.headers.has("ETag"))) {
-        verified(draftTag(data, response.headers) !== state.etag);
-      }
-      if (!Object.hasOwn(data, "@odata.nextLink") && typeof data.id === "string" && id.test(data.id) && state.validate?.(data)) {
-        return { status: "Completed", id: data.id };
-      }
+    const status = state.route === send ? 202 : state.route === edit ? 200 : 201;
+    const receipt = await effectReceipt(response, wire.url, status);
+    if (receipt) return receipt;
+    const data = await graphObject(response, status);
+    if (state.route === edit && (Object.hasOwn(data, "@odata.etag") || response.headers.has("ETag"))) {
+      verified(draftTag(data, response.headers) !== state.etag);
+    }
+    if (!Object.hasOwn(data, "@odata.nextLink") && typeof data.id === "string" && id.test(data.id) && state.validate?.(data)) {
+      return { status: "Completed", id: data.id };
     }
   } catch {
     // The provider may have committed before an interrupted or unreadable response.
@@ -234,6 +227,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
     let etag: string | undefined;
     let removal = false;
     let preconditions: FolderContext | undefined;
+    let moved: State["moved"];
     let proof: MailProof | undefined;
     let destination: MailProof | undefined;
     function recheck() {
@@ -246,7 +240,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
         ...(proof && { expiresAt: Math.min(proof.expiresAt, destination?.expiresAt ?? Infinity) }),
         ...(etag && { etag }), ...(removal && { removal: true }), ...(preconditions && { preconditions }) };
       recheck();
-      state = { recheck, target: proof?.id, review: JSON.stringify(review), etag, removal, route, body: JSON.stringify(body), validate };
+      state = { recheck, target: proof?.id, moved, review: JSON.stringify(review), etag, removal, route, body: JSON.stringify(body), validate };
       return review;
     }
     if (action.op === "mail.send" || action.op === "mail.createDraft") {
@@ -262,7 +256,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
     proof = await reader.resolveMail(grant, action.args.id, "message");
     if (action.op === "mail.move") destination = await reader.resolveMail(grant, action.args.destinationId, "folder");
     const target = proof.id;
-    const select = action.op === "mail.move" ? "parentFolderId" :
+    const select = action.op === "mail.move" ? "parentFolderId,conversationId,internetMessageId" :
       action.op === "mail.createReply" ?
         "sender,from,replyTo,toRecipients,ccRecipients,bccRecipients,conversationId,hasAttachments" :
         "toRecipients,ccRecipients,bccRecipients" + (action.args.body ? ",body" : "");
@@ -285,8 +279,16 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       verified(destination);
       const destinationId = destination.id;
       verified(typeof current.parentFolderId === "string" && id.test(current.parentFolderId) && current.parentFolderId !== destinationId);
+      // A move creates a new Outlook item. The folder, draft flag and subject
+      // alone cannot distinguish two messages, even within one conversation.
+      const { conversationId, internetMessageId } = current;
+      verified(typeof conversationId === "string" && conversation.test(conversationId) &&
+        typeof internetMessageId === "string" && internetMessageId.length <= 1024 &&
+        internetMessageId.trim() && internetMessageId.isWellFormed() && !/[\p{Cc}\p{Cf}]/u.test(internetMessageId));
       const paths = await folderPaths(current.parentFolderId, destinationId, recheck);
-      preconditions = paths.preconditions;
+      const continuity = createHash("sha256").update(JSON.stringify([conversationId, internetMessageId, current.subject])).digest("base64url");
+      preconditions = { ...paths.preconditions, continuity };
+      moved = { parent: destinationId, thread: conversationId };
       verified(!destination.parent || (preconditions.destination.at(-2) ?? preconditions.root) === destination.parent);
       removal = paths.removal;
       if (removal) requireRemoval(grant);
@@ -295,7 +297,8 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       if (removal) fields.push({ label: "Removal", value: "Move to Deleted Items. This does not permanently delete the message." });
       fields.push(messageId, { label: "Source folder ID", value: current.parentFolderId }, { label: "Destination ID", value: destinationId });
       return finish("Move message", move, { destinationId }, data =>
-        data.id !== target && data.parentFolderId === destinationId && data.isDraft === current.isDraft);
+        data.id !== target && data.parentFolderId === destinationId && data.isDraft === current.isDraft &&
+        data.conversationId === conversationId && data.internetMessageId === internetMessageId && data.subject === current.subject);
     }
     if (action.op === "mail.createReply") {
       verified(!current.isDraft && typeof current.conversationId === "string" && base64Id.test(current.conversationId));
@@ -358,7 +361,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
         if (!result.id) return result;
         // Losing local reference storage cannot undo a verified provider success.
         try {
-          return { status: result.status, ...await reader.mailResult(grant, op, result.id) };
+          return { status: result.status, ...await reader.mailResult(grant, op, result.id, step.moved) };
         } catch {
           return { status: result.status };
         }
@@ -367,8 +370,14 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
   }
 
   return {
-    right: op, transportRevision: JSON.stringify(op === "mail.move" ? [5, effectRoutes, detail, "msgfolderroot", "deleteditems", removalRight] :
-      [op === "mail.createReply" || op === "mail.createDraft" || op === "mail.editDraft" ? 4 : 2, effectRoutes, detail]),
+    right: op, transportRevision: mailTransportRevision(op),
     args: structuredClone(action.args), lock, review, prepare,
   };
+}
+
+export function mailTransportRevision(op: string): string {
+  if (!effectRights.some(item => item.id === op)) throw new GraphError("unavailable");
+  if (op === "mail.send") return JSON.stringify([2, effectRoutes, detail, receiptRevision]);
+  return JSON.stringify(op === "mail.move" ? [6, effectRoutes, detail, "msgfolderroot", "deleteditems", removalRight] :
+    [4, effectRoutes, detail]);
 }

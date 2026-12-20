@@ -65,8 +65,18 @@ function azure(args: string[]): unknown {
   }
 }
 
+const scopeName = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+function grantScopes(scope: unknown) {
+  // Directory grants may include U+0020 padding. Keep the single space between tokens strict.
+  check(typeof scope === "string" && scope.length <= 3850, "Unexpected delegated scope");
+  const names = scope.replace(/^ +| +$/g, "").split(" ");
+  check(names.every(name => scopeName.test(name)) && new Set(names).size === names.length, "Unexpected delegated scope");
+  return names;
+}
+
 export function reviewedAdditions(previous: readonly string[], scopes: readonly string[]) {
-  check(scopes.every(scope => typeof scope === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(scope)), "Invalid delegated scope");
+  check(scopes.every(scope => typeof scope === "string" && scopeName.test(scope)), "Invalid delegated scope");
   check(previous.every(scope => scopes.includes(scope)), "The catalog would remove an existing permission");
   check(new Set(scopes).size === scopes.length && scopes.length <= 400 && scopes.join(" ").length <= 3850,
     "Duplicate scopes or delegated manifest exceeds Microsoft limits");
@@ -89,6 +99,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     "client-id": str, "backend-app-id": str, "upgrade-from": str, consent: str, apply: str, "verify-consent": { type: "boolean" },
     "rename-stage": { type: "boolean" }, "application-object-id": str, "principal-object-id": str,
     "prior-manifest-sha256": str,
+    "verify-registration": { type: "boolean" },
     "prepare-admin-consent": { type: "boolean" }, manifest: str, "show-tenant-label": { type: "boolean" },
   } });
   check(tokens.length === Object.keys(v).length, "Duplicate or invalid options");
@@ -123,7 +134,12 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     check(applicationId === undefined && principalId === undefined, "Object pins require --rename-stage");
   }
   const mode = prepare ? "tenant" : v.consent;
-  const needsManifest = prepare || (rename && !api);
+  const verifyRegistration = v["verify-registration"];
+  if (verifyRegistration) {
+    check(client && !api && !verify && !prepare && !rename && !upgrade && apply === undefined && mode === undefined,
+      "Registration verification requires a pinned Web client and is read-only");
+  }
+  const needsManifest = verifyRegistration || prepare || (rename && !api);
   if (release) {
     check(kind === "m365" && !rename && (mode === undefined || mode === "tenant"),
       "The release manifest is for Microsoft 365 tenant consent only");
@@ -266,7 +282,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     const grants: string[] = [];
     const users = new Set<string>();
     let priorGrant = false;
-    const delegated = await list(path + "/oauth2PermissionGrants");
+    const delegated = (await list(path + "/oauth2PermissionGrants")).map(grant => ({ grant, names: grantScopes(grant.scope) }));
     const manifestHash = (names: string[]) => fingerprint({
       tenant, appId, origin, principal: sp.id, owner: guid(sp.appOwnerOrganizationId),
       resource: graph, resourcePrincipal: graphPrincipal,
@@ -275,24 +291,22 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     // Recover the prior union from tenant consent, never from a caller-supplied list.
     let prior: string[] | undefined;
     if (priorPin) {
-      const tenantGrants = delegated.filter(grant => grant.consentType === "AllPrincipals");
-      const grant = tenantGrants[0];
-      check(tenantGrants.length === 1 && grant && typeof grant.scope === "string", "Missing unique prior tenant grant");
-      const names = grant.scope.split(" ");
+      const tenantGrants = delegated.filter(({ grant }) => grant.consentType === "AllPrincipals");
+      const names = tenantGrants[0]?.names;
+      check(tenantGrants.length === 1 && names, "Missing unique prior tenant grant");
       prior = scopes.filter(scope => names.includes(scope));
       check(prior.length === names.length && manifestHash(prior) === priorPin,
         "Prior manifest fingerprint mismatch or removed permission");
     }
-    for (const grant of delegated) {
+    for (const { grant, names } of delegated) {
       const resource = guid(grant.resourceId), allowed = consent.get(resource);
-      check(grant.clientId === sp.id && allowed && typeof grant.scope === "string", "Unexpected delegated grant");
+      check(grant.clientId === sp.id && allowed, "Unexpected delegated grant");
       if (release) check(typeof grant.id === "string" && /^[!-~]+$/.test(grant.id), "Missing delegated grant ID");
-      const names = release ? grant.scope.split(" ") : grant.scope.trim().split(/\s+/);
       check(names.every(s => (prior ?? allowed).includes(s)), "Unexpected delegated scope");
       if (!individual && grant.consentType === "Principal") {
         if (rename) check(grant.principalId === operator, "Unexpected stage member");
         const key = resource + "/" + guid(grant.principalId);
-        check(!users.has(key) && new Set(names).size === names.length, "Duplicate individual consent");
+        check(!users.has(key), "Duplicate individual consent");
         users.add(key);
       } else {
         check(individual ? grant.consentType === "Principal" && grant.principalId === operator
@@ -313,8 +327,9 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
       ...(release && { manifestFingerprint: manifestHash(scopes) }),
       ...(prior && { previous: prior, additions: reviewedAdditions(prior, scopes) }),
       ...(rename && { principalName: sp.displayName }),
+      ...((verify || verifyRegistration || prepare) && { servicePrincipalId: sp.id, homeTenant: guid(sp.appOwnerOrganizationId) }),
       ...(prepare && {
-        servicePrincipalId: sp.id, verifiedConsent: approved.size === resources.length && !priorGrant,
+        verifiedConsent: approved.size === resources.length && !priorGrant,
         adminConsent: priorGrant ? "upgrade-required" : approved.size ? "already-approved" : "approval-required",
       }) };
   }
@@ -327,7 +342,9 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   if (verify) {
     const current = client && await principal(client);
     check(current, "Missing client service principal");
-    return { ...target, ...current, verifiedConsent: true, ...(showLabel && { tenantLabel }) };
+    // A customer tenant can inspect its grants without access to the home application.
+    return { ...target, ...current, verification: "delegated-grants-only", verifiedConsent: true,
+      homeRegistrationVerified: false, ...(showLabel && { tenantLabel }) };
   }
 
   const acct = [{ name: "acct", essential: false, source: null, additionalProperties: [] }];
@@ -401,16 +418,18 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   const { changes, consentFingerprint } = plan;
   const unchanged = (next: Awaited<ReturnType<typeof inspect>>) => next.consentFingerprint === consentFingerprint &&
     (!plan.manifestFingerprint || next.manifestFingerprint === plan.manifestFingerprint);
-  if (prepare) {
-    check(!changes.length && "adminConsent" in plan && plan.adminConsent, "Finalize and verify the registration before admin consent");
-    if (!interactive || ci || plan.adminConsent === "already-approved") return plan;
+  if (verifyRegistration || prepare) {
+    check(!changes.length && plan.servicePrincipalId, "Finalize and verify the registration and Worker trust first");
+    const home = { ...plan, homeRegistrationVerified: true };
+    if (verifyRegistration) return { ...home, verification: "home-registration-only" };
+    if (!interactive || ci || plan.adminConsent === "already-approved") return home;
     check(client && redirectUris[0], "Missing consent target");
     const url = new URL("https://login.microsoftonline.com/" + tenant + "/v2.0/adminconsent");
     url.search = new URLSearchParams({
       client_id: client, redirect_uri: redirectUris[0], scope: "https://graph.microsoft.com/.default",
       state: "admin." + randomBytes(32).toString("base64url"),
     }).toString();
-    return { ...plan, adminConsentUrl: url.href };
+    return { ...home, adminConsentUrl: url.href };
   }
   const digest = fingerprint(plan);
   if (apply === undefined) return changes.length ? { ...plan, digest } : plan;

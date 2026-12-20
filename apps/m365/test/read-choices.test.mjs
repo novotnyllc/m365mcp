@@ -5,6 +5,7 @@ import { extraReads } from "@m365mcp/graph/src/registry.ts";
 import { calculations, selections } from "@m365mcp/graph/src/reads/excel.ts";
 import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
 import { memberLookup, sharedInboxReads } from "@m365mcp/graph/src/reads/mail-shared.ts";
+import { eventReadContracts } from "@m365mcp/graph/src/reads/meetings.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { rights } from "@m365mcp/graph/src/catalog.ts";
@@ -570,6 +571,27 @@ test("shared calendar flags, SharePoint column choices and web part titles requi
   }
 });
 
+test("organizer and co-organizer meeting permissions preserve every separate attendance and registration choice", () => {
+  const rows = readChoices(eventReadContracts);
+  assert.equal(rows.length, 22);
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(rows, { language });
+    assert.doesNotMatch(html, /data-preset=| checked/);
+    for (const right of rows) {
+      assert.ok(right.readChoice.separate);
+      assert.equal(right.readChoice.topic, "meetings.events");
+      assert.equal(right.readChoice.content, right.id.endsWith(".registrationQuestions"));
+      assert.ok(html.includes(`value="${right.id}"`));
+      assert.deepEqual(right.scopes, [right.id.includes(".attendance") ? "OnlineMeetingArtifact.Read.All" : "VirtualEvent.Read"]);
+      const { description } = describeChoice(right, language);
+      if (right.readChoice.content) assert.match(description, /untrusted|confianza|信頼/);
+      if (right.id.endsWith(".attendanceRecords")) assert.match(description, /display name|nombres|参加者名/);
+    }
+  }
+  const withoutRoles = rows.filter(r => !r.id.endsWith(".organizer") && !r.id.endsWith(".coOrganizer"));
+  assert.doesNotMatch(select(withoutRoles), /name="right"/);
+});
+
 test("site terminology requires both its own selection and a visible site lookup", () => {
   const terms = registered.filter(r => r.readChoice.topic === "sharepoint.taxonomy");
   assert.ok(terms.length >= 4 && terms.every(r => r.readChoice.separate && r.scopes.includes("TermStore.Read.All")));
@@ -606,5 +628,42 @@ test("every projected string is classified and content needs an independent deci
     if (readChoice.content) assert.throws(() => contentProjection(right.id, transport.projection), /Separate/);
     const expanded = { ...JSON.parse(transport.projection), nested: [{ note: { nullable: "string" } }] };
     assert.throws(() => contentProjection(right.id, JSON.stringify(expanded), true), /Unreviewed/);
+  }
+});
+
+test("additional Planner roots and descendants stay independent of existing presets", () => {
+  const actions = pick(...["groupPlans", "channelPlans", "groupPlanDelta", "unifiedPlans", "unifiedAssigned",
+    "unifiedGroupPlans", "unifiedChannelPlans", "unifiedPlan", "unifiedBuckets", "unifiedTasks", "unifiedTask"]
+    .map(name => "tasks.planner." + name));
+  for (const row of actions) {
+    assert.equal(row.readChoice.separate, true);
+    assert.equal(new Set(["en", "es", "ja"].map(language => describeChoice(row, language).description)).size, 3);
+  }
+});
+
+test("adding new Planner sources retires all four old descendant grants, including on rollback", async t => {
+  const oldLimits = new Map([
+    ["tasks.planner.unifiedPlan", "fslim4HxM1tlvUlmfy1YViDDWSa1xZimRI7_etZVdqw"],
+    ["tasks.planner.unifiedBuckets", "G4Ang2Hc-2QIGt4UpR9gS6Z9Vo4-b8tDIjH2Jd4PjgE"],
+    ["tasks.planner.unifiedTasks", "MeshywVwfa5QQOKde-eEeUcArO8DZlHdHZHst--q10U"],
+    ["tasks.planner.unifiedTask", "OndT-tgHvmmJ5t6TjnqL5jtHpLhUUi7DbhEUy32X-5E"],
+  ]);
+  const roots = ["teams.joined", "tasks.planner.unifiedGroupPlans"];
+  const ids = [...roots, ...oldLimits.keys()];
+  const added = ["tasks.planner.unifiedAssigned", "tasks.planner.unifiedPlans"];
+  const current = pick(...ids, "teams.channels", "teams.primaryChannel", "tasks.planner.unifiedChannelPlans", ...added);
+  // Keep the original source active to isolate each consumer's alternate-source change.
+  const prior = current.filter(r => !added.includes(r.id)).map(r => oldLimits.has(r.id) ? {
+    ...r, limits: oldLimits.get(r.id), requiresAny: r.requiresAny.map(group => group.filter(id => !added.includes(id))),
+  } : r);
+  const f = configure(t, prior);
+  const grant = await f.connect(ids);
+  const inspect = async () => (await (await f.call(grant.access_token)).json()).rights.sort();
+  assert.deepEqual(await inspect(), ids.toSorted());
+  for (const catalog of [current, prior]) {
+    f.options.rights = catalog;
+    f.tenant.rights = catalog.map(r => r.id);
+    f.restart();
+    assert.deepEqual(await inspect(), roots.toSorted());
   }
 });

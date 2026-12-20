@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { reachable } from "@m365mcp/broker/src/grants.ts";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { defineChange, isChangeContract, type ChangeSpec } from "../src/change.ts";
@@ -110,6 +111,20 @@ test("trusted pins, typed fields and exact authority are required before Graph I
   assert.equal(calls.length, 0);
 });
 
+test("pre-revision change limits cannot authorize the new receipt contract", async t => {
+  const { plan, calls, grant, contract } = await fixture(t, create);
+  const { transport, guidance, operation, right } = contract;
+  const prior = JSON.parse(transport.preconditions);
+  delete prior.receiptRevision;
+  const legacy = { ...transport, preconditions: JSON.stringify(prior) };
+  const limits = createHash("sha256").update(JSON.stringify([1, legacy, guidance, operation.label.en])).digest("base64url");
+  assert.notEqual(right.limits, limits);
+  assert.equal(plan().transportRevision, right.limits);
+  grant.rights = grant.rights.map(r => r.id === right.id ? { ...r, limits } : r);
+  assert.throws(plan, { code: "unavailable" });
+  assert.equal(calls.length, 0);
+});
+
 test("preflight binds projected fields, exact weak ETag and immutable PATCH to one dispatch", async t => {
   const { plan, calls } = await fixture(t, patch, Response.json(row), new Response(null, { status: 204 }));
   const effect = plan();
@@ -120,7 +135,7 @@ test("preflight binds projected fields, exact weak ETag and immutable PATCH to o
   assert.throws(() => effect.prepare(review, "synthetic"));
   const result = run();
   assert.equal(calls.length, 2);
-  assert.deepEqual(await result, { status: "Completed" });
+  assert.deepEqual(await result, { status: "Accepted" });
   await assert.rejects(run());
   await assert.rejects(effect.review());
   assert.equal(calls[0]?.url, "https://graph.microsoft.com/v1.0/planner/tasks/abc?%24select=id%2Ctitle");
@@ -164,6 +179,16 @@ test("conditional DELETE conflict and ambiguous failure each stop without retry 
   assert.ok(calls.every(wire => wire.url.startsWith("https://graph.microsoft.com/beta/")));
   assert.deepEqual(calls.map(wire => wire.method), ["GET", "DELETE", "GET", "DELETE"]);
   assert.equal(calls[1]?.body, null);
+});
+
+test("conditional DELETE keeps a contradictory acknowledgment uncertain and consumes the prepared request", async t => {
+  const { plan, calls } = await fixture(t, remove, Response.json(row),
+    new Response(null, { status: 204, headers: { "Content-Range": "bytes 0-1/2" } }));
+  const effect = plan();
+  const run = effect.prepare(await effect.review(), "synthetic");
+  assert.deepEqual(await run(), { status: "Unknown" });
+  await assert.rejects(run());
+  assert.deepEqual(calls.map(wire => wire.method), ["GET", "DELETE"]);
 });
 
 test("child creation checks parent and returned fields, never retries a lost or mismatched response", async t => {
@@ -234,7 +259,7 @@ test("completion requires an exact separate right, verifies title and progress a
   const effect = plan();
   const review = await effect.review();
   assert.match(JSON.stringify(review), /Old.*20.*100/);
-  assert.equal((await effect.prepare(review, "synthetic")()).status, "Completed");
+  assert.equal((await effect.prepare(review, "synthetic")()).status, "Accepted");
   assert.deepEqual(await calls.at(-1)?.json(), { percentComplete: 100 });
 });
 
@@ -568,7 +593,7 @@ test("Planner approves exactly one unchecked checklist item and uses the details
   const final = plan();
   assert.deepEqual(await final.review(), approved);
   const run = final.prepare(approved, "synthetic");
-  assert.deepEqual(await run(), { status: "Completed" });
+  assert.deepEqual(await run(), { status: "Accepted" });
   await assert.rejects(run());
   const wire = calls[4];
   assert.equal(calls.length, 5);
