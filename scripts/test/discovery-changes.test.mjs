@@ -1,0 +1,195 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { extraChanges, extraReads } from "@m365mcp/graph/src/registry.ts";
+import { operations } from "@m365mcp/graph/src/catalog.ts";
+import { compileSelection } from "../../apps/m365/src/registration.ts";
+
+// Natural variants distinct from both catalog labels and the retrieval benchmark.
+const cases = [
+  ["calendar.appointment", "Block off an hour on my calendar every Tuesday for four weeks", "Reserva una hora en mi calendario sin invitar a nadie", "毎週水曜に自分だけの予定を4回入れて"],
+  ["calendar.invite", "Set up a weekly meeting with Nora and invite her", "Convoca una reunión con Ana para el viernes", "毎週の会議を設定して参加者に案内を送って"],
+  ["calendar.rescheduleAppointment", "Push my dentist appointment back an hour", "Cambia la fecha de esta cita personal", "個人の予定を来週にずらして"],
+  ["calendar.rescheduleMeeting", "Move just this occurrence of our meeting to noon", "Adelanta la reunión que organizo y avisa a todos", "主催する会議の今回分だけを午後に延期したい"],
+  ["calendar.deleteAppointment", "Take this personal appointment off my calendar", "Quita esta cita del calendario", "今回の個人予定だけ消して"],
+  ["calendar.accept", "RSVP yes to the meeting invite", "Confirma que asistiré a la reunión", "会議の招待に出席で返事して"],
+  ["calendar.tentativelyAccept", "Tell the organizer I might attend", "Responde que quizá asista a esta reunión", "会議に仮出席で回答したい"],
+  ["calendar.decline", "Turn down the invitation to tomorrow's meeting", "Declina la invitación para mañana", "招待された会議を辞退して"],
+  ["calendar.cancel", "Call off the meeting I organized and notify everyone", "Anula la reunión que organicé", "主催の会議を中止して出席者に知らせて"],
+  ["mail.rules.disable", "Turn off the selected Outlook rule", "Desactiva esta regla del buzón", "この受信ルールをオフにして"],
+  ["mail.folders.create", "Set up an Outlook folder called Orders", "Crea una carpeta de correo para pedidos", "メール用フォルダーを新しく作って"],
+  ["mail.folders.createChild", "Add a subfolder to my inbox", "Añade una subcarpeta a la bandeja de entrada", "受信トレイに子フォルダを追加して"],
+  ["mail.folders.rename", "Give this inbox folder a different name", "Renombra la carpeta del buzón", "メールのフォルダ名を変えて"],
+  ["mail.categories.create", "Make a new category for Outlook", "Agrega una categoría a Outlook", "Outlookで新しい分類を追加して"],
+  ["mail.categories.recolor", "Change the color of that mail category", "Modifica el color de la categoría de correo", "メールのカテゴリの色を変更して"],
+  ["mail.notes.rename", "Retitle this Outlook note", "Cambia el título de mi nota de Outlook", "Outlookのメモのタイトルを変えて"],
+  ["mail.messages.organize", "Put a follow-up flag on this email", "Clasifica el mensaje con una categoría", "このメールのフラグを設定して"],
+  ["mail.recall", "Retract the email I sent", "Retira el mensaje enviado", "送信済みのメールを撤回して"],
+  ["mail.unsubscribe", "Opt out of this newsletter", "Cancela mi suscripción al boletín", "メルマガの配信を止めたい"],
+  ["mail.move", "Move this email into the Orders folder", "Traslada el mensaje a Pedidos", "メールを別のフォルダに移動して"],
+  ["mail.createDraft", "Write an email and save it as a draft", "Escribe un correo y guárdalo como borrador", "新規の下書きメールを書いて"],
+  ["mail.createReply", "Prepare a reply to this email without sending", "Contesta al mensaje en borrador", "メールに返事の下書きを作って"],
+  ["mail.editDraft", "Rewrite the subject on my draft", "Modifica el asunto del borrador", "下書きの件名を修正して"],
+  ["mail.send", "Deliver a new email to Jordan", "Manda un mensaje por correo", "新しいメールを送ってほしい"],
+  ["onenote.createNotebook", "Start a new notebook for my recipes", "Haz un bloc de notas en OneNote", "OneNoteで新しいノートブックを作って"],
+  ["onenote.createSection", "Add a section to my notebook", "Agrega una sección al bloc de OneNote", "このノートブックにセクションを追加して"],
+  ["onenote.createSectionGroup", "Make a section group in this notebook", "Crea un grupo de secciones en mi bloc", "OneNoteのノートブックにセクショングループを作って"],
+  ["teams.hideChat", "Hide this conversation from my Teams chat list", "Oculta este chat de Teams en mi lista", "Teamsのチャットを一覧から非表示にして"],
+  ["teams.unhideChat", "Bring this hidden Teams chat back to my list", "Vuelve a mostrar el chat oculto de Teams", "Teamsのチャットをもう一度表示して"],
+  ["onenote.createPage", "Start a fresh page in this notebook section", "Agrega una página en esta sección de OneNote", "OneNoteのセクションに新しいページを作って"],
+  ["onenote.appendPage", "Add a paragraph to the existing OneNote page", "Añade un párrafo al final de la página de OneNote", "OneNoteページの末尾に文章を追加して"],
+  ["sharepoint.items.rename", "Retitle this SharePoint list row", "Modifica el título de este elemento de SharePoint", "SharePointリストの項目名を変えて"],
+  ["tasks.todo.createList", "Make another To Do list", "Añade una lista en To Do", "To Doでリストを作って"],
+  ["tasks.todo.renameList", "Change my To Do list's name", "Modifica el nombre de la lista de To Do", "To Doリストの名前を直して"],
+  ["tasks.todo.createTask", "Create a To Do task for groceries", "Crea una tarea para comprar pan en To Do", "To Doに買い物タスクを作成して"],
+  ["tasks.todo.renameTask", "Retitle the To Do task", "Ponle otro título a la tarea de To Do", "To Doのタスク名を変えたい"],
+  ["tasks.todo.completeTask", "Finish my To Do task", "Marca como terminada la tarea en To Do", "To Doのタスクを完了済みにして"],
+  ["tasks.todo.deleteTask", "Erase this task in To Do", "Elimina esa tarea en To Do", "To Doのタスクを消して"],
+  ["tasks.todo.addStep", "Put another step on this To Do task", "Agrega un paso a la tarea de To Do", "To Doのタスクにステップを追加して"],
+  ["tasks.todo.renameStep", "Rename that step on my To Do checklist", "Cambia el título del paso en To Do", "To Doのステップ名を変更して"],
+  ["tasks.todo.checkStep", "Uncheck this To Do step", "Marca un paso de la tarea en To Do", "To Doのステップをチェックして"],
+  ["tasks.todo.deleteStep", "Discard that To Do step", "Suprime el paso de la tarea en To Do", "To Doのステップを削除して"],
+  ["tasks.planner.renamePlan", "Retitle my plan in Planner", "Dale un nuevo nombre al plan en Planner", "Plannerのプラン名を変更して"],
+  ["tasks.planner.createTask", "Add a task to this Planner bucket", "Agrega otra tarea al plan de Planner", "Plannerのプランにタスクを作って"],
+  ["tasks.planner.createBucket", "Create a bucket for this Planner plan", "Añade un depósito en Planner", "Plannerのプランにバケットを作って"],
+  ["tasks.planner.renameBucket", "Rename this bucket on my Planner board", "Cambia el nombre del depósito en Planner", "Plannerのバケットの名前を直して"],
+  ["tasks.planner.renameTask", "Change the title of the Planner task", "Renombra mi tarea en Planner", "Plannerタスクのタイトルを変えて"],
+  ["tasks.planner.completeTask", "Set my Planner task to done", "Completa esta tarea en Planner", "Plannerタスクを完了にしたい"],
+  ["tasks.planner.deleteTask", "Get rid of that Planner task", "Quita esta tarea del plan de Planner", "Plannerからタスクを消して"],
+  ["tasks.planner.postComment", "Write a comment on this Planner task", "Publica un comentario sobre la tarea en Planner", "Plannerのタスクにコメントを書いて"],
+  ["teams.postChat", "Send a note to the group chat", "Escribe algo en el chat de Teams", "グループチャットに送って"],
+  ["teams.postChannel", "Post an announcement to this channel", "Publica un anuncio en el canal", "チャネルにお知らせを書いて"],
+  ["teams.replyChannel", "Answer this channel post", "Responde a la publicación del canal", "チャネルの投稿に返事して"],
+  ["teams.quoteChat", "Cite that message in the group chat", "Cita ese mensaje en el chat", "チャットの発言を引用して"],
+  ["teams.mentionChat", "Tag someone in the chat", "Etiqueta a Eva en el chat", "チャットでメンションしたい"],
+  ["teams.mentionChannel", "Mention Nora in a channel announcement", "Menciona a Eva en una publicación del canal", "チャネル投稿にメンションを付けて"],
+  ["teams.mentionReply", "Tag Nora in my reply to that Teams post", "Menciona a Eva en la respuesta del canal", "チャネルの返信でメンションして"],
+  ["teams.reactChat", "React with a heart in this chat", "Reacciona al mensaje de chat", "チャットのメッセージにいいねして"],
+  ["teams.reactPost", "Give the channel post a thumbs up", "Dale me gusta a esta publicación del canal", "チャネルの投稿にリアクションを付けて"],
+  ["teams.reactReply", "React to the reply on this post", "Reacciona a la respuesta del canal", "チャネルの返信に反応して"],
+  ["teams.unreactChat", "Remove my emoji reaction in this chat", "Quita la reacción que puse en el chat", "チャットのリアクションを外して"],
+  ["teams.unreactPost", "Undo my reaction on the channel post", "Retira mi reacción de esta publicación", "チャネル投稿からいいねを外して"],
+  ["teams.unreactReply", "Take my reaction off that Teams reply", "Elimina mi reacción a esa respuesta en Teams", "Teamsの返信からリアクションを削除して"],
+  ["teams.forwardChat", "Forward this chat message to a different chat", "Reenvía este mensaje a otro chat", "チャットの発言を別のチャットに転送して"],
+  ["teams.forwardPost", "Relay the channel post into a chat", "Reenvía la publicación del canal al chat", "チャネル投稿をチャットに転送して"],
+  ["teams.forwardReply", "Forward the reply from the channel thread", "Reenvía la respuesta de Teams a un chat", "チャネルの返信を転送して"],
+];
+
+const selection = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
+const effects = [...extraChanges.map(c => c.operation), ...operations.filter(op => op.effect !== "read")];
+function grant(off, hidden) {
+  return {
+    rev: "rev", recheck() {}, dispatch() { assert.fail("No workload access during discovery"); },
+    rights: selection.rights.filter(r => r.id !== off && r.id !== hidden),
+    eligible: selection.rights.filter(r => r.id !== hidden).map(r => ({ ...r, status: r.id === off ? "off" : "on" })),
+  };
+}
+
+test("change families keep the requested operation and right across languages", async () => {
+  const ids = new Set(cases.map(([op]) => op));
+  assert.deepEqual(ids, new Set(effects.map(o => o.op)));
+  const misses = [];
+  for (const [op, ...prompts] of cases) {
+    const right = effects.find(o => o.op === op).right;
+    for (const [index, locale] of ["en", "es", "ja"].entries()) {
+      for (const state of ["active", "off", "hidden"]) {
+        const current = grant(state === "off" ? right : undefined, state === "hidden" ? right : undefined);
+        const response = await selection.discovery.discover(current, { task: prompts[index], locale }, {})
+          .catch(e => { assert.equal(e.code, "unavailable"); return ""; });
+        const first = response.split("\n")[1] ?? "";
+        if (state === "active" ? !first.startsWith(op + "(") :
+          state === "off" ? !(first.startsWith(right + " ") && first.endsWith(" off")) :
+            effects.some(o => response.includes("\n" + o.op + "("))) {
+          misses.push([locale, op, state, first.split("(")[0].slice(0, 35)]);
+        }
+      }
+    }
+  }
+  assert.equal(misses.length, 0, JSON.stringify(misses));
+});
+
+test("unsupported scopes, ambiguous targets and questions never trigger proposals or access guidance", async () => {
+  const choices = grant();
+  const readOnly = { ...choices, rights: choices.rights.filter(r => r.effect === "read"),
+    eligible: choices.eligible.map(r => r.effect === "read" ? r : { ...r, status: "off" }) };
+  for (const task of [
+    "Show this Teams chat", "Which chats have I hidden?", "¿Puedo ocultar este chat?", "チャットを非表示にできますか？",
+    "Turn off all inbox rules", "Enable this mail rule", "Is the Inbox rule disabled?", "Can I turn this rule off?",
+    "Desactiva todas las reglas de correo", "¿Está desactivada esta regla de Outlook?", "受信ルールをすべて無効にして",
+    "受信ルールが無効か確認したい", "Delete private file", "Delete my personal calendar", "Create a personal document", "Add everyone to my group",
+    "Delete my private SharePoint page", "Send this meeting invitation via email",
+    "Move this spreadsheet row", "Move all messages into this folder", "Elimina todas las tareas de Planner",
+    "Cancel all meetings in this series", "Cancela toda la serie de reuniones", "会議シリーズ全体をキャンセルして",
+    "Create a calendar", "Crea otro calendario", "予定表を追加して",
+    "Book a daily meeting", "Cancel the meeting without notifying anyone", "Cancel the meeting series",
+    "Can I reply no to the meeting invitation?", "Can I RSVP no to this meeting?",
+    "Do not reply no to the meeting invitation", "Would like to know who sent this chat",
+    "Is my meeting invitation accepted?", "¿Puedo rechazar la invitación?", "会議の招待に返信できますか？",
+    "When was this meeting moved?", "Show my draft reply", "Tell me about the Teams chat reactions",
+    "Don't send an invitation", "No canceles la reunión", "会議をキャンセルしないで",
+  ]) {
+    for (const current of [choices, readOnly]) {
+      const result = await selection.discovery.discover(current, { task }, {})
+        .catch(e => { assert.equal(e.code, "unavailable"); return ""; });
+      assert.doesNotMatch(result, /intentId| off\n|reconnect/, task);
+    }
+  }
+});
+
+test("generic terms alone cannot justify requesting access", async () => {
+  const current = { ...grant(), rights: [], eligible: selection.rights.map(r => ({ ...r, status: "off" })) };
+  for (const task of ["Find a hotel", "Look up a dinosaur", "Busca un restaurante"]) {
+    const result = await selection.discovery.discover(current, { task }, {})
+      .catch(e => { assert.equal(e.code, "unavailable"); return ""; });
+    assert.doesNotMatch(result, / off\n|reconnect/, task);
+  }
+});
+
+test("numeric requests admit only the recognized function on the current grant", async () => {
+  for (const [task, name] of [
+    ["NORM.S.INV", "norm_S_Inv"], ["REDONDEAR.MENOS en Microsoft Excel", "roundDown"],
+    ["Excelで小数点以下を四捨五入して", "round"], ["Calculate the square root of 144", "sqrt"],
+  ]) {
+    const op = "excel.functions." + name;
+    const run = current => selection.discovery.discover(current, { task }, {});
+    assert.ok((await run(grant())).split("\n")[1].startsWith(op + "("), task);
+    assert.ok((await run(grant(op))).split("\n")[1].startsWith(op + " "), task);
+    await assert.rejects(run(grant(undefined, op)), { code: "unavailable" });
+  }
+  const spanish = await selection.discovery.discover(grant(), { task: "CORREOS SIN LEER", locale: "es" }, {});
+  assert.match(spanish, /mail\.unread\(/);
+  assert.doesNotMatch(spanish, /excel\.functions/);
+});
+
+test("reply polarity and implicit destinations do not select an unrelated mail operation", async () => {
+  for (const [op, ...tasks] of [
+    ["calendar.accept", "Reply yes to this invitation", "明日の会議に参加すると伝えて"],
+    ["calendar.decline", "Respond no to the meeting invitation", "Contesta que no a la invitación"],
+    ["calendar.tentativelyAccept", "会議の招待は仮で受けておいて"],
+    ["calendar.invite", "Agéndame una reunión semanal con Carlos"],
+    ["mail.move", "メールをフォルダーに入れて", "Put this message into my mail folder"],
+    ["mail.messages.status", "Check if I can unsubscribe from this email"],
+    ["teams.mentionChannel", "Send a message on a Teams channel mentioning a colleague"],
+    ["teams.replyChannel", "Respond to this Teams thread"],
+    ["tasks.todo.completeTask", "Mark this task as finished in To Do"],
+  ]) {
+    for (const task of tasks) {
+      const result = await selection.discovery.discover(grant(), { task }, {});
+      assert.ok(result.split("\n")[1].startsWith(op + "("), task);
+    }
+  }
+});
+
+test("a missing specific read does not prompt consent to a different disabled right", async () => {
+  for (const [hidden, task] of [
+    ["teams.chatMembers", "Who's in this Teams chat?"],
+    ["mail.messages.status", "Can I unsubscribe from this message?"],
+    ["tasks.planner.history", "Show changes to my Planner task"],
+    ["people.profile.sizes", "What resolutions are available for my profile picture?"],
+  ]) {
+    const current = grant(undefined, hidden);
+    const result = await selection.discovery.discover({
+      ...current, rights: [], eligible: current.eligible.map(r => ({ ...r, status: "off" })),
+    }, { task }, {}).catch(e => { assert.equal(e.code, "unavailable"); return ""; });
+    assert.doesNotMatch(result, / off\n|reconnect/, task);
+  }
+});

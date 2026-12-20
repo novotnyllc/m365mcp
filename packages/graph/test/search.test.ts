@@ -100,7 +100,7 @@ test("only explicitly supported registered reads with reachable producers are di
   const all = searchOperation(full, extraReads);
   assert.ok(all);
   assert.deepEqual(all, searchOperation(full, extraReads.toReversed()));
-  assert.equal(all.sources.length, 27);
+  assert.equal(all.sources.length, 67);
   assert.equal(new Set(all.sources.map(s => s.op.split(".")[0])).size, 10);
   for (const source of all.sources) {
     if (source.op === mail.op) continue;
@@ -594,4 +594,66 @@ test("note search requires the protected list and leaves detail access separatel
   assert.deepEqual(page.items[0]?.categories, ["private"]);
   assert.deepEqual(f.dispatches, [notes.op, detail]);
   assert.equal(new URL(f.calls[1]!.url).pathname, "/v1.0/me/notes/hiddenId");
+});
+
+test("every reviewed source accepts its published arguments and requires its own exact read", async t => {
+  const f = fixture(t, () => assert.fail("unexpected Graph request"));
+  const all = [...rights, ...extraReads.map(c => c.right)];
+  const grant = { ...f.grant(), rights: all };
+  const operation = searchOperation(grant, extraReads);
+  assert.ok(operation);
+  for (const { op, mode, field } of operation.sources) {
+    const source = op === mail.op ? undefined : contract(op);
+    const right = source?.right ?? rights[0];
+    const { limit: _limit, ...args } = source?.operation.example ?? {};
+    const input = { ...term, sources: [{ op, args }] };
+    const calls: string[] = [];
+    const reader = {
+      async read(_grant: GraphGrant, name: string, raw: unknown) {
+        calls.push(name);
+        assert.deepEqual(raw, mode === "single" ? args : mode === "native" ? term : { ...args, limit: term.limit });
+        return { items: [{ id: "synthetic", [field]: "project", extra: "secret" }], complete: true };
+      },
+    };
+    const page = await search(grant, reader, extraReads, f.store, input);
+    assert.equal(page.items[0]?.op, op);
+    assert.doesNotMatch(JSON.stringify(page), /secret/);
+    const others = all.filter(r => r.id !== right.id);
+    for (const replacement of [[], [{ ...right, scopes: [...right.scopes, "Mail.Send"] }],
+      [{ ...right, mode: "program" }], [{ ...right, revision: "old" }], [{ ...right, limits: "other" }]]) {
+      const altered = { ...grant, rights: [...others, ...replacement] };
+      await assert.rejects(search(altered, reader, extraReads, f.store, input), { code: "unavailable" }, op);
+    }
+    assert.deepEqual(calls, [op]);
+  }
+  assert.equal(f.gets(), 0);
+});
+
+test("shared notebook names require their own read and an independently verified shared role", async t => {
+  const owned = "onenote.notebooks";
+  const shared = "onenote.sharedNotebooks";
+  let wrongRole = false;
+  const f = fixture(t, request => {
+    const isShared = new URL(request.url).searchParams.get("$filter")?.includes("Reader");
+    return Response.json({ value: [{
+      id: "PrivateId", displayName: wrongRole ? "Project secret" : isShared ? "Project shared" : "Project owned",
+      userRole: isShared && !wrongRole ? "Reader" : "Owner", isShared: true, isDefault: false, links: "secret",
+    }] });
+  });
+  const args = { ...term, sources: [{ op: shared }, { op: owned }] };
+  for (const [op, title, denied] of [[owned, "Project owned", shared], [shared, "Project shared", owned]] as const) {
+    const grant = f.grant(op);
+    assert.deepEqual(searchOperation(grant, extraReads)?.sources.map(s => s.op), [op]);
+    const page = await f.run(grant, args);
+    assert.equal(page.complete, false);
+    assert.deepEqual(page.items.map(i => [i.op, i.title]), [[op, title]]);
+    assert.equal(JSON.stringify(page).includes(denied), false);
+    assert.doesNotMatch(JSON.stringify(page), /PrivateId|secret/);
+  }
+  wrongRole = true;
+  const rejected = await f.run(f.grant(shared), { ...term, sources: [{ op: shared }] });
+  assert.deepEqual(rejected.items, []);
+  assert.equal(rejected.coverage[0]?.error, "provider_error");
+  assert.doesNotMatch(JSON.stringify(rejected), /secret|PrivateId/);
+  assert.deepEqual(f.dispatches, [owned, shared, shared]);
 });

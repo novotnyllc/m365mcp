@@ -17,4 +17,6 @@ export const changes: readonly ChangeContract[] = [
   defineChange({ teamsAction: "forwardChat" }),
   defineChange({ teamsAction: "forwardPost" }),
   defineChange({ teamsAction: "forwardReply" }),
+  defineChange({ teamsAction: "hideChat" }),
+  defineChange({ teamsAction: "unhideChat" }),
 ];

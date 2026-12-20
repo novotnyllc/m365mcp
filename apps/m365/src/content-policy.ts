@@ -24,10 +24,16 @@ const metadata = new Set(`
 `.trim().split(/\s+/));
 for (let i = 1; i <= 25; i++) metadata.add("categoryDescriptions.category" + i);
 
+const messageFields = ["text", "mentions.mentionText", "attachments.name", "attachments.contentType"];
 const content = new Map<string, string[]>([
   ["tasks.planner.details", ["description", "checklist.title", "references.alias"]],
   ["tasks.planner.comments", ["text"]],
+  ["teams.chat", ["topic"]],
+  ["teams.chatMessage", messageFields],
+  ["teams.post", messageFields],
+  ["teams.reply", messageFields],
   ["onenote.text", ["text"]],
+  ["onenote.sharedText", ["text"]],
   ["meetings.transcripts.content", ["text"]],
   ["files.document.docx", ["text"]],
   ["files.document.pptx", ["text"]],

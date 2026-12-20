@@ -5,13 +5,14 @@ import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights, removalRight } from "../../packages/graph/src/mail-effect-contracts.ts";
 import { numericFunction } from "./provenance-functions.ts";
+import { directory, directoryPair, sharedMailEvidence } from "./resolution-shared-mail.ts";
 import { notebookPair, notebooks } from "./resolution-notebooks.ts";
 import { calendarPairs } from "./resolution-calendar.ts";
 import { mentions } from "./resolution-teams.ts";
 import { mediaEvidence, stream, transcript } from "./resolution-media.ts";
 import { actionProof } from "./resolution-actions.ts";
 import { eligibility } from "./eligibility.ts";
-import { verifyWorkbookChain, workbookEvidence } from "./resolution-workbook.ts";
+import { verifyWorkbookChain, workbookEvidence, workbookTemplate } from "./resolution-workbook.ts";
 import type { families, Source, Evidence } from "./families.ts";
 
 type Comparison = {
@@ -127,7 +128,8 @@ function validateCandidate(source: Source, candidate: Candidate, pages: Readonly
   assert(candidate.target === path.split("/")[1], "source target mismatch");
   assert(text(documentation) && matchesPage(source, documentation), "unrelated documentation");
   const page = version + ":api/" + documentation + ".md";
-  const scopes = source.id.startsWith("v1.0:resources/workbook.md#") ? pages.get(source.id) :
+  const scopes = source.id.startsWith("v1.0:resources/workbook.md#") ||
+    source.id.startsWith("v1.0:concepts/outlook-share-messages-folders.md#") ? pages.get(source.id) :
     pages.get(page + "#" + source.id) ?? pages.get(page);
   assert(text(scope) && source.scopes.includes(scope) && scopes?.includes(scope), "missing delegated scope on cited page");
 }
@@ -138,9 +140,9 @@ function compare(source: Source, proof: Candidate, transport: Transport) {
   }
 }
 
-function checkRoute(source: Source, transport: Transport) {
+function checkRoute(source: Source, transport: Transport, template?: string) {
   // Documentation templates omit placeholder names. Keep every literal and the full selector.
-  const path = source.kind === "documentation" ? transport.path.replace(/\{[\w-]+\}/g, "{}") : transport.path;
+  const path = source.kind === "documentation" ? template ?? transport.path.replace(/\{[\w-]+\}/g, "{}") : transport.path;
   assert(transport.operationId === (source.kind === "operation" ? source.operationId : source.id) &&
     transport.version === source.version && path === source.path && transport.method === source.method,
   "transport route mismatch");
@@ -290,7 +292,9 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     const anchor = members.get(transport.version + ":" + transport.operationId) ?? members.get(transport.operationId);
     assert(anchor && anchor.group.status === "review", "untrusted or excluded transport source");
     const { source } = anchor;
-    checkRoute(source, transport);
+    checkRoute(source, transport, workbookTemplate(transport, byId));
+    const shared = sharedMailEvidence(transport, source, byId, id => members.get(id), pages);
+    if (shared) helpers.set(source.id, shared);
     const media = mediaEvidence(transport, source, byId, id => members.get(id), pages);
     if (media) helpers.set(source.id, media);
     const ids = workbookEvidence(transport, source.topic, id => members.get(id), pages);
@@ -301,7 +305,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
     assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream ||
-      notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id), "overlapping transport selections");
+      source.id === directory || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
     registry.set(transport.id, { transport, anchor });
   }
@@ -356,6 +360,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         decisions.set(proof.sourceId, proof);
         continue;
       }
+      if (proof.sourceId === directory) assert(proof.transportId === "people.directory.lookup", "expected basic directory lookup");
       const notebook = notebooks.get(proof.sourceId);
       if (notebook) assert(proof.transportId === "onenote." + notebook && proof.scope === "Notes.Read",
         "expected primary notebook owner read");
@@ -379,6 +384,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             assert.deepEqual(JSON.parse(second.preconditions).consumes, JSON.parse(proof.preconditions).consumes,
               "different saved file producers");
             formats.add(format);
+          } else if (proof.sourceId === directory) {
+            directoryPair(proof, second);
           } else if (notebooks.has(proof.sourceId)) {
             notebookPair(proof, second);
           } else if (calendarPairs.has(proof.sourceId)) {

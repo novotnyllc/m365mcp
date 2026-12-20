@@ -110,5 +110,48 @@ export function noteEvidence(version: string, page: string, { sources, pageScope
     row.operationId === "me.onenote.GetPagesContent" && !row.documentation.length && !row.scopes.length &&
     section?.split("\n").includes("GET /me/onenote/pages/{id}/content[?includeIDs=true]") &&
     pageScopes.get(key)?.includes("Notes.Read"), "review changed OneNote content evidence");
-  return { page: key, source: { ...row, documentation: ["page-get"], scopes: ["Notes.Read"] } };
+  const scopes = ["Notes.Read"];
+  if (version === "v1.0") {
+    assert(pageScopes.get(key)?.includes("Notes.Read.All"), "review shared page content permission");
+    scopes.push("Notes.Read.All");
+  }
+  return { page: key, source: { ...row, documentation: ["page-get"], scopes } };
+}
+
+// The permissions table is indexed by the containing resource. A message
+// attachment must not inherit event, group post, or application permissions.
+export function messageAttachmentEvidence(version: string, page: string, { sources }: Evidence) {
+  const key = version + ":api/attachment-get.md";
+  const row = sources.find(s => s.id === version + ":me.messages.GetAttachments");
+  const [permissions, request] = page.split("## Permissions\n")[1]?.split("## HTTP request\n") ?? [];
+  const table = permissions?.split("\n").filter(line => line.startsWith("|"));
+  assert(table?.[0] === "| Supported resource | Delegated (work or school account) | Delegated (personal Microsoft account) | Application |" &&
+    table.filter(line => line.startsWith("| [message]")).length === 1 &&
+    table.includes("| [message](../resources/message.md) | Mail.Read | Mail.Read | Mail.Read |") &&
+    request?.split("\n## ")[0]?.split("\n").includes("GET /me/messages/{id}/attachments/{id}") &&
+    row?.kind === "operation" && row.topic === "Mail" && row.method === "GET" && row.version === version &&
+    row.path === "/me/messages/{message-id}/attachments/{attachment-id}" && row.operationId === "me.messages.GetAttachments" &&
+    row.documentation.includes("attachment-get") && !row.scopes.length, "review message attachment permission table");
+  const scopes = ["Mail.Read"];
+  return { page: key + "#" + row.id, scopes, source: { ...row, scopes } };
+}
+
+// The concept documents a literal Inbox, including its OData spelling. It
+// does not establish the same permission for an arbitrary folder selector.
+export function sharedInboxEvidence(page: string) {
+  const slug = "outlook-share-messages-folders";
+  const key = "v1.0:concepts/" + slug + ".md";
+  const inbox = "/users/{}/mailfolders('Inbox')";
+  const lines = page.split("\n");
+  assert(lines.includes("Use the delegated permissions, `Mail.Read.Shared` or `Mail.ReadWrite.Shared`, to respectively read or write messages in a shared or delegated folder.") &&
+    page.includes("hasn't shared his Inbox") && page.includes("nor has he delegated his mailbox") &&
+    page.includes("those GET operations return an error") && page.includes("in Microsoft Graph v1.0"),
+  "review shared Inbox delegation evidence");
+  return ["", "/messages", "/messages/{}"].map(suffix => {
+    const request = "GET " + inbox + suffix;
+    const example = request.replace("/users/{}", "users/{Garth-userId | Garth-userPrincipalName}").replace("{}", "{id}");
+    assert.equal(lines.filter(line => line === example).length, 1, "missing or duplicate shared Inbox example");
+    const source = documentationSource("v1.0", slug, ["Mail.Read.Shared"], { topic: "Mail", subgroup: "shared-inbox", request });
+    return { page: key, source: { ...source, id: key + "#" + request } };
+  });
 }

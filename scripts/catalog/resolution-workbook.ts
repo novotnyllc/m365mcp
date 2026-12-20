@@ -80,3 +80,36 @@ export function verifyWorkbookChain(consumer: Transport, registry: ReadonlyMap<s
   walk(JSON.parse(consumer.preconditions));
   assert(seen.has(root), "workbook item producer cycle has no root");
 }
+
+// The resource key is an opaque ID from a specific list. The service also
+// accepts a name in that slot, but the reviewed reader never accepts names.
+export function workbookTemplate(t: Transport, registry: ReadonlyMap<string, Transport>) {
+  if (!t.path.startsWith(item + "/workbook/")) return;
+  const tail = t.path.slice((item + "/workbook/").length);
+  const [collection, slot, ...parts] = tail.split("/");
+  if (slot === undefined || (collection !== "worksheets" && collection !== "tables")) return;
+  const sheet = collection === "worksheets";
+  const range = parts[0] === "range(address='{address}')";
+  const suffix = parts.slice(range ? 1 : 0).join("/");
+  const allowed = range ? ["", "format", "format/font", "format/fill", "format/borders"] :
+    sheet ? ["", "tables", "charts", "pivotTables", "protection", "usedRange"] :
+      ["", "columns", "rows", "range", "headerRowRange", "dataBodyRange", "totalRowRange", "sort"];
+  assert(!tail.endsWith("/") && (!range || sheet) && slot === "{id|name}" && allowed.includes(suffix) &&
+    t.version === "v1.0" && t.method === "GET" && t.scope === "Files.ReadWrite" && t.effect === "read" && t.target === "me",
+  "unsupported workbook selector");
+  const name = sheet ? "worksheetId" : "tableId";
+  const kind = sheet ? "excel.worksheet" : "excel.table";
+  const producer = "excel." + collection + ".list";
+  const entry = registry.get(producer);
+  assert(entry && entry.id === producer && entry.authority === producer && entry.version === t.version &&
+    entry.path === item + "/workbook/" + collection && entry.method === "GET" && entry.paging === "page" &&
+    entry.scope === t.scope && entry.effect === "read", "missing workbook list producer");
+  const { args, ids, consumes } = JSON.parse(t.preconditions);
+  assert.deepEqual(args, { driveId: "driveId", driveItemId: "driveItemId", [name]: sheet ? "bracedGuid" : "id",
+    ...(range && { address: "a1" }) });
+  assert.deepEqual(ids, { "driveItem-id": "driveItemId", "id|name": name });
+  const parent = JSON.parse(entry.preconditions);
+  assert.deepEqual(parent.produces, { kind, field: "id" });
+  assert.deepEqual(consumes, { ...parent.consumes, [name]: { kind, from: [producer], parents: ["driveId", "driveItemId"] } });
+  return t.path.replace("{driveItem-id}", "{}").replace("{id|name}", "{}").replace("{address}", "<address>");
+}

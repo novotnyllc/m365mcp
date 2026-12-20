@@ -1,4 +1,5 @@
 import { defineRead } from "../contracts.ts";
+import { exampleDriveId } from "../drive-example.ts";
 import { numericFunctions } from "../numeric-functions.ts";
 
 const item = "/me/drive/items/{driveItem-id}/workbook/";
@@ -14,7 +15,7 @@ const disclosure = " Microsoft only offers this with Files.ReadWrite, a permissi
 const shared = {
   topic: "excel.workbook", source: "Excel", revision: "1", scope: "Files.ReadWrite", target: "me", effect: "read",
   version: "v1.0", method: "GET", paging: "page", workbook: true,
-  example: { driveId: "b!ISJs1WRro0y0EWgkUYcktDa0mE8zSlFEqFzqRn70Zwp1CEtDEBZgQICPkRbil_5Z", driveItemId: "01ABCDEF" },
+  example: { driveId: exampleDriveId, driveItemId: "01ABCDEF" },
   args: { driveId: "driveId", driveItemId: "driveItemId" }, ids: { "driveItem-id": "driveItemId" },
   consumes: {
     driveId: { kind: "files.drive", from: ["files.drives.list"] },

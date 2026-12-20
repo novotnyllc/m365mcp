@@ -4,6 +4,7 @@ import { isReadContract, type ReadContract } from "./contracts.ts";
 import { GraphError, object, operations, plan, rights } from "./mail.ts";
 import { taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
+import { memberDigest } from "./shared-mail.ts";
 import { fileEvidence } from "./file-evidence.ts";
 import { calculationResult, readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
 import { issueReferences, resolveReferences, validateConsumers, type Consumes } from "./references.ts";
@@ -230,6 +231,9 @@ export class MailReader {
           if (!page.url.startsWith("https://graph.microsoft.com/")) throw new GraphError("provider_error");
           headers.set("Authorization", "Bearer " + bearer);
         }
+        // Partial ranges and exact-length media checks apply to the original
+        // representation. A coded response still fails the byte reader.
+        if (media) headers.set("Accept-Encoding", "identity");
         if (media?.range) headers.set("Range", media.range);
         const { body } = step;
         if (workbook?.session) headers.set("Workbook-Session-Id", workbook.session);
@@ -321,7 +325,8 @@ export class MailReader {
     const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
     const deltaRead = "taskData" in step && step.taskData === "delta";
     const workbook = "workbook" in step && step.workbook;
-    const pageable = !step.single && step.method === "GET" && !workbook;
+    const memberLookup = "memberLookup" in step && step.memberLookup;
+    const pageable = !step.single && step.method === "GET" && !workbook && !memberLookup;
     const { tid, oid } = grant.identity;
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
       tid, oid, grant.clientId, right.id, right.revision, transportRevision, op, step.url.href,
@@ -350,8 +355,18 @@ export class MailReader {
         { url, expiresAt: page.expiresAt }, signal, recheck, undefined, media, until);
     };
     const verifyParent = "verifyParent" in step ? step.verifyParent : undefined;
+    const member = "verifyMember" in step ? step.verifyMember : undefined;
+    const verifyPeer = member && (async () => {
+      const digest = proof?.peers.get("userId");
+      if (!digest) throw new GraphError("invalid_arguments");
+      recheck();
+      const row = await this.#fetch(grant, member.authority, { method: "GET", single: true },
+        { url: member.url, expiresAt }, signal, recheck, undefined, undefined, until);
+      member.verify(row, digest);
+    });
+    if (verifyPeer) await verifyPeer();
     if (verifyParent) await verifyParent(sendBoundGet);
-    const data = verifyParent ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
+    const data = verifyParent || member ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
       await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call)) :
       workbook ? await readWorkbook(step.url.href, proof, call => {
       recheck();
@@ -361,6 +376,7 @@ export class MailReader {
     }, "body" in step ? step.body : undefined) :
       await this.#fetch(grant, right.id, step, page, signal, recheck);
     if (verifyParent) await verifyParent(sendBoundGet);
+    if (verifyPeer) await verifyPeer();
     recheck();
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
@@ -387,7 +403,8 @@ export class MailReader {
       recheck();
       await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
         result.items, { expiresAt, recheck, ancestors: proof?.ancestors ?? [] }, selected.map(row => ({
-          workbook: refs.workbookEvidence ? workbookDigest(row) : undefined,
+          peer: memberLookup ? memberDigest(row, grant.identity) : undefined,
+          workbook: refs.workbookEvidence ? workbookDigest(row) : workbook ? proof?.workbooks.get("driveItemId") : undefined,
           business: refs.ownDrive && object(row) && row.driveType === "business" ? true : undefined,
           file: refs.fileEvidence ? fileEvidence(row, tid) : undefined,
         })));

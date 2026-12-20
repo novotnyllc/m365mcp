@@ -189,3 +189,89 @@ test("PowerPoint follows presentation order and rejects duplicate or dangling sl
   alter("ppt/presentation.xml", "rId2", "missing");
   assert.throws(() => readDocument("pptx", zipSync(files)), GraphError);
 });
+
+test("explicit Word run visibility follows namespaced properties and excludes hidden text from edits", () => {
+  for (const property of ["vanish", "webHidden", "specVanish"]) {
+    const bytes = modified("word/document.xml", xml => xml.replace("<w:r>",
+      `<w:r><w:rPr><x:${property} xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main" x:val="1"/></w:rPr>` +
+      '<w:tab/><w:t>Private</w:t><w:br/></w:r><w:r><w:rPr><w:vanish w:val="off"/></w:rPr>'));
+    assert.equal(readDocument("docx", bytes).text, "Before");
+    assert.throws(() => updateDocument("docx", bytes, "Private", "Other"), GraphError);
+    const edited = updateDocument("docx", bytes, "Before", "After");
+    assert.equal(readDocument("docx", edited).text, "After");
+    assert.match(new TextDecoder().decode(unzipSync(edited)["word/document.xml"]), /Private/);
+  }
+  const late = modified("word/document.xml", xml =>
+    xml.replace("</w:r>", "<w:rPr><w:vanish/></w:rPr></w:r>"));
+  assert.equal(readDocument("docx", late).text, "");
+  denied(modified("word/document.xml", xml =>
+    xml.replace("<w:r>", '<w:r><w:rPr><w:vanish w:val="unknown"/></w:rPr>')));
+});
+
+test("PowerPoint hides slides and shapes, including text in hidden groups", () => {
+  for (const change of [
+    (xml: string) => xml.replace("<p:sld ", '<p:sld show="0" '),
+    (xml: string) => xml.replace('id="2"', 'id="2" hidden="true"'),
+    (xml: string) => xml.replace("<p:sp>", '<p:grpSp><p:nvGrpSpPr><p:cNvPr id="3" name="Group" hidden="1"/></p:nvGrpSpPr><p:sp>')
+      .replace("</p:sp>", "</p:sp></p:grpSp>"),
+  ]) {
+    const bytes = modified("ppt/slides/slide1.xml", change, "pptx");
+    assert.deepEqual(readDocument("pptx", bytes), { format: "pptx", text: "", truncated: false, source: "slide text" });
+    assert.throws(() => updateDocument("pptx", bytes, "Before", "After"), GraphError);
+  }
+});
+
+test("only visible saved values survive hidden sheets, rows, columns and zero dimensions", () => {
+  const base = workbook('<c r="A1" t="s"><v>0</v></c><c r="B1" t="str"><v>Hidden</v></c>' +
+    '<c r="C1"><v>42</v></c><c r="XFD1" t="str"><v>End</v></c>');
+  const change = (part: string, before: string, after: string) => {
+    const files = unzipSync(base);
+    files[part] = encode(new TextDecoder().decode(files[part]).replace(before, after));
+    return zipSync(files);
+  };
+  const page = "xl/worksheets/sheet1.xml";
+  for (const state of ["hidden", "veryHidden"]) {
+    const result = readDocument("xlsx", change("xl/workbook.xml", 'name="Data"', `name="Secret" state="${state}"`));
+    assert.equal(result.text, "");
+    assert.equal(result.truncated, false);
+  }
+  assert.throws(() => readDocument("xlsx", change("xl/workbook.xml", 'name="Data"', 'name="Data" state="unknown"')), GraphError);
+  for (const prop of ['hidden="true"', 'hidden="1"', 'ht="0"']) {
+    assert.equal(readDocument("xlsx", change(page, "<row ", `<row ${prop} `)).text, "");
+  }
+  const columns = '<cols><col min="2" max="3" hidden="1"/><col min="3" max="5" hidden="0"/>' +
+    '<col min="16384" max="16384" width="0"/></cols>';
+  assert.equal(readDocument("xlsx", change(page, "<sheetData>", columns + "<sheetData>")).text, '["Data","A1","A&B"]');
+  assert.throws(() => readDocument("xlsx", change(page, "<sheetData>", '<sheetFormatPr zeroHeight="1"/><sheetData>')), GraphError);
+  assert.throws(() => readDocument("xlsx", change(page, "<sheetData>",
+    '<cols><col min="1" max="16385" hidden="1"/></cols><sheetData>')), GraphError);
+});
+
+test("extension siblings cannot supply cell values, inline text or shared strings", () => {
+  const files = unzipSync(workbook(
+    '<x:c xmlns:x="urn:other"><v>999</v></x:c><c r="A1"/>' +
+    '<x:is xmlns:x="urn:other"><t>private</t></x:is><c r="B1" t="inlineStr"/>' +
+    '<c r="C1" t="inlineStr"><is><r><t>shown</t></r><x:r xmlns:x="urn:other"><t>private</t></x:r>' +
+    '<rPh><t>private</t></rPh><x:ext xmlns:x="urn:other"><r><t>private</t></r></x:ext></is></c>' +
+    '<c r="D1" t="s"><v>0</v></c><c r="E1"><v>7</v><extLst><c><v>999</v></c></extLst></c>'));
+  files["xl/sharedStrings.xml"] = encode(`<sst xmlns="${sheet}" xmlns:x="urn:other">
+    <x:si><t>private</t></x:si><x:r><t>private</t></x:r><x:ext><si><t>private</t></si></x:ext>
+    <si><x:r><t>private</t></x:r><r><t>real</t></r><x:ext><r><t>private</t></r></x:ext></si></sst>`);
+  assert.equal(readDocument("xlsx", zipSync(files)).text,
+    '["Data","C1","shown"]\n["Data","D1","real"]\n["Data","E1","7"]');
+});
+
+test("edits verify a unique projected change, including literal replacement syntax and hidden duplicates", () => {
+  const bytes = modified("word/document.xml", xml => xml.replace("<w:r>",
+    "<w:r><w:rPr><w:vanish/></w:rPr><w:t>Before</w:t></w:r><w:r>"));
+  const result = updateDocument("docx", bytes, "Before", "$& <After>");
+  assert.equal(readDocument("docx", result).text, "$& <After>");
+  const part = "word/document.xml";
+  const xml = (zip: Uint8Array) => new TextDecoder().decode(unzipSync(zip)[part]);
+  assert.equal(xml(result), xml(bytes).replace("Before</w:t></w:r></w:p>", () => "$&amp; &lt;After&gt;</w:t></w:r></w:p>"));
+  const splitDuplicate = modified(part, xml => xml.replace("Before", "Before Be</w:t></w:r><w:r><w:t>fore"));
+  assert.throws(() => updateDocument("docx", splitDuplicate, "Before", "After"), GraphError);
+  const long = Array.from({ length: 2100 }, (_, i) => i.toString(36).padStart(4, "0")).join("");
+  const clipped = modified(part, xml => xml.replace("Before", "Before " + long));
+  assert.throws(() => updateDocument("docx", clipped, "Before", "After"), GraphError);
+});

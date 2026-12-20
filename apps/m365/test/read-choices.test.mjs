@@ -4,6 +4,7 @@ import { fixture } from "@m365mcp/broker/test/flow.mjs";
 import { extraReads } from "@m365mcp/graph/src/registry.ts";
 import { calculations } from "@m365mcp/graph/src/reads/excel.ts";
 import { officeReads, rootSearch, textRange } from "@m365mcp/graph/src/reads/files.ts";
+import { memberLookup, sharedInboxReads } from "@m365mcp/graph/src/reads/mail-shared.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
 import { rights } from "@m365mcp/graph/src/catalog.ts";
@@ -92,6 +93,34 @@ test("folder-bound permissions retain message details in a group and require eac
     }
     assert.ok(!describeChoice(chain[1], language).description.includes(subject));
   }
+});
+
+test("delegated Inbox summary and detail remain separate from own mail and organization lookup", async t => {
+  const chain = readChoices([memberLookup, ...sharedInboxReads]);
+  const [lookup, inbox, summaries, detail] = chain;
+  assert.deepEqual(lookup.scopes, ["User.Read.All"]);
+  assert.ok(chain.slice(1).every(r => r.scopes.length === 1 && r.scopes[0] === "Mail.Read.Shared"));
+  assert.ok(chain.every(r => r.readChoice.separate));
+  for (const missing of chain.slice(0, -1)) {
+    const html = select([...rights, ...chain.filter(r => r !== missing)]);
+    assert.ok(!html.includes(`value="${detail.id}"`));
+  }
+  for (const language of ["en", "es", "ja"]) {
+    const html = select([...rights, ...chain], { language, selected: ["mail.read"] });
+    assert.match(describeChoice(lookup, language).description, /all user profiles|todos los perfiles|全ユーザー/);
+    assert.match(describeChoice(inbox, language).description, /counts|total|総件数/);
+    assert.match(describeChoice(summaries, language).description, /subjects|asuntos|件名/);
+    assert.match(describeChoice(detail, language).description, /attachment|adjuntos|添付/);
+    for (const row of chain) {
+      assert.ok(html.includes(describeChoice(row, language).description));
+      assert.ok(html.includes(`value="${row.id}"`) && !html.includes(`value="${row.id}" checked`));
+    }
+  }
+  const f = configure(t, [...rights, ...chain]);
+  const draft = await f.review(["mail.read", lookup.id, detail.id]);
+  assert.ok((await draft.text()).includes('role="alert"'));
+  const grant = await f.connect([lookup.id]);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights, [lookup.id]);
 });
 
 test("incomplete drafts stay editable, never grant a producer and never cross an admin gate", async t => {
@@ -278,7 +307,10 @@ test("directory, transcript speakers and JPEG content need individual permission
       const { description } = describeChoice(right, language);
       if (right.id === "people.directory.lookup") assert.match(description, /organization|organización|組織/);
       else if (right.id === "meetings.transcripts.content") assert.match(description, /speaker|oradores|発言者/);
-      else assert.match(description, /JPEG/);
+      else {
+        assert.match(description, /JPEG/);
+        assert.match(description, /untrusted|no confiables|安全性は保証されません/);
+      }
     }
   }
 });
@@ -318,17 +350,101 @@ test("shared notebooks and private page text require separate, matching producer
   }
 });
 
+test("shared OneNote metadata and personal page text never enable shared page text", async t => {
+  const path = pick("onenote.sharedNotebooks", "onenote.sharedNotebookSections", "onenote.sharedPages");
+  const [shared] = pick("onenote.sharedText");
+  const personal = registered.filter(r => r.id.startsWith("onenote.") && !r.id.startsWith("onenote.shared"));
+  const choices = [...path, ...personal, shared];
+  assert.deepEqual(shared.requiresAny, [["onenote.sharedPages"]]);
+  for (const missing of path) {
+    assert.ok(!select(choices.filter(r => r !== missing)).includes('value="onenote.sharedText"'));
+  }
+  const ids = choices.filter(r => r !== shared).map(r => r.id);
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(choices, { language, selected: ids });
+    assert.match(html, /data-access="individual"[^>]*name="right" value="onenote\.sharedText"/);
+    assert.ok(!html.includes('value="onenote.sharedText" checked'));
+    const { description } = describeChoice(shared, language);
+    assert.match(description, /shared|compartido|共有/);
+    assert.match(description, /links|enlaces|リンク/i);
+    assert.ok(html.includes(description));
+  }
+  const f = configure(t, choices);
+  const grant = await f.connect(ids);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
+});
+
+test("a chat topic is a separate decision from chats, rosters and inline metadata", () => {
+  const [topic] = pick("teams.chat");
+  const hosted = pick("teams.chatHosted", "teams.postHosted", "teams.replyHosted");
+  const metadata = registered.filter(r => r.id.startsWith("teams.") && !r.readChoice.separate);
+  assert.ok(topic.readChoice.content && topic.readChoice.separate);
+  assert.ok(!select([topic]).includes('value="teams.chat"'));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select([...metadata, topic], { language, selected: metadata.map(r => r.id) });
+    assert.ok(!html.includes('value="teams.chat" checked'));
+    const { description } = describeChoice(topic, language);
+    assert.match(description, /topic|tema|トピック/);
+    assert.match(description, /untrusted|confianza|信頼/);
+    assert.ok(html.includes(description));
+    for (const row of hosted) {
+      const detail = describeChoice(row, language).description;
+      assert.match(detail, /without downloading|sin descargar|ダウンロード/);
+      assert.ok(html.includes(detail));
+    }
+  }
+});
+
+test("Teams rosters and message lists do not authorize presence or any of the three message bodies", async t => {
+  const options = registered.filter(r => r.id.startsWith("teams."));
+  const metadata = options.filter(r => !r.readChoice.separate);
+  const ids = metadata.map(r => r.id);
+  const messages = pick("teams.chatMessage", "teams.post", "teams.reply");
+  const [presence] = pick("teams.memberPresence");
+  assert.deepEqual(presence.scopes, ["Presence.Read.All"]);
+  assert.deepEqual(presence.requiresAny, [["teams.chatMember"]]);
+  assert.ok(!select(options.filter(r => r.id !== "teams.chatMembers")).includes('value="teams.memberPresence"'));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(options, { language, selected: ids });
+    for (const row of [presence, ...messages]) {
+      assert.ok(row.readChoice.separate);
+      assert.ok(html.includes(`value="${row.id}"`) && !html.includes(`value="${row.id}" checked`));
+      const { description } = describeChoice(row, language);
+      assert.ok(html.includes(description));
+      if (row === presence) assert.match(description, /organization|organización|組織/);
+      else {
+        assert.ok(row.readChoice.content);
+        assert.match(description, /mentions|menciones|メンション/);
+        assert.match(description, /attachment|adjuntos|添付/);
+        assert.match(description, /untrusted|confianza|信頼/);
+      }
+    }
+  }
+  const f = configure(t, options);
+  const grant = await f.connect(ids);
+  assert.deepEqual((await (await f.call(grant.access_token)).json()).rights.sort(), ids.sort());
+});
+
 test("site terminology requires both its own selection and a visible site lookup", () => {
   const terms = registered.filter(r => r.readChoice.topic === "sharepoint.taxonomy");
   assert.ok(terms.length >= 4 && terms.every(r => r.readChoice.separate && r.scopes.includes("TermStore.Read.All")));
   assert.ok(!select(terms).includes('name="right"'));
   const html = select(registered, { selected: ["sharepoint.sites.root"] });
-  for (const term of terms) assert.ok(html.includes(`value="${term.id}"`) && !html.includes(`value="${term.id}" checked`));
+  const summary = html.match(/<details class="pick-topic"><summary>Check site terminology[\s\S]+?<\/details>/)?.[0];
+  assert.ok(summary && !summary.includes("data-preset"));
+  for (const term of terms) {
+    assert.ok(summary.includes(`value="${term.id}"`) && !summary.includes(`value="${term.id}" checked`));
+    assert.ok(summary.includes(describeChoice(term, "en").description));
+  }
+  const partial = select(registered, { selected: ["sharepoint.sites.root", terms[0].id] });
+  assert.ok(partial.includes('<details class="pick-topic" open><summary>Check site terminology'));
+  const replaced = select(registered, { prior: [terms[0].id] });
+  assert.ok(replaced.includes('<details class="pick-topic" open><summary>Check site terminology'));
 });
 
 test("every projected string is classified and content needs an independent decision", () => {
   assert.ok(!registered.some(r => r.id === "files.textDownload"));
-  const body = pick("tasks.planner.details", "tasks.planner.comments", "onenote.text", "meetings.transcripts.content");
+  const body = pick("tasks.planner.details", "tasks.planner.comments", "onenote.text", "onenote.sharedText", "meetings.transcripts.content");
   const metadata = registered.filter(r => !r.readChoice.separate);
   for (const language of ["en", "es", "ja"]) {
     const html = select(registered, { language, selected: metadata.map(r => r.id) });

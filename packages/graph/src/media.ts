@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { validateJpeg } from "./jpeg.ts";
 import { readBytes, readFileBytes } from "./bytes.ts";
 import { documentByteLimit, documentMime, readDocument, type DocumentKind } from "./documents.ts";
 import { fileChecks, fileEvidence, type FileStamp } from "./file-evidence.ts";
@@ -55,9 +56,12 @@ export function mediaSpec(spec: ReadSpec, bound: Set<string>) {
     return;
   }
   if (binary === "noteText") {
-    reviewed(version === "v1.0" && documentation === "page-get" && scope === "Notes.Read" &&
+    reviewed(version === "v1.0" && documentation === "page-get" && spec.operationId === "me.onenote.GetPagesContent" &&
       path === "/me/onenote/pages/{onenotePage-id}/content" && ids["onenotePage-id"] === "pageId" &&
-      args.pageId === "id" && same(fields, text) && source("pageId", "onenote.page", ["onenote.pages"]));
+      args.pageId === "id" && same(fields, text) && consumes?.pageId?.global === true &&
+      ((spec.op === "onenote.text" && scope === "Notes.Read" && source("pageId", "onenote.page", ["onenote.pages"])) ||
+       (spec.op === "onenote.sharedText" && scope === "Notes.Read.All" &&
+        source("pageId", "onenote.sharedPage", ["onenote.sharedPages"]))));
     return;
   }
   const download = binary === "textDownload";
@@ -119,8 +123,7 @@ function simpleMedia(binary: "photo" | "noteText" | "transcript", url: string): 
     const limit = binary === "photo" ? 10_000 : binary === "noteText" ? 65_536 : 12_000;
     const bytes = await readBytes(response, { limit, accept }, signal, check);
     if (binary === "photo") {
-      if (bytes.length < 4 || bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255 ||
-        bytes.at(-2) !== 255 || bytes.at(-1) !== 217) invalid();
+      validateJpeg(bytes);
       return { mediaType: "image/jpeg", base64: Buffer.from(bytes).toString("base64") };
     }
     const body = utf8(bytes);

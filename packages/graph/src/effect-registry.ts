@@ -13,7 +13,7 @@ const sends = new Set([
 const compiledMail = new Set([
   "mail.recall", "mail.unsubscribe", "mail.folders.markRead",
   "mail.folders.create", "mail.folders.createChild", "mail.folders.rename",
-  "mail.categories.create", "mail.categories.recolor", "mail.notes.rename", "mail.messages.organize",
+  "mail.categories.create", "mail.categories.recolor", "mail.notes.rename", "mail.messages.organize", "mail.rules.disable",
 ]);
 
 export function effectRegistry(selected: readonly ChangeContract[]) {

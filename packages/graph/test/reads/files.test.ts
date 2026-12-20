@@ -1,3 +1,4 @@
+import { exampleDriveId as drive } from "../../src/drive-example.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { trustedReads } from "../../../../scripts/catalog/resolution.ts";
@@ -13,7 +14,6 @@ const root = at(1);
 const item = at(2);
 const children = at(3);
 const oid = "11111111-2222-4333-8444-555555555555";
-const drive = "b!ISJs1WRro0y0EWgkUYcktDa0mE8zSlFEqFzqRn70Zwp1CEtDEBZgQICPkRbil_5Z";
 const owned = { id: drive, name: "OneDrive", driveType: "personal", owner: { user: { id: oid } } };
 
 test("eight shared Files reads, each a documented GET with Files.Read", () => {

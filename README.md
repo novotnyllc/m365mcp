@@ -41,7 +41,7 @@ The [architecture overview](docs/architecture.md) shows the full sequence.
 
 ## Current coverage
 
-The Microsoft 365 catalog documents Outlook mail for the signed-in user's own mailbox. It has eight read operations and five separately approved changes, listed in [permissions and coverage](docs/permissions.md). Other Microsoft 365 areas are undocumented here and should be treated as unavailable.
+The Microsoft 365 catalog documents Outlook mail for the signed-in user's own mailbox. The reads and separately approved changes are listed in [permissions and coverage](docs/permissions.md). Other Microsoft 365 areas are undocumented here and should be treated as unavailable.
 
 The test suites use synthetic data. Live federation, tenant consent and client behavior need verification in each installation, and the linked guides mark the checks that are still pending. This repository publishes no hosted service.
 
@@ -75,4 +75,4 @@ npm run build
 | [packages/graph](packages/graph) | Reviewed Graph catalog, pinned routes and transport |
 | [scripts](scripts) | Entra setup, catalog checks, build and the sample backend |
 
-Released under the [MIT license](LICENSE).
+Released under the [MIT license](LICENSE). Bundled packages and icons are listed in the [third-party notices](THIRD-PARTY-NOTICES.md).

@@ -1,5 +1,6 @@
 import { recall, unsubscribe } from "../../../packages/graph/src/changes/mail-actions.ts";
-import { changes } from "../../../packages/graph/src/changes/mail.ts";
+import { changes, disableRule } from "../../../packages/graph/src/changes/mail.ts";
+import { sharedInboxReads } from "../../../packages/graph/src/reads/mail-shared.ts";
 import { reads } from "../../../packages/graph/src/reads/mail.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
@@ -154,7 +155,23 @@ const draft = "Separate draft-only recipients and body from read state, categori
 const delivery = "Bind sender, recipients, payload and source version. Do not replay uncertain delivery.";
 const status = "Verify Mail.Read and validate the status location, mailbox, folder and operation ID before polling.";
 
+const sharedInbox = "/users/{}/mailfolders('Inbox')";
+const delegatedReads = new Map([
+  [sharedInbox, "read delegated Inbox details"],
+  [sharedInbox + "/messages", "list delegated Inbox messages"],
+  [sharedInbox + "/messages/{}", "read a delegated Inbox message"],
+]);
+
 export const area: Area = { topic: "Mail", rules: [
+  { id: "shared-inbox", classify(row) {
+    if (row.kind !== "documentation" || row.version !== "v1.0" || row.method !== "GET" || !row.path ||
+        row.subgroup !== "shared-inbox" || row.documentation !== "outlook-share-messages-folders" ||
+        row.request !== "GET " + row.path || row.id !== "v1.0:concepts/outlook-share-messages-folders.md#" + row.request ||
+        row.scopes.length !== 1 || row.scopes[0] !== "Mail.Read.Shared") return;
+    const task = delegatedReads.get(row.path);
+    if (task) return { task, effect: "read", target: "named user mailbox / shared Inbox", status: "review",
+      reason: "Verify a current organization member other than the signed-in user and require delegated access to that Inbox." };
+  } },
   rule("mailbox", root, {
     "POST sendMail": ["send a new message", "send", "Verify Mail.Send. " + delivery],
     "POST getMailTips": ["look up recipient mail tips", "read"],
@@ -303,7 +320,7 @@ export const area: Area = { topic: "Mail", rules: [
 
 // Bind the exact projected signature to each reviewed source. No continuation or retry can switch versions.
 function select(op: string, sourceId: string, reason: string, alternate?: string): Resolution[] {
-  const transport = reads.find(entry => entry.operation.op === op)?.transport;
+  const transport = [...reads, ...sharedInboxReads].find(entry => entry.operation.op === op)?.transport;
   if (!transport) throw new Error("Missing mail read " + op);
   const { id: transportId, operationId, ...candidate } = transport;
   const omission = sourceId === operationId;
@@ -352,6 +369,9 @@ const mailboxResolutions: readonly Resolution[] = [
   ...select("mail.attachments.list", "v1.0:me.messages.ListAttachments",
     "Both versions page the same base attachment metadata for one message under Mail.Read without content or expansion.",
     "beta:me.messages.ListAttachments"),
+  ...select("mail.attachments.get", "v1.0:me.messages.GetAttachments",
+    "The delegated message row grants Mail.Read for both versions. Bind one listed attachment to its message and select metadata only.",
+    "beta:me.messages.GetAttachments"),
   ...select("mail.attachments.inFolder", "v1.0:me.mailFolders.messages.ListAttachments",
     "Both Mail.Read routes support the same folder and message, $top and id, name, contentType, size and isInline. " +
     "Keep the v1.0 message ID and parentFolderId checks around every page.",
@@ -360,6 +380,8 @@ const mailboxResolutions: readonly Resolution[] = [
     "Only beta exposes wellKnownName to identify a default folder independently of its localized display name."),
   ...select("mail.folders.operations", "beta:me.mailFolders.ListOperations",
     "Only beta exposes the folder operation list. Omit OData options per the page and retain only operation IDs and states."),
+  ...select("mail.folders.operation", "beta:me.mailFolders.GetOperations",
+    "Only beta documents this status lookup. Check both folder and operation references, omit query options and never follow resourceLocation."),
   ...select("mail.folders.message", "v1.0:me.mailFolders.GetMessages",
     "Both versions support the same message and folder bindings and basic message fields with Mail.ReadBasic.",
     "beta:me.mailFolders.GetMessages"),
@@ -435,4 +457,31 @@ export const actionResolutions: readonly Resolution[] = [
   },
 ];
 
-export const resolutions: readonly Resolution[] = [...mailboxResolutions, ...actionResolutions];
+function disableProof(): Resolution {
+  const { operationId: sourceId, id: transportId, ...patch } = disableRule.transport;
+  const [check] = disableRule.preflights;
+  if (!check || disableRule.preflights.length !== 1) throw new Error("Missing Inbox rule check");
+  const { id, ...read } = check;
+  const path = "/me/mailFolders/inbox/messageRules/{}";
+  return {
+    ...patch, kind: "omission", sourceId, path, transportId, familyEffect: "automate future mail",
+    reason: "Allow only disabling an enabled Inbox rule. Do not create, reorder, redirect or enable any rule.",
+    preflights: [{ ...read, path, sourceId: read.operationId, transportId: id,
+      reason: "Confirm the selected Inbox rule name and current enabled state before turning it off." }],
+  };
+}
+export const ruleResolution = disableProof();
+
+const sharedProof = "v1.0:concepts/outlook-share-messages-folders.md#GET " + sharedInbox;
+export const sharedResolutions: readonly Resolution[] = [
+  ...select("mail.shared.inbox", sharedProof,
+    "Use the selected member's documented Inbox only. Check current membership and require delegated Inbox access separately."),
+  ...select("mail.shared.messages", sharedProof + "/messages",
+    "Bind each message to the selected member and Inbox. Select subjects, categories and follow-up flags without message bodies."),
+  ...select("mail.shared.message", sharedProof + "/messages/{}",
+    "Check the exact member, Inbox and listed message. A message attachment indicator does not grant access to attachments."),
+];
+
+export const resolutions: readonly Resolution[] = [
+  ...mailboxResolutions, ...actionResolutions, ruleResolution, ...sharedResolutions,
+];
