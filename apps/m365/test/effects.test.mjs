@@ -239,7 +239,7 @@ test("a failed claim commit releases no send and a failed result commit never pe
 
 for (const stage of ["renewal", "dispatch"]) {
   test(`revocation during ${stage} blocks late disclosure and further dispatch`, async t => {
-    const { f, connect, calls, preview, row } = setup(t);
+    const { f, connect, calls, preview, row, restart } = setup(t);
     if (stage === "renewal") f.upstream.fields.expires_in = 20;
     const account = await connect();
     const proposal = await account.propose();
@@ -259,6 +259,22 @@ for (const stage of ["renewal", "dispatch"]) {
     assert.equal(calls.length, stage === "renewal" ? 0 : 1);
     assert.equal(row(proposal.intentId).receipt, null);
     assert.equal(row(proposal.intentId).proposal, null);
+    assert.equal(row(proposal.intentId).unresolved, stage === "dispatch" ? 1 : 0);
+    if (stage === "dispatch") {
+      restart();
+      const fresh = await connect();
+      assert.equal((await fresh.status(proposal.intentId)).status, "Unavailable");
+      await assert.rejects(fresh.propose(send, proposal.intentId), /unavailable/);
+      const next = await fresh.propose({ ...send, args: { ...send.args, subject: "New message" } });
+      const review = await preview(next);
+      const html = await review.clone().text();
+      assert.match(html, /required name="acknowledgment"/);
+      assert.doesNotMatch(html, /Private subject/);
+      assert.ok(!html.includes(proposal.intentId));
+      assert.equal((await f.consent(review)).status, 400);
+      assert.equal(row(proposal.intentId).unresolved, 1);
+      assert.equal(calls.length, 1);
+    }
   });
 }
 
