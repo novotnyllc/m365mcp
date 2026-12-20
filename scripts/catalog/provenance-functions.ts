@@ -116,17 +116,25 @@ export function functionEvidence({ sources, functionNames, pageScopes }: Evidenc
 export function scalarFunction(t: Transport) {
   if (!t.operationId.startsWith(resource + "#POST " + own)) return false;
   const name = t.operationId.slice((resource + "#POST " + own).length);
+  assert(t.id === "excel.functions." + name && t.target === "me" &&
+    t.path === "/me/drive/items/{driveItem-id}/workbook/functions/" + name, "unreviewed workbook selector");
+  assertScalarBody(t, name);
+  assert.deepEqual(JSON.parse(t.preconditions).ids, { "driveItem-id": "driveItemId" });
+  return true;
+}
+
+// Shared only at the scalar signature layer. Each reader must independently
+// attest its selector, source identity, delegated scope and file issuers.
+export function assertScalarBody(t: Transport, name: string) {
   const keys = signatures.get(name);
-  assert(keys && t.id === "excel.functions." + name && t.authority === t.id &&
-    t.path === "/me/drive/items/{driveItem-id}/workbook/functions/" + name && t.method === "POST" &&
+  assert(keys && t.authority === t.id && t.method === "POST" &&
     t.version === "v1.0" && t.documentation === "workbook" && t.scope === "Files.ReadWrite" &&
-    t.target === "me" && t.effect === "read" && t.paging === "single" &&
+    t.effect === "read" && t.paging === "single" &&
     t.sideEffectFree === "Evaluate only explicit scalar arguments in a non-persistent workbook session.",
   "unreviewed workbook function");
   const binding = JSON.parse(t.preconditions);
   assert.deepEqual(Object.keys(binding).sort(), ["args", "body", "consumes", "ids", "workbookHelpers"]);
-  const { body, args, ids } = binding;
-  assert.deepEqual(ids, { "driveItem-id": "driveItemId" });
+  const { body, args } = binding;
   assert.deepEqual(Object.keys(record(body)), keys, "changed workbook request order");
   // Only DAYS360 uses a reserved wire key. Keep its local flag distinct from
   // both the actual HTTP method and every other calculator's argument names.
@@ -142,5 +150,4 @@ export function scalarFunction(t: Transport) {
     ["isEven", "isOdd", "not"].includes(name) ? "boolean" : "number";
   assert.deepEqual(args, { driveId: "driveId", driveItemId: "driveItemId", ...Object.fromEntries(inputs) });
   assert.deepEqual(JSON.parse(t.projection), { value: { nullable: result }, error: { nullable: "string" } });
-  return true;
 }
