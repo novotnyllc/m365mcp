@@ -69,7 +69,20 @@ const page = site + "/pages/{page-id}/microsoft.graph.sitePage";
 
 const columns = { ...base, topic: "sharepoint.columns" };
 const columnFields = { id: "guid", name: "string", displayName: text, required: flag, readOnly: flag } as const;
-const columnDetails = { ...columnFields, indexed: flag, enforceUniqueValues: flag };
+const columnDetails = {
+  ...columnFields, indexed: flag, enforceUniqueValues: flag,
+  choice: { optional: { nullable: {
+    allowTextEntry: flag, choices: { optional: ["string"] }, displayAs: text,
+  } } },
+  text: { optional: { nullable: {
+    allowMultipleLines: flag, appendChangesToExistingText: flag, maxLength: { optional: { nullable: "number" } },
+  } } },
+} as const;
+// The columnDefinition reference omits term on site and list columns.
+// Content type columns can describe tag settings without expanding their term set.
+const typeColumnDetails = {
+  ...columnDetails, term: { optional: { nullable: { allowMultipleValues: flag, showFullyQualifiedName: flag } } },
+} as const;
 const types = { ...base, topic: "sharepoint.types" };
 const typeFields = { id: "id", name: "string", readOnly: flag, sealed: flag } as const;
 const inSiteType = child(inSite, "contentType-id", "typeId", "id", "0x01", "sharepoint.types.site");
@@ -307,10 +320,10 @@ export const reads: readonly ReadContract[] = [
   defineRead({
     ...columns, ...child(inSite, "columnDefinition-id", "columnId", "guid", guid, "sharepoint.columns.site"),
     op: "sharepoint.columns.siteColumn", path: site + "/columns/{columnDefinition-id}", paging: "single",
-    operationId: "sites.GetColumns", documentation: "columndefinition-get", fields: columnDetails,
+    operationId: "sites.GetColumns", documentation: "columndefinition-get", revision: "2", fields: columnDetails,
     label: { en: "Check a site column", es: "Consultar una columna del sitio", ja: "サイト列を確認" },
-    description: "Check the selected site column’s names, constraints and indexing flags.",
-    terms: "site column index unique columna sitio índice única サイト列 インデックス 一意",
+    description: "Check a site column’s configured choices, text limits, indexing and uniqueness.",
+    terms: "site column index choices text columna sitio opciones texto サイト列 インデックス 選択肢 テキスト",
   }),
   defineRead({
     ...columns, ...inList, op: "sharepoint.columns.list", path: list + "/columns",
@@ -323,10 +336,10 @@ export const reads: readonly ReadContract[] = [
   defineRead({
     ...columns, ...child(inList, "columnDefinition-id", "columnId", "guid", guid, "sharepoint.columns.list"),
     op: "sharepoint.columns.listColumn", path: list + "/columns/{columnDefinition-id}", paging: "single",
-    operationId: "sites.lists.GetColumns", documentation: "columndefinition-get", fields: columnDetails,
+    operationId: "sites.lists.GetColumns", documentation: "columndefinition-get", revision: "2", fields: columnDetails,
     label: { en: "Check a list field", es: "Consultar un campo de lista", ja: "リストのフィールドを確認" },
-    description: "Read one list field’s names, constraints and indexing flags without values or defaults.",
-    terms: "list field column index campo columna lista índice リスト 列 フィールド インデックス",
+    description: "Check a list field’s configured choices, text limits and indexing without reading item values or defaults.",
+    terms: "list field column index choices text campo lista índice opciones texto リスト 列 フィールド 選択肢 テキスト",
   }),
   defineRead({
     ...types, ...inSite, op: "sharepoint.types.site", path: site + "/contentTypes",
@@ -369,10 +382,10 @@ export const reads: readonly ReadContract[] = [
   defineRead({
     ...columns, ...child(inSiteType, "columnDefinition-id", "columnId", "guid", guid, "sharepoint.columns.siteType"),
     op: "sharepoint.columns.siteTypeColumn", path: siteType + "/columns/{columnDefinition-id}", paging: "single",
-    operationId: "sites.contentTypes.GetColumns", documentation: "columndefinition-get", fields: columnDetails,
+    operationId: "sites.contentTypes.GetColumns", documentation: "columndefinition-get", revision: "2", fields: typeColumnDetails,
     label: { en: "Check a site content type field", es: "Consultar un campo del tipo de sitio", ja: "サイトのコンテンツタイプ列を確認" },
-    description: "Check constraints and indexing for one field in a site content type.",
-    terms: "site type field constraints campo tipo sitio restricciones サイト タイプ 列 制限",
+    description: "Check choices, text limits and tag settings on a site content type field, including whether multiple terms are allowed.",
+    terms: "site type field choices tags multiple terms campo tipo sitio opciones etiquetas términos サイト タイプ 列 選択肢 タグ 複数用語",
   }),
   defineRead({
     ...columns, ...inListType, op: "sharepoint.columns.listType", path: listType + "/columns",
@@ -385,10 +398,10 @@ export const reads: readonly ReadContract[] = [
   defineRead({
     ...columns, ...child(inListType, "columnDefinition-id", "columnId", "guid", guid, "sharepoint.columns.listType"),
     op: "sharepoint.columns.listTypeColumn", path: listType + "/columns/{columnDefinition-id}", paging: "single",
-    operationId: "sites.lists.contentTypes.GetColumns", documentation: "columndefinition-get", fields: columnDetails,
+    operationId: "sites.lists.contentTypes.GetColumns", documentation: "columndefinition-get", revision: "2", fields: typeColumnDetails,
     label: { en: "Check a list content type field", es: "Consultar un campo del tipo de lista", ja: "リストのコンテンツタイプ列を確認" },
-    description: "Check constraints and indexing for one field in a list content type.",
-    terms: "list type field constraints campo tipo lista restricciones リスト タイプ 列 制限",
+    description: "Check a list content type field’s choices, text limits and tag settings without opening its term set.",
+    terms: "list type field choices tags multiple terms campo tipo lista opciones etiquetas términos リスト タイプ 列 選択肢 タグ 複数用語",
   }),
   defineRead({
     ...pages, ...inPage, op: "sharepoint.pages.sections", path: layout + "/horizontalSections",

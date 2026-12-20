@@ -192,9 +192,23 @@ test("site, list and content type field definitions cannot substitute even when 
   const typeSelect = "id,name,readOnly,sealed";
   const columns = async (level: string, target: object, path: string) => {
     const ref = await read("columns." + level, target, path + "/columns", fieldSelect, field);
-    const result = await read("columns." + level + "Column", { ...target, columnId: ref.id },
-      path + "/columns/" + other, fieldSelect + ",indexed,enforceUniqueValues", field, true);
+    const args = { ...target, columnId: ref.id };
+    const detail = path + "/columns/" + other;
+    const typed = level.endsWith("Type");
+    const select = fieldSelect + ",indexed,enforceUniqueValues,choice,text" + (typed ? ",term" : "");
+    const choice = { choices: ["Draft", "Ready"], allowTextEntry: false, displayAs: "dropDownMenu" };
+    const result = await read("columns." + level + "Column", args, detail, select,
+      { ...field, choice: { ...choice, defaultValue: "PRIVATE" } }, true);
     assert.equal(result.required, true);
+    assert.deepEqual(result.choice, choice);
+    const text = { maxLength: 80, allowMultipleLines: false, appendChangesToExistingText: false };
+    const plain = await read("columns." + level + "Column", args, detail, select,
+      { ...field, text: { ...text, validation: "PRIVATE" } }, true);
+    assert.deepEqual(plain.text, text);
+    const term = { allowMultipleValues: true, showFullyQualifiedName: false };
+    const tags = await read("columns." + level + "Column", args, detail, select,
+      { ...field, term: { ...term, parentTerm: "PRIVATE", termSet: { id: "PRIVATE" } } }, true);
+    assert.deepEqual(tags.term, typed ? term : undefined);
     return ref.id;
   };
   const siteColumn = await columns("site", parent, root);
