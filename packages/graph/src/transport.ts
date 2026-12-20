@@ -7,7 +7,7 @@ export { mailItemKey } from "./mail-references.ts";
 import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
-import { fileEvidence, rootEvidence } from "./file-evidence.ts";
+import { listedEvidence, rootEvidence } from "./file-evidence.ts";
 import { calculationResult, readWorkbook, workbookDigest, type WorkbookCall } from "./workbook.ts";
 import { issueReferences, resolveReferences, validateConsumers, type Consumes } from "./references.ts";
 
@@ -346,7 +346,7 @@ export class MailReader {
     const pageable = !step.single && step.method === "GET" && !workbook && !memberLookup;
     const { tid, oid } = grant.identity;
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
-      tid, oid, grant.clientId, right.id, right.revision, transportRevision, op, step.url.href,
+      tid, oid, grant.clientId, right.id, right.revision, extra ? transportRevision : read.revision, op, step.url.href,
       ...(extra ? [extra.right.limits] : []), ...(mail ? [mail.parent, mail.thread] : []), ...(proof ? [proof.ancestors] : [])]);
     let page = { url: step.url.href, expiresAt: Infinity, seen: 0 };
     if (cursor !== undefined) {
@@ -374,15 +374,27 @@ export class MailReader {
     };
     const verifyParent = "verifyParent" in step ? step.verifyParent : undefined;
     const member = "verifyMember" in step ? step.verifyMember : undefined;
+    const resource = "resource" in step ? step.resource : undefined;
     const verifyPeer = member && (async () => {
       const digest = proof?.peers.get("userId");
       if (!digest) throw new GraphError("invalid_arguments");
       recheck();
       const row = await this.#fetch(grant, member.authority, { method: "GET", single: true },
         { url: member.url, expiresAt }, signal, recheck, undefined, undefined, until);
-      member.verify(row, digest);
+      return member.verify(row, digest);
     });
-    if (verifyPeer) await verifyPeer();
+    const mailAddress = verifyPeer ? await verifyPeer() : undefined;
+    const probe = resource?.adapter.probe;
+    const verifyResource = resource && probe && (async () => {
+      const { authority, args } = resource;
+      if (!mailAddress || !proof?.ancestors.some(issuer => issuer.id === authority)) throw new GraphError("unavailable");
+      return probe(args, mailAddress, url => {
+        recheck();
+        return this.#fetch(grant, authority, { method: "GET", single: true },
+          { url, expiresAt }, signal, recheck, undefined, undefined, until);
+      });
+    });
+    const before = verifyResource ? await verifyResource() : undefined;
     if (verifyParent) await verifyParent(sendBoundGet);
     const data = verifyParent || member ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
       await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call)) :
@@ -394,8 +406,13 @@ export class MailReader {
     }, "body" in step ? step.body : undefined) :
       await this.#fetch(grant, right.id, step, page, signal, recheck);
     if (verifyParent) await verifyParent(sendBoundGet);
+    if (verifyResource && await verifyResource() !== before) throw new GraphError("unavailable");
     if (verifyPeer) await verifyPeer();
     recheck();
+    if (resource) {
+      if (!mailAddress) throw new GraphError("unavailable");
+      resource.adapter.check?.(data, resource.args, mailAddress);
+    }
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
     const deltaLink = data["@odata.deltaLink"];
@@ -429,7 +446,9 @@ export class MailReader {
           peer: memberLookup ? memberDigest(row, grant.identity) : undefined,
           workbook: refs.workbookEvidence ? workbookDigest(row) : workbook ? proof?.workbooks.get("driveItemId") : undefined,
           business: refs.ownDrive && object(row) && row.driveType === "business" ? true : undefined,
-          file: refs.fileEvidence ? fileEvidence(row, tid) : undefined,
+          ...refs.fileEvidence && proof?.business.has("driveId") && typeof resolved.driveId === "string" &&
+            listedEvidence(row, tid, resolved.driveId, op === "files.drive.item.children.list" ?
+              { id: resolved.driveItemId, digest: proof.directories.get("driveItemId") } : undefined),
         })));
       recheck();
     }
