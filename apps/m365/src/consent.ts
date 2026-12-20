@@ -297,7 +297,8 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
   const text = (context.clientName === checkName ? checkNotices : notices)[locale];
   const available = reachable(rights, "eligible");
   const compactThreshold = 30;
-  const searchable = available.length > compactThreshold;
+  const searchable = available.length + context.pending.length > compactThreshold;
+  const groupByEffect = available.length > compactThreshold;
   const labels = new Map(available.map(right => [right.id, describeChoice(right, locale).label]));
   if (!available.length && !context.pending.length) return `<p lang="${locale}">${text.empty}</p>`;
   const groups = Map.groupBy([...available, ...context.pending], workload);
@@ -419,11 +420,11 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
       ? common : undefined;
     if (first.access === "individual") {
       const kind = first.right.mode ? "programs" : first.right.effect === "read" ? "reads" : "changes";
-      const title = searchable ? text[kind] + " (" + items.length + ")" : text.separate;
+      const title = groupByEffect ? text[kind] + " (" + items.length + ")" : text.separate;
       return `<div class="pick-section">
         <h3 class="pick-alert">${title}</h3>
         ${kind === "changes" ? `<p class="pick-note">${text.request}</p>` : ""}
-        ${searchable ? "" : `<p data-enhance hidden class="pick-note">${text.separateHelp}</p>`}${individualRows(items)}</div>`;
+        ${groupByEffect ? "" : `<p data-enhance hidden class="pick-note">${text.separateHelp}</p>`}${individualRows(items)}</div>`;
     }
     const rows = items.map(item => action(item, !!impact)).join("");
     if (!multiple || !first.title) return `<div class="pick-section">${rows}</div>`;
@@ -450,7 +451,7 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
     const ordinary = Map.groupBy(items.filter(item => item.access !== "individual"), item => item.section);
     const separate = items.filter(item => item.access === "individual");
     const rows = [...ordinary.values()].map(sub => section(sub, ordinary.size > 1)).join("");
-    const independent = searchable ? [
+    const independent = groupByEffect ? [
       separate.filter(c => !c.right.mode && c.right.effect !== "read"),
       separate.filter(c => !c.right.mode && c.right.effect === "read"),
       separate.filter(c => c.right.mode),
