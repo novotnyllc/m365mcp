@@ -3,6 +3,7 @@ import { sdkReadEvidence, sdkReadSamples } from "./catalog/provenance-sdk-reads.
 import { enrolledDriveWorkbooks, heldDriveWorkbooks } from "./catalog/resolution-drive-workbook.ts";
 import { driveSamples, driveWorkbookEvidence } from "./catalog/provenance-drive-workbook.ts";
 import { librarySources } from "./catalog/resolution-libraries.ts";
+import { driveFeedConflicts } from "./catalog/eligibility-drive-feeds.ts";
 import { assertEligibleCounterparts } from "./catalog/eligibility.ts";
 import { calendarDelegation, calendarWindowDelegation, contactDelegation, sharedCalendar, sharedContacts } from "./catalog/provenance-delegated.ts";
 import { reviewedVersions } from "./catalog/resolution-versions.ts";
@@ -409,6 +410,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   // Preserve exclusion conflicts above. Rebuild comparison hints only among
   // the remaining pending sources so every cited sibling stays unresolved.
   const decisions = resolvePending(alternates, reviewed, available);
+  driveFeedConflicts(reviewed, decisions, (v, slug) => readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8"));
   assertEligibleCounterparts([...decisions, ...resourceDecisions]);
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");

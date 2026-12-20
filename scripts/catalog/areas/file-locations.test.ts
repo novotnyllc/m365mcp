@@ -26,15 +26,6 @@ test("Files metadata has four exact library producers and three distinct root au
   }
 });
 
-test("both retired sharedWithMe sources stay excluded with explicit evidence", () => {
-  for (const version of ["v1.0", "beta"]) {
-    const proof = resolutions.find(p => p.sourceId === version + ":api/drive-sharedwithme.md#GET /me/drive/sharedWithMe");
-    assert.ok(proof?.kind === "excluded");
-    assert.equal(proof.evidence, "drive-sharedwithme");
-    assert.match(proof.reason, /after November 2026/);
-  }
-});
-
 test("each library navigation sibling has its own authority and exact parent chain under a paired source", () => {
   for (const t of trustedReads(navigationReads)) {
     const sourceId = t.id.endsWith(".browse") ? libraryRoot : "v1.0:" + t.operationId;

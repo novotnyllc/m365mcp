@@ -76,9 +76,4 @@ export const locationResolutions: readonly Resolution[] = [
   ...selected.map(proof => ({ ...proof, version: "v1.0" as const, kind: "alternate" as const,
     sourceId: proof.sourceId.replace(/^beta:/, "v1.0:"),
     reason: "The same v1.0 selector, delegated permission and metadata projection are documented. Only the beta transport is selected." })),
-  ...(["v1.0", "beta"] as const).map(version => ({
-    sourceId: version + ":api/drive-sharedwithme.md#GET /me/drive/sharedWithMe",
-    kind: "excluded" as const, evidence: "drive-sharedwithme",
-    reason: version + " api/drive-sharedwithme.md states that sharedWithMe stops returning data after November 2026.",
-  })),
 ];
