@@ -8,10 +8,9 @@
     "noUncheckedIndexedAccess": true,
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
-    "rewriteRelativeImportExtensions": true,
-    "skipLibCheck": true,
-    "rootDir": ".",
-    "outDir": "dist"
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true
   },
   "include": ["apps/**/*.ts", "packages/**/*.ts", "scripts/**/*.ts"],
   "exclude": ["**/node_modules", "**/dist", "**/.wrangler"]

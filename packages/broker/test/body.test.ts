@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { boundedText, parseUniqueJSON } from "../src/body.ts";
+import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 
 test("JSON counts decoded keys per object, excluding punctuation in escaped strings", () => {
   const example = [{ key: '"\\":{:[' }, { key: { key: "ok" } }];

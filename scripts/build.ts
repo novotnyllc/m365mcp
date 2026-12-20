@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 
-for (const app of ["m365", "scope-ferry"]) {
-  const cwd = resolve("apps", app);
-  if (!existsSync(resolve(cwd, "src")) && !existsSync(resolve(cwd, "wrangler.jsonc"))) continue;
-  execFileSync("wrangler", ["deploy", "--dry-run", "--config", "wrangler.jsonc", "--outdir", resolve("dist/workers", app)], {
+const apps = ["apps/m365", "apps/scope-ferry"].filter(
+  app => existsSync(resolve(app, "src")) || existsSync(resolve(app, "wrangler.jsonc")),
+);
+for (const cwd of [...apps, "scripts/fixtures/backend"]) {
+  execFileSync("wrangler", ["deploy", "--dry-run", "--config", "wrangler.jsonc", "--outdir", resolve("dist/workers", basename(cwd))], {
     cwd,
     stdio: "inherit",
   });
