@@ -336,3 +336,54 @@ test("folder attachment metadata requires the same message and folder on both si
   assert.equal((await reader.read(grant, pin.op, args, first.cursor)).complete, true);
   assert.equal(urls.length, 12);
 });
+
+test("drive search encodes one bounded literal, binds paging to it and excludes other drives", async t => {
+  const own = defineRead({ ...spec, op: "files.drives.list", ownDrive: true, path: "/me/drives",
+    fields: { id: "driveId" }, produces: { field: "id", kind: "files.drive" } });
+  const pinned = {
+    ...spec, op: "files.drive.root.search", target: "drives", driveSearch: true, version: "v1.0",
+    path: "/drives/{drive-id}/root/search(q='{q}')", documentation: "driveitem-search", scope: "Files.Read",
+    operationId: "v1.0:api/driveitem-search.md#GET /drives/{}/root/search(q='{}')", pagingKey: "$skipToken",
+    args: { driveId: "driveId", q: "text" }, ids: { "drive-id": "driveId" }, example: { driveId: "b!drive", q: "Tax" },
+    consumes: { driveId: { kind: "files.drive", from: ["files.drives.list"] } }, produces: undefined, localItem: true,
+    matchArgs: { "parentReference.driveId": "driveId" }, fields: { id: "driveItemId", name: "string", size: "number",
+      file: { nullable: { mimeType: "string" } }, folder: { nullable: { childCount: "number" } } },
+  } as const;
+  const search = defineRead(pinned);
+  for (const change of [{ driveSearch: undefined }, { version: "beta" }, { path: pinned.path.replace("/root", "") },
+    { scope: "Files.Read.All" }, { fields: { ...pinned.fields, content: "string" } }, { localItem: undefined },
+    { consumes: undefined }, { skipSelect: true }, { pagingKey: "$skiptoken" } ] as const) {
+    assert.throws(() => defineRead({ ...pinned, ...change }));
+  }
+  const fields = { id: "item", name: "name", size: 5, file: { mimeType: "text/plain" }, folder: null };
+  const parentReference = { id: "folder", driveId: "b!drive" };
+  let drift = false;
+  let patch = {};
+  const { reader, grant, urls } = fixture(t, [own, search], url => {
+    if (url.pathname.endsWith("/drives")) return Response.json({ value: [
+      { id: "b!drive", owner: { user: { id: "subject" } }, driveType: "business" },
+    ] });
+    return Response.json({ value: [{ ...fields, parentReference, content: "hidden", ...patch }],
+      "@odata.nextLink": url.searchParams.has("$skipToken") ? undefined :
+        (drift ? url.href.replace("Alice", "Bob") : url.href) + "&$skipToken=abc" });
+  });
+  const driveId = (await reader.read(grant, own.operation.op, {})).items[0]?.id;
+  const input = { driveId, q: "Alice's café 3" };
+  for (const q of ["", " ", "..", "a/b", "%27", "a#b", "a+b", "x')", "a\u0000", "ｘ", "a".repeat(257)]) {
+    await assert.rejects(reader.read(grant, pinned.op, { driveId, q }), { code: "invalid_arguments" });
+  }
+  await assert.rejects(reader.read(grant, pinned.op, pinned.example), { code: "invalid_arguments" });
+  assert.equal(urls.length, 1);
+  const page = await reader.read(grant, pinned.op, input);
+  assert.deepEqual(page.items, [fields]);
+  assert.equal(new URL(urls[1] ?? "").pathname, "/v1.0/drives/b!drive/root/search(q='Alice%27%27s%20caf%C3%A9%203')");
+  await assert.rejects(reader.read(grant, pinned.op, { driveId, q: "Bob" }, page.cursor), { code: "invalid_cursor" });
+  assert.equal((await reader.read(grant, pinned.op, input, page.cursor)).complete, true);
+  for (patch of [{ remoteItem: {} }, { parentReference: { ...parentReference, driveId: "b!other" } },
+    { parentReference: { driveId: parentReference.driveId } }, { file: null }, { folder: { childCount: 1 } }]) {
+    await assert.rejects(reader.read(grant, pinned.op, input), { code: "provider_error" });
+  }
+  patch = {};
+  drift = true;
+  await assert.rejects(reader.read(grant, pinned.op, input), { code: "provider_error" });
+});
