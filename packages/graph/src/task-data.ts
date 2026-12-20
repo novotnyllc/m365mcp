@@ -36,6 +36,30 @@ export function taskFields(kind: TaskData): Fields {
   return structuredClone(fields[kind]);
 }
 
+// Basic Teams plans return a composite key. Unified planContainer instead
+// documents a channel ID, and uses containerType rather than type.
+export function taskContainerPolicy(spec: ReadSpec) {
+  if (spec.op === "tasks.planner.channelPlans") return "basicChannel";
+  if (spec.op === "tasks.planner.unifiedChannelPlans") return "unifiedChannel";
+  if (spec.op === "tasks.planner.unifiedGroupPlans") return "unifiedGroup";
+}
+
+export function checkTaskContainer(policy: NonNullable<ReturnType<typeof taskContainerPolicy>>,
+  row: unknown, args: Readonly<Record<string, unknown>>) {
+  if (!object(row) || !object(row.container) || !identifiers.guid.safeParse(args.teamId).success) {
+    throw new GraphError("provider_error");
+  }
+  const { containerId, type, containerType } = row.container;
+  const group = policy === "unifiedGroup";
+  if (!group && !identifiers.teamsChannelId.safeParse(args.channelId).success) throw new GraphError("provider_error");
+  if (policy === "basicChannel") {
+    if (type === "teamsChannel" && containerId === args.teamId + "/channels/" + args.channelId) return;
+  } else if (containerType === (group ? "group" : "teamsChannel") && containerId === (group ? args.teamId : args.channelId)) {
+    return;
+  }
+  throw new GraphError("provider_error");
+}
+
 const deltaPath = "/me/planner/tasks/delta";
 const deltaUrl = "https://graph.microsoft.com/beta" + deltaPath;
 const taskPath = "/planner/tasks/{plannerTask-id}";

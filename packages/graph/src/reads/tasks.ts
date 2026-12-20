@@ -215,7 +215,7 @@ export const reads: readonly ReadContract[] = [
     terms: "group plans changes delta planes grupo cambios グループ プラン 変更 差分",
   }),
   defineRead({
-    ...planner, ...joinedChannel, ...noQuery, version: "beta", op: "tasks.planner.channelPlans",
+    ...planner, ...joinedChannel, ...noQuery, version: "beta", revision: "2", op: "tasks.planner.channelPlans",
     operationId: "teams.channels.planner.ListPlans", documentation: "teamschannelplanner-list-plans",
     path: "/teams/{team-id}/channels/{channel-id}/planner/plans", fields: planSummary,
     label: { en: "List shared channel plans", es: "Ver planes del canal compartido", ja: "共有チャネルのプラン一覧" },
@@ -239,7 +239,7 @@ export const reads: readonly ReadContract[] = [
     terms: "Planner Unified assigned to me tareas asignadas 自分に割り当て 統合タスク", example: { limit: 5 },
   }),
   defineRead({
-    ...unified, ...joinedGroup, op: "tasks.planner.unifiedGroupPlans", operationId: "groups.planner.ListPlans_v2",
+    ...unified, ...joinedGroup, revision: "2", op: "tasks.planner.unifiedGroupPlans", operationId: "groups.planner.ListPlans_v2",
     documentation: "plannergroup-list-plans_v2", path: "/groups/{group-id}/planner/plans_v2",
     fields: unifiedPlan, produces: unifiedPlanRef, matchArgs: { "container.containerId": "teamId" },
     label: { en: "List Unified group plans", es: "Ver planes unificados del grupo", ja: "グループの統合プラン一覧" },
@@ -247,7 +247,7 @@ export const reads: readonly ReadContract[] = [
     terms: "Planner Unified group plans grupo planes unificados グループ 統合プラン",
   }),
   defineRead({
-    ...unified, ...joinedChannel, op: "tasks.planner.unifiedChannelPlans",
+    ...unified, ...joinedChannel, revision: "2", op: "tasks.planner.unifiedChannelPlans",
     operationId: "teams.channels.planner.ListPlans_v2", documentation: "teamschannelplanner-list-plans_v2",
     path: "/teams/{team-id}/channels/{channel-id}/planner/plans_v2",
     fields: unifiedPlan, produces: unifiedPlanRef, matchArgs: { "container.containerId": "channelId" },

@@ -430,7 +430,7 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:groups.planner.ListPlans", "The team resource equates team and group IDs. Match the owner to a joined team before returning basic plan summaries."),
   selected("beta:api/plannerplan-delta.md#GET /groups/{}/planner/plans/delta",
     "Require the joined team and the matching group container. Bind the documented OData group key and delta state to the same group."),
-  selected("beta:teams.channels.planner.ListPlans", "Require a channel from the same joined team. The shared channel API forbids query options. Return summaries only."),
+  selected("beta:teams.channels.planner.ListPlans", "Require the joined team and a channel from it. Check the composite teamsChannel key on the queryless response."),
   selected("beta:users.planner.ListPlans_v2", "The documented users path is fixed to the signed-in account. Issue only Unified plan references."),
   selected("beta:users.planner.ListTasks_v2", "Read Unified assignments only for the signed-in account. No user selector or Basic task authority."),
   selected("beta:groups.planner.ListPlans_v2", "Use a joined team as its backing group. Check planContainer.containerId and issue only Unified plan references."),

@@ -382,6 +382,8 @@ test("group plans require a joined team and preserve read authority through Unif
   await assert.rejects(reader.read(grant, "tasks.planner.groupPlans", { teamId }), { code: "provider_error" });
   respond({ value: [{ ...unifiedPlan, container: { containerId: "other" } }] });
   await assert.rejects(reader.read(grant, "tasks.planner.unifiedGroupPlans", { teamId }), { code: "provider_error" });
+  respond({ value: [{ ...unifiedPlan, container: { containerId: team.id, containerType: "user" } }] });
+  await assert.rejects(reader.read(grant, "tasks.planner.unifiedGroupPlans", { teamId }), { code: "provider_error" });
   const unifiedPlanId = ref(await read("planner.unifiedGroupPlans", { teamId }, "beta" + group + "_v2",
     { ...unifiedPlan, container: { containerId: team.id, containerType: "group" } }, "id,displayName,container"));
   const path = "beta/planner/plans_v2/" + unifiedPlan.id;
@@ -428,10 +430,18 @@ test("a channel stays bound to its joined team and Unified container", async t =
   const channelId = ref(await reader.read(grant, "teams.channels", { teamId }));
   const args = { teamId, channelId };
   const path = "beta/teams/" + team.id + "/channels/" + encodeURIComponent(channel.id) + "/planner/plans";
-  const basic = await read("planner.channelPlans", args, path, plan);
+  const key = team.id + "/channels/" + channel.id;
+  const basic = await read("planner.channelPlans", args, path, { ...plan, container: { type: "teamsChannel", containerId: key } });
+  for (const container of [undefined, { type: "teamsChannel", containerId: channel.id },
+    { type: "group", containerId: key }, { type: "teamsChannel", containerId: key.replace(team.id, unifiedPlan.id) }]) {
+    respond({ value: [{ ...plan, container }] });
+    await assert.rejects(reader.read(grant, "tasks.planner.channelPlans", args), { code: "provider_error" });
+  }
   assert.deepEqual(basic.items, [{ title: plan.title, createdDateTime: null }]);
   const unifiedPlanId = ref(await read("planner.unifiedChannelPlans", args, path + "_v2",
-    { ...unifiedPlan, container: { containerId: channel.id } }, "displayName,id,container"));
+    { ...unifiedPlan, container: { containerId: channel.id, containerType: "teamsChannel" } }, "displayName,id,container"));
+  respond({ value: [{ ...unifiedPlan, container: { containerId: channel.id, containerType: "unknownFutureValue" } }] });
+  await assert.rejects(reader.read(grant, "tasks.planner.unifiedChannelPlans", args), { code: "provider_error" });
   respond({ value: [{ ...unifiedPlan, container: { containerId: team.id } }] });
   await assert.rejects(reader.read(grant, "tasks.planner.unifiedChannelPlans", args), { code: "provider_error" });
   const before = calls.length;
