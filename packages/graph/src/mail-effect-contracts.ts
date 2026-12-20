@@ -71,7 +71,7 @@ export function normalize(op: string, value: unknown) {
     case "mail.move": return { op, args: parse(move.schema, value) } as const;
     case "mail.createReply": return { op, args: parse(reply.schema, value) } as const;
     case "mail.editDraft": return { op, args: parse(edit, value) } as const;
-    case "mail.createDraft":
+    case "mail.createDraft": return { op, args: parse(compose, value) } as const;
     case "mail.send": return { op, args: parse(compose, value) } as const;
     default: throw new GraphError("unavailable");
   }
