@@ -4,6 +4,7 @@ import { isChangeContract } from "../../packages/graph/src/change.ts";
 import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights, removalRight } from "../../packages/graph/src/mail-effect-contracts.ts";
+import { workPlans } from "./provenance-self.ts";
 import { numericFunction } from "./provenance-functions.ts";
 import { directory, directoryPair, sharedMailEvidence } from "./resolution-shared-mail.ts";
 import { notebookPair, notebooks } from "./resolution-notebooks.ts";
@@ -314,6 +315,26 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     const entry = registry.get(proof.transportId);
     assert(entry, "unregistered transport");
     validateCandidate(binding.source, proof, pages);
+    if (proof.kind === "alias" && proof.target === "users" && entry.transport.target === "me") {
+      const row = workPlans.find(plan => proof.sourceId === proof.version + ":" + plan.user);
+      const canonical = byTopic.get("Calendar")?.find(candidate => candidate.sourceId === proof.version + ":" + row?.own);
+      const { transport, anchor } = entry;
+      const args = JSON.parse(transport.preconditions);
+      assert(row && canonical && canonical.kind === (proof.version === "v1.0" ? "selected" : "alternate") &&
+        canonical.transportId === row.authority && canonical.documentation === row.slug &&
+        proof.transportId === row.authority && proof.scope === row.scope && proof.documentation === row.slug &&
+        pages.get(proof.version + ":api/" + row.slug + ".md#self:" + proof.sourceId)?.includes(row.scope) &&
+        proof.path === row.alias && transport.path === row.path && transport.operationId === row.own &&
+        transport.version === "v1.0" && transport.method === "GET" && transport.effect === "read" &&
+        !args.ids && !args.consumes && !proof.familyEffect && !proof.siblings && !proof.preflights &&
+        binding.group.topic === "Calendar" && binding.group.target === "specified user mailbox" &&
+        anchor.group.target === "signed-in mailbox" && binding.group.task === anchor.group.task &&
+        binding.group.effect === "read", "unverified signed-in work plan alias");
+      assert.deepEqual(args, row.authority === "calendar.work.occurrences"
+        ? { args: { startDateTime: "dateTime", endDateTime: "dateTime" }, calendarWindowDays: 31 } : {});
+      compare(binding.source, { ...proof, target: "me" }, transport);
+      return;
+    }
     verifyBinding(binding, proof, entry.transport, entry.anchor);
     const { transport } = entry;
     if ("role" in transport && entry.anchor.source.id === proof.sourceId) {
