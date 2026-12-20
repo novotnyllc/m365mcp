@@ -49,6 +49,10 @@ export function mediaSpec(spec: ReadSpec, bound: Set<string>) {
   }
   if (binary === "photo") {
     reviewed(version === "v1.0" && documentation === "profilephoto-get" && same(fields, output));
+    if (spec.ownPeople) {
+      reviewed(scope === "Contacts.Read" && (spec.op === "people.personal.image" || spec.op === "people.personal.folderImage"));
+      return;
+    }
     if (path === "/me/photo/$value") reviewed(scope === "User.Read");
     else {
       reviewed(scope === "Contacts.Read" && ids["contact-id"] === "contactId" && args.contactId === "id");

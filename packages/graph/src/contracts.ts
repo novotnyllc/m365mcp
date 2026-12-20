@@ -12,6 +12,7 @@ import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.t
 import { sharingPolicy, sharingProbe, sharingRow } from "./file-sharing.ts";
 import { libraryPolicy, type Library } from "./file-locations.ts";
 import { groupMailPolicy } from "./group-mail.ts";
+import { validatePersonalPeople } from "./personal-people.ts";
 import { reportingUsers } from "./shared-people.ts";
 import { sharedPolicy, type Workload } from "./shared-peer.ts";
 import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
@@ -45,7 +46,7 @@ export type ReadSpec = ReferenceRules & {
   { method: "GET"; driveSearch?: true; mailAttachmentParent?: true; taskData?: TaskData; binary?: Media; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
     outlookDelta?: "contacts";
     library?: Library; mailDelta?: true; groupMail?: true; sharedMailbox?: true; sharedMailboxMember?: true; sharedMember?: Workload; sharedResource?: Workload;
-    ownPlanner?: true; teamsText?: true; teamsUser?: true; teamsSelf?: true;
+    ownPlanner?: true; ownPeople?: true; teamsText?: true; teamsUser?: true; teamsSelf?: true;
     calendarWindow?: true; calendarShared?: boolean;
     workbook?: true; expandParent?: "parentNotebook" | "parentSectionGroup" | "parentSection";
     siteSearch?: true; listTitle?: true;
@@ -134,6 +135,7 @@ function validateOwnPlanner(spec: ReadSpec) {
 
 function parameters(spec: ReadSpec) {
   validateTeams(spec);
+  validatePersonalPeople(spec);
   const { args = {}, ids = {} } = spec;
   const bound = new Set<string>();
   const named = rootNamePolicy(spec, bound);
@@ -210,7 +212,7 @@ function parameters(spec: ReadSpec) {
   }
   for (const segment of parts) {
     if (named && (segment === "root:" || segment === "{item-path}")) continue;
-    if (spec.method === "GET" && spec.ownPlanner && segment === "{user-id}") continue;
+    if (spec.method === "GET" && (spec.ownPlanner || spec.ownPeople) && segment === "{user-id}") continue;
     if (spec.method === "GET" && spec.teamsSelf && (segment === "{user-id}" || segment === accessSegment)) continue;
     if (window === "utc" && (segment === occurrenceSegment || segment === reminderSegment)) continue;
     if (sharedMailboxHelpers && segment === inboxSegment) continue;
@@ -556,7 +558,7 @@ export function defineRead(descriptor: ReadSpec) {
         library: spec.library, librarySelect: library?.select, libraryHelpers: library?.membership?.helpers,
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
-        ownPlanner: spec.ownPlanner, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
+        ownPlanner: spec.ownPlanner, ownPeople: spec.ownPeople, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
         binary, binaryHelpers, mailAttachmentHelpers, taskContainer, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
         workbookHelpers: workbook && target === "drives" ? driveHelpers(operationId, op) :
           workbook ? workbookHelpers(operationId, op, version) : undefined,
@@ -583,7 +585,7 @@ export function defineRead(descriptor: ReadSpec) {
     // A resource ID is derived privately from the selected page's returned HTML.
     let resolved = binary === "noteResource" ? "/me/onenote/pages/" + encodeURIComponent(String(args.pageId)) :
       path.replace(/\{([\w-]+|id\|name)\}/g, (_, slot: string) => {
-      if (spec.method === "GET" && (spec.ownPlanner || spec.teamsSelf) && slot === "user-id") {
+      if (spec.method === "GET" && (spec.ownPlanner || spec.teamsSelf || spec.ownPeople) && slot === "user-id") {
         memberAccount(identity);
         return String(identity?.oid);
       }
