@@ -20,6 +20,19 @@ export function requestClause(text: string) {
 
 const structural = new Set(['view', 'container', 'detail', 'count', 'member', 'hours', 'name', 'status', 'all']);
 
+// Detect independent requests before scoring individual operations. Quoted
+// arguments and naming clauses have already been masked. A description
+// inside a relative clause does not start a second imperative.
+function competingInstructions(clause: string) {
+  const inspect = /^(?:show|list|read|find|search|check|lista|muestra(?:me)?|enumera|busca|lee(?:me)?|consulta|comprueba)\b|(?:見せて|確認して|一覧にして|調べて|読んで)$/u;
+  const change = /^(?:hide|unhide|restore|delete|remove|cancel|reschedule|accept|decline|rename|send|move|oculta|restaura|vuelve a mostrar(?:l[oa])?|elimina|borra|cancela|reprograma|acepta|rechaza|renombra|envia|mueve)\b|(?:非表示にして|再表示して|削除して|移動して|中止して|承諾して|辞退して|送信して)$/u;
+  const parts = clause.split(/\s+(?:and(?: then)?|then|or|y(?: luego)?|luego|o)\s+|[.!?。]\s*|(?<=して|んで)(?:から|その後)?\s*(?=次に|それ|この|その|別の|非表示|再表示)/u);
+  if (parts.length === 1) return false;
+  const commands = parts.map(part => part.trim().replace(/^(?:please |por favor |次に)/u, ''));
+  return commands.filter(part => change.test(part)).length > 1 ||
+    commands.some(part => change.test(part)) && commands.some(part => inspect.test(part));
+}
+
 export function inspection(text: string) {
   // A change verb inside a question, a reported event, or a prohibition
   // describes the subject of an inquiry. Never treat it as an imperative.
@@ -41,6 +54,15 @@ export function inspection(text: string) {
 // Separate non-delivery from a positive drafting or preview instruction.
 function suspended(text: string, evidence: Evidence) {
   const clause = requestClause(text);
+  // Preserving visibility is a request for no transition. A chat can
+  // be described as hidden without asking to hide or restore it.
+  if (evidence.keys.has('chat') &&
+      (/^(?:leave|keep|deja|manten)\b.*\b(?:invisible|visible|hidden|ocult[oa])\b|(?:非表示|表示|そ)のまま/u.test(clause))) return true;
+  // Postponing a decision or withholding a response is not a request
+  // for a lookup of the item mentioned in that instruction.
+  if (/^(?:defer|postpone|aplaza|pospon|retrasa) (?:(?:the|el|la) )?(?:decision|change|action|cambio|accion|envio|respuesta|sending|renaming|changing|replying)\b|(?:まで|当面).*(?:保留|せず|見送)/u.test(clause) ||
+      /^(?:leave|keep|deja|manten)\b.*(?:\bunanswered\b|\bpara (?:despues|mas tarde)\b|\bsin (?:responder|contestar|enviar|cambiar|publicar)\w*\b)/u.test(clause))
+    return true;
   // Denying a request negates its entire complement, even if that
   // complement contains a clear imperative or a delivery instruction.
   // Negation can govern the speaker, a modal, or the request verb.
@@ -69,7 +91,9 @@ function suspended(text: string, evidence: Evidence) {
   if (/(?:^|[.!?。]\s*)(?:wait|stop|espera|alto|un momento)$/.test(clause)) return true;
   const negative = /(?:^|[.!?。]\s*(?:(?:not yet|please|aun|todavia|por ahora) )?)(?:don't|do not|not|never|no|nunca)\b|(?:しないで|さないで|らないで|ないこと)(?:ください)?[。.!]?$/u.test(clause);
   if (!negative || evidence.noDelivery && evidence.directed && !evidence.readOnly) return false;
-  return !/\b(?:show|list|tell me|check|display|busca|muestra|dime|ver|consulta|comprueba)\b|表示|教え|確認|見せ|調べて|検索して/u.test(clause);
+  // Inspection can be a separate positive clause. An object such as
+  // "chat list" or 非表示 is not by itself an instruction to inspect.
+  return !/(?:^|[.!?]\s*|\b(?:but|and|pero|y) )(?:show|list|tell me|check|display|busca|muestra|dime|ver|consulta|comprueba)\b|(?:教え|見せ|調べ|検索し|確認し|表示し)て(?:ください)?(?:[。.!]|$)/u.test(clause);
 }
 
 export function disposition(text: string, evidence: Evidence) {
@@ -93,13 +117,18 @@ export function disposition(text: string, evidence: Evidence) {
   if (has('shared') && has('mail') && /^(?:send|reply|forward|responde|contesta|envia|manda|reenvia)\b|(?:返信|送信|転送)(?:を送|し|して)/u.test(text)) return 'unsupported';
   if (has('excel') && /\b(?:overwrite|sobrescrib\w*)\b|上書き/u.test(text) && /\b(?:all|every|entire|tod[oa]s?|cada)\b|全部|全て|すべて/u.test(text)) return 'unsupported';
   // A hospitality reservation has no calendar or spreadsheet target.
-  if (/\b(?:book|reserv(?:e|a(?:r|me|nos)?))\b.*\b(?:restaurant|restaurante|table for|mesa para)\b|(?:レストラン|飲食店).*予約/u.test(text))
+  if (/\b(?:book|reserv(?:e|a(?:r|me|nos)?))\b.*\b(?:hotel|restaurant|restaurante|table for|mesa para)\b|(?:レストラン|飲食店|ホテル).*予約/u.test(text))
     return 'unsupported';
+  // Saving an existing conversation or creating a channel is not a
+  // post. A connection with messaging rights cannot substitute delivery.
+  if ((has('chat') || has('channel')) && !readOnly &&
+      /^(?:save|store|archive|guarda|archiva)\b|(?:チャット|チャネル).*保存して/u.test(text)) return 'unsupported';
   // A destination folder alone identifies neither the item nor the service.
   if (has('folder') && !['mail', 'files', 'contact', 'sharepoint', 'onenote'].some(has) &&
       /^(?:put|move|place|pon(?:lo|la)?|mueve(?:lo|la)?|mete(?:lo|la)?)\b|フォルダー?に(?:入れ|移)/u.test(text))
     return 'ambiguous';
   if (suspended(text, evidence)) return 'paused';
+  if (competingInstructions(requestClause(text))) return 'compound';
   // Resolve conflicting delivery media before consulting the available
   // rights. Conjunctions and alternatives both lack a single target.
   // An email conversation is a thread, unless chat is separately named.

@@ -342,6 +342,9 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   }
   if (formula?.standalone) return singleRead('excel.functions.' + formula.name);
   const request = intent(text, words);
+  // A precise match for one clause does not resolve a second directive.
+  // Apply this before source-specific reads and draft/send suggestions.
+  if (request.outcome === 'compound') return guidance[lang].clarify;
   if (request.outcome === 'paused') return guidance[lang].paused;
   if (request.outcome === 'unsupported') throw new GraphError('unavailable');
   // Resolve once. Never offer a neighboring function when the requested

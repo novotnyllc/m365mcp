@@ -136,9 +136,9 @@ const verbs = {
   react: 'like heart thumbs_up ハート thumbs_up me_gusta me_encanta いいね reaction emoji reaccionar reacción リアクション 反応',
   unreact: 'unlike',
   forward: 'relay reenviar transferir 転送',
-  disable: 'turn_off switch_off deactivate desactivar inhabilitar apagar 無効に 無効化 オフに 停止し',
+  disable: 'turn_off switch_off deactivate desactivar deshabilitar inhabilitar apagar 無効に 無効化 オフに 停止し',
   hide: 'conceal hide_from ocultar esconder 非表示に 隠して 隠す',
-  unhide: 'restore_visibility show_again bring_back volver_a_mostrar vuelve_a_mostrar mostrar_de_nuevo restaurar 再表示 もう一度表示 表示に戻',
+  unhide: 'restore_visibility bring_back volver_a_mostrar vuelve_a_mostrar mostrar_de_nuevo restaurar 再表示 もう一度表示 表示に戻',
   share: 'compartir 共有し',
 };
 
@@ -307,6 +307,7 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('child') && /subfolder|subcarpeta|サブフォルダ/.test(normalized)) keys.add('folder');
   // The direction of a reporting relationship matters more than the word
   // 'report'. A manager's own reports are not the signed-in user's team.
+  if (keys.has('colleague') && /\breports? (?:directly )?to\b/.test(normalized)) keys.add('direct');
   if (/\b(?:dependen|reportan|responden) (?:directamente )?(?:de|a) mi\b/.test(normalized)) keys.add('direct');
   if (/\b(?:people|persons?|contacts?|personas?|contactos?|colleagues|companeros)\b/.test(normalized) &&
       /\b(?:suggests?|recommends?|sugiere[n]?|recomienda[n]?)\b/.test(normalized)) keys.add('suggestions');
@@ -401,6 +402,11 @@ export function intent(text: string, tokens: string[]) {
       });
     })) acts.add(verb);
   }
+  // An affirmative imperative governs its object. Limit the apparent
+  // state question "incluye" to the interrogative or descriptive form.
+  const insertStep = keys.has('step') && /^incluye (?:un|otro) (?:nuevo )?paso\b/u.test(normalized) &&
+    !/[?¿]/.test(normalized);
+  if (insertStep || keys.has('notebook') && /^abre (?:un |otro )?nuevo\b/u.test(normalized)) acts.add('create');
   // In Japanese the object of a request may contain a verb stem.
   // A sorting rule is not itself a command to move a message.
   if (keys.has('rule') && /仕分け(?:の)?ルール/.test(normalized) && !/移動|移し|仕分けし/.test(normalized))
@@ -412,7 +418,13 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('rule') && /\b(turn|switch)\b.*\boff\b/.test(normalized)) acts.add('disable');
   if (keys.has('folder') && /\b(?:open|abre|abrir)\b.*\b(new|nuev[ao])\b|新しいフォルダー?を/u.test(normalized)) acts.add('create');
   if (keys.has('folder') && keys.has('nested') && acts.has('create')) keys.add('child');
-  if (keys.has('chat') && /\b(?:bring|put|show|make)\b.*\b(?:back|again|visible)\b|\b(?:show|restore) (?:the |my |this )?hidden\b/.test(normalized))
+  // A past state in a relative clause cannot be the requested end state.
+  // Resolve restoration only with evidence of visibility or prior hiding.
+  if (keys.has('chat') && /非表示に(?:した(?!い)|していた|なった)|隠した(?!い)/u.test(normalized)) {
+    acts.delete('hide');
+    if (/(?:(?:元|表示|一覧)に戻(?:して|したい|す)|復元して)(?:ください)?$/u.test(normalized)) acts.add('unhide');
+  }
+  if (keys.has('chat') && /\b(?:bring|put|make)\b.*\b(?:back|visible)\b|\brestore (?:the |my |this )?hidden\b/.test(normalized))
     acts.add('unhide');
   if (!keys.has('flag') && !keys.has('category') && (keys.has('folder') || keys.has('message') && /\b(?:under|into|in|en|dentro)\b/.test(normalized)) && (keys.has('mail') || keys.has('message')) && /\b(put|place|drop|mueve|coloca|pon)\b|入れて|入れたい/.test(normalized)) {
     acts.add('move');
@@ -466,7 +478,7 @@ export function intent(text: string, tokens: string[]) {
   if (keys.has('step') && /\b(?:change|cambiar?) (?:the|this|el|este) (?:step|paso) .+ (?:to|por) .+/.test(normalized)) acts.add('rename');
   if (nameable && nameResult && !acts.has('create')) acts.add('rename');
   if (keys.has('task') && /\bcross\b.*\boff\b|\b(?:tachar|tacha|terminar|termina)\b|完了に|済みに/u.test(normalized)) acts.add('complete');
-  if (keys.has('comment') && keys.has('excel') && /^(?:put|place|pon|coloca)\b/.test(normalized)) acts.add('post');
+  if (keys.has('comment') && (keys.has('excel') || keys.has('planner')) && /^(?:put|place|pon|coloca)\b/.test(normalized)) acts.add('post');
   if (keys.has('onenote') && /\bgive\b.*\b(?:a new|another) (?:section|page|notebook)\b/.test(normalized)) acts.add('create');
   if (keys.has('comment') && /コメント(?:を(?:入れ|付け|残)|し|する)/.test(normalized)) acts.add('post');
   if (keys.has('comment') && (acts.has('create') || /^(?:comment|comenta)\b/.test(normalized))) acts.add('post');
@@ -475,7 +487,9 @@ export function intent(text: string, tokens: string[]) {
       /\b(?:pass|share|comparte|compartir|pasar?|manda)\b|転送|共有して/u.test(normalized)) acts.add('forward');
   if (keys.has('chat') || keys.has('channel')) {
     if (/^message (?!from\b|in\b|with\b|about\b|to\b)[a-z]+ (?:in|on|via|using)\b/.test(normalized)) acts.add('post');
-    if (acts.has('send') || acts.has('create')) acts.add('post');
+    // Creating a chat or channel does not imply sending a message there.
+    if (acts.has('send') || acts.has('create') && (keys.has('message') || keys.has('post') ||
+        /\b(?:write|compose|escribe|redacta)\b|書いて/u.test(normalized))) acts.add('post');
   }
   // Separate addressing a message from preparing an unsent reply.
   if (!noDelivery && !keys.has('draft') && !keys.has('reply') &&
@@ -496,7 +510,7 @@ export function intent(text: string, tokens: string[]) {
   if (/\b(?:this|that|the|a|channel|chat|teams|my|last|previous) post\b/.test(normalized) && !/\b(?:publish|announce|send|write)\b/.test(normalized)) acts.delete('post');
   if (/\b(?:this|that|the|a|channel|my|last|previous) reply\b/.test(normalized) && !acts.has('create')) acts.delete('reply');
   if (!acts.has('unreact') && /\b(?:my|the|a|this|that) reaction\b/.test(normalized) && !acts.has('create')) acts.delete('react');
-  const stateQuestion = /^(?:[¿]?(?:tiene[n]?|hay|esta[n]?|existe|tengo|es|fue|se puede|tendria|trae|incluye|has|are|can we|does|do i|is there|could i|would i)\b)|(?:ある|ついてる|済み|完了|有効|です|ます|された|設定中)[?？]?$|(?:あるか|なのか|できるか|付いてい|か確認|か教え)/u.test(normalized);
+  const stateQuestion = !insertStep && /^(?:[¿]?(?:tiene[n]?|hay|esta[n]?|existe|tengo|es|fue|se puede|tendria|trae|incluye|has|are|can we|does|do i|is there|could i|would i)\b)|(?:ある|ついてる|済み|完了|有効|です|ます|された|設定中)[?？]?$|(?:あるか|なのか|できるか|付いてい|か確認|か教え)/u.test(normalized);
   // State transitions carry a result value (e.g. checked, hidden or
   // 100%). A question about that state must stay in the read branch.
   const transition = /\b(?:apply|give|set|mark|tick|put|make|turn|switch|change|leave|raise|asigna|pon|coloca|deja|marca|sube|ajusta|establece|cambia)\b|設定|変え|変更|にして|にする|付けて|立てて/u.test(normalized);
@@ -526,10 +540,17 @@ export function intent(text: string, tokens: string[]) {
   }
   // Inspection governs the embedded verb ("verify ... disabled").
   // Ticking a checklist step has a distinct imperative sense of "check".
-  const retrieval = /^(?:look for|look up|retrieve|fetch|pull up|recupera|obten|revisa|consulta)\b/.test(normalized) &&
+  // Spanish pasar + indirect object is a retrieval verb for a
+  // collection or artifact. Moving a meeting needs a destination time.
+  const handoff = /^(?:pasa|trae|da)(?:me|nos) (?:la |el |los |las |una? )?(?:lista|listado|grabacion(?:es)?|transcripcion(?:es)?|informes?|horas|detalles|mensajes?|correos?)\b/u.test(normalized);
+  const retrieval = handoff || /^(?:look for|look up|retrieve|fetch|pull up|recupera|obten|revisa|consulta)\b/.test(normalized) &&
     !(keys.has('mail') && acts.has('recall') || keys.has('draft') && acts.has('edit'));
+  // The change contract takes one step. Inspecting a collection must
+  // never bind the whole checklist to a single-step transition.
+  const stepCollection = keys.has('step') && /\b(?:steps|subtasks|pasos|subtareas)\b|ステップ一覧/.test(normalized);
   const inspectObject = retrieval || /^(?:identify|find out|verify|inspect|look at|comprueba|averigua|verifica|consulta|mira)\b/u.test(normalized) ||
-    /^check\b/.test(normalized) && !keys.has('step') && !(keys.has('task') && /\boff\b/.test(normalized));
+    /^check\b/.test(normalized) && (!keys.has('step') || stepCollection ||
+      /\bchecklist\b/.test(normalized) && !/\b(?:step|entry|item)\b/.test(normalized)) && !/\boff\b/.test(normalized);
   const readContent = !acts.has('unhide') && /(?:並べて|列挙して|一覧(?:にし(?:て|たい)|で|表示して)|探して|検索して|抽出して|読んで|読ませて|読み上げ(?:て|たい)?|表示して|教えて|見せて|調べて|確認して)(?:ください|下さい|ほしい)?[。.!]?$/.test(normalized);
   const inspection = readContent || inspectObject || /^(?:check|see|determine|confirm|revisa)\s+(?:whether|if|that|si|que|el estado)\b|か(?:どうか|知りたい|確認|調べ)/u.test(normalized);
   const stateTime = /(?:作成|変更|チェック|更新|削除|追加|完了)(?:した|された)?(?:日|日時|時間|時刻)|(?:はいつ|いつ.*(?:した|された))/u.test(normalized);
@@ -574,11 +595,14 @@ export function intent(text: string, tokens: string[]) {
       }
     }
   }
-  if (readOnly && !(acts.has('unhide') && /^show\b/.test(normalized) && !inquiry)) acts.clear();
+  if (readOnly) acts.clear();
   // A request for a specific change should never fall back to a nearby read.
   // Some verbs also describe state or inspection (check, complete, like).
   const virtualEvent = keys.has('webinar') || keys.has('townhall');
-  const calendarAction = keys.has('room') ? undefined : calendarIntent(normalized, acts, readOnly, virtualEvent);
+  // A recording, transcript or attendance report belongs to a meeting
+  // but deleting or moving it is never a change to the meeting itself.
+  const artifact = keys.has('recording') || keys.has('transcript') || keys.has('attendance') && keys.has('report');
+  const calendarAction = artifact || keys.has('room') ? undefined : calendarIntent(normalized, acts, readOnly, virtualEvent);
   // A non-default calendar has its own consent and identity. Do not
   // substitute a default calendar when the requested owner is absent.
   const otherCalendar = (keys.has('calendar') && keys.has('named')) || /\b(?:(?:other|another|secondary|additional|named|non-default) calendar|otro calendario|calendario (?:secundario|adicional))\b|(?:別の|他の|既定以外の)(?:予定表|カレンダー)/u.test(normalized);
@@ -615,7 +639,7 @@ export function intent(text: string, tokens: string[]) {
   // Both quotes and naming clauses mask titles. After identifying a
   // calendar command, use original nouns only to veto a conflicting target.
   const targets = calendarAction && normalized !== original ? dimensions(original) : keys;
-  const outcome = calendarAction === 'statement' ? 'paused' :
+  const outcome = (artifact || stepCollection && acts.has('check')) && directed ? 'unsupported' : calendarAction === 'statement' ? 'paused' :
     draftConflict || calendarAction === 'conflict' || calendarAction && (targets.has('webinar') || targets.has('townhall')) ? 'ambiguous' :
     disposition(policyRequest, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
   return { keys, acts, outcome, draftVariant, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
@@ -691,7 +715,7 @@ export function changeIntent(query: Intent, id: string, contextMatched = false) 
   const { keys: nouns, acts } = query;
   // A matching noun or an enabled right cannot supply missing action evidence.
   if (!query.directed) return false;
-  if (query.outcome !== 'normal' && !(acts.has('unhide') && query.outcome === 'inspect')) return false;
+  if (query.outcome !== 'normal') return false;
   if (query.document || id.endsWith('InRoot') || source === 'excel') return query.document === id;
   if (query.calendar === 'standalone') return id === 'meetings.online.create';
   if (query.calendar) return source === 'calendar' && id.slice('calendar.'.length) === query.calendar;

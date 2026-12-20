@@ -31,6 +31,13 @@ for (const [kind, cases] of [
     ["I can't attend the meeting", "No puedo asistir a la reunión", "会議に参加できない"],
     ["I might attend the meeting", "Quizás asista a la reunión", "会議の出欠は未定"],
   ]],
+  ["held transitions", [
+    ["Keep the Teams chat hidden", "Deja el chat de Teams oculto por ahora", "非表示のTeamsチャットはそのままにして"],
+    ["Do not restore a chat in Teams", "No vuelvas a mostrar mi chat de Teams", "Teamsチャットを再表示しないで"],
+    ["Don't postpone the meeting", "No aplaces la reunión", "会議を延期しないで"],
+    ["Do not add a step in To Do", "No añadas un paso a la tarea de To Do", "To Doのタスクにステップを追加しないで"],
+    ["Postpone the decision about the invitation", "Aplaza la decisión sobre la invitación", "会議の招待は明日まで保留して"],
+  ]],
   ["negated requests", [
     ["I'm not asking you to send an email", "No te pido que mandes un correo", "メール送信の依頼ではありません"],
     ["I didn't ask you to accept the invitation", "No he pedido que aceptes la invitación", "招待の承諾をお願いしていません"],
@@ -205,10 +212,14 @@ for (const [kind, examples] of [
   }
 });
 
-test("compose, edit and book require their own action even when only the sibling is enabled", async () => {
+test("specific changes require their own action even when only the sibling is enabled", async () => {
   for (const [op, ...examples] of [
     ["mail.createDraft", "Create a fresh draft about the route change", "Redacta un nuevo borrador sobre el cambio de tarifa. Ya veré la fecha.", "プラン変更のお知らせを下書きとして保存して"],
     ["mail.editDraft", "Edit the draft about the policy change", "Corrige el borrador sobre el cambio de tarifa", "価格変更のお知らせの下書きを修正して"],
+    ["teams.unhideChat", "Restore my hidden Teams chat", "Vuelve a mostrar este chat oculto", "Teamsの隠したチャットを復元して"],
+    ["tasks.todo.addStep", "Add a step to the To Do task", "Incluye otro paso en la tarea de To Do", "To Doのタスクにステップを追加して"],
+    ["tasks.planner.postComment", "Make a comment on this Planner task", "Coloca un comentario en mi tarea de Planner", "Plannerタスクにコメントを投稿して"],
+    ["onenote.createNotebook", "Create a notebook in OneNote", "Abre un nuevo bloc de OneNote", "OneNoteのノートブックを新規作成して"],
     ["calendar.appointment", "Please book a private appointment on Friday", "Resérvanos una cita personal el jueves", "金曜に個人の予定を入れて"],
   ]) for (const mode of ["on", "off", "hidden"]) {
     const session = discovery(mode, undefined, op);
@@ -227,6 +238,10 @@ test("compound messages, unspecified destinations and unsupported projections do
     for (const task of ["Di que no a la reunión avisando a Marta", "Responde que sí a la invitación en nombre del equipo", "Di que sí a la reunión para avisar a Carlos"])
       assert.equal(await session.call(tool, { task, locale: "es" }), header + clarify[1], task);
     for (const examples of [
+      ["List the OneNote notebooks from the Microsoft 365 group and delete them", "Lista los blocs del grupo de Microsoft 365 y elimina el seleccionado", "Microsoft 365グループのOneNoteノートブックを確認してそのノートブックを削除して"],
+      ["Read the Teams chat then hide it", "Lee el chat de Teams y oculta ese chat", "Teamsチャットを確認してから非表示にして"],
+      ["Hide the chat and restore it", "Oculta el chat y vuelve a mostrarlo", "チャットを非表示にしてから再表示して"],
+      ["Read the meeting transcript and cancel the meeting", "Lee la transcripción de la reunión y cancela la reunión", "会議の録画を確認してその会議を中止して"],
       ["Write a new draft and update my existing draft", "Guarda un borrador nuevo y edita el anterior", "新しい下書きを保存して既存の下書きも修正して"],
       ["Move it into another folder", "Mételo en esa carpeta", "別のフォルダに移して"],
       ["Who hosts this webinar?", "¿Quién organiza el seminario web?", "このウェビナーは誰が主催？"],
