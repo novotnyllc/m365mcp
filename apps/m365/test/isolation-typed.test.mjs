@@ -247,6 +247,12 @@ const rows = {
   "/calendar/events": [{ id: "HiddenEvent", subject: "Breakfast", start: event, end: event, type: "singleInstance",
     isAllDay: false, isCancelled: false }],
   "/contacts": [contact], "/contacts/HiddenContact": { ...contact, jobTitle: "Sales", emailAddresses: [], businessPhones: [], mobilePhone: null },
+  "/todo/lists/HiddenList/tasks/HiddenTask/linkedResources": [
+    { id: "HiddenLink", displayName: "https://HiddenLabel.invalid", applicationName: "Docs", webUrl: "HiddenUrl" },
+  ],
+  "/todo/lists/HiddenList/tasks/HiddenTask/linkedResources/HiddenLink": {
+    id: "HiddenLink", displayName: "Meeting notes", applicationName: "<b>HiddenApp</b>", externalId: "HiddenId",
+  },
   "/todo/lists": [list], "/todo/lists/HiddenList": list, "/todo/lists/HiddenList/tasks": [item],
   "/todo/lists/HiddenList/tasks/HiddenTask": { ...item, startDateTime: null, completedDateTime: null, isReminderOn: false },
 };
@@ -327,6 +333,18 @@ test("the disposable interpreter matches direct projected pages, including seale
   await compare("tasks.todo.list", { todoListId });
   const todoTaskId = await compare("tasks.todo.tasks", { todoListId });
   await compare("tasks.todo.task", { todoListId, todoTaskId });
+  const linked = await run(["tasks.todo.references", "tasks.todo.reference"], `
+    const args = ${JSON.stringify({ todoListId, todoTaskId })};
+    const page = await read("tasks.todo.references", args);
+    const detail = await read("tasks.todo.reference", { ...args, referenceId: page.items[0].id });
+    return {data:[page.items[0], detail.items[0]]};`);
+  assert.deepEqual(linked.coverage, { calls: 2, complete: true });
+  const referenceId = linked.data[0].id;
+  assert.match(referenceId, /^ref_/);
+  assert.deepEqual(linked.data, [
+    { id: referenceId, displayName: null, applicationName: "Docs" },
+    { id: referenceId, displayName: "Meeting notes", applicationName: null },
+  ]);
   for (const op of ["teams.presence", "sharepoint.sites.root", "onenote.notebooks", "calendar.availability.schedule",
     "mail.categories.list", "files.drives.list"]) await compare(op, selected.find(c => c.right.id === op).operation.example);
   await compare("meetings.online.find", { joinMeetingId: "12345678" });

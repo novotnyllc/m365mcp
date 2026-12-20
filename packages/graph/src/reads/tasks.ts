@@ -292,7 +292,7 @@ export const reads: readonly ReadContract[] = [
     terms: "step checklist completion time paso lista de comprobación ステップ チェック 時刻",
   }),
   defineRead({
-    ...todo, ...inTodoTask, revision: "2", op: "tasks.todo.references",
+    ...todo, ...inTodoTask, revision: "3", op: "tasks.todo.references",
     operationId: "me.todo.lists.tasks.ListLinkedResources", documentation: "todotask-list-linkedresources",
     path: "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}/linkedResources",
     fields: reference, produces: { field: "id", kind: "tasks.todo.reference" },
@@ -302,7 +302,7 @@ export const reads: readonly ReadContract[] = [
   }),
   defineRead({
     ...todo, ...todoChild("referenceId", "linkedResource-id", "tasks.todo.reference", "tasks.todo.references"),
-    op: "tasks.todo.reference", operationId: "me.todo.lists.tasks.GetLinkedResources", documentation: "linkedresource-get",
+    revision: "2", op: "tasks.todo.reference", operationId: "me.todo.lists.tasks.GetLinkedResources", documentation: "linkedresource-get",
     path: todoTaskPath + "/linkedResources/{linkedResource-id}", paging: "single", fields: reference,
     label: { en: "Check a To Do reference", es: "Consultar una referencia de To Do", ja: "To Do の参照を確認" },
     description: "Read the current label and app of one To Do reference. The destination and external ID stay hidden.",
