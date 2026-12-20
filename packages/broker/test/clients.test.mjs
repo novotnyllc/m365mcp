@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { screen } from '../src/screen.ts';
 import { digest } from '../src/clients.ts';
 import { Vault } from '../src/state.ts';
 import { Signals } from '../src/signals.ts';
@@ -152,7 +153,9 @@ test('SF5 legacy single-client grants remain pinned and carry no authority into 
   assert.equal(vault.token(digest(fresh.refresh_token)), undefined);
   assert.notEqual(next.frozen[0][1], family.frozen[0][1]);
   delete family.clientId;
-  family.policy = 'single-client';
+  const contracts = f.rights.map(({ id, revision, effect, limits, mode, scopes }) =>
+    [id, digest(JSON.stringify([revision, effect, limits, mode, scopes, f.options.baseScopes]))]);
+  family.policy = digest(JSON.stringify([f.policy, contracts]));
   vault.put('family', family.lineage, family, family);
   f.restart();
   assert.equal(vault.read('family', family.lineage).clientId, codex);
@@ -163,4 +166,95 @@ test('SF5 legacy single-client grants remain pinned and carry no authority into 
   f.restart();
   assert.equal((await f.call(fresh.access_token)).status, 401);
   assert.equal(vault.read('family', next.lineage), undefined);
+});
+
+test('SF1 no implicit client for protected progress, absent request IDs or unrecognized family versions', async t => {
+  const f = fixture(t);
+  for (const stage of ['start', 'choices', 'review', 'confirm', 'outcome']) {
+    assert.throws(() => screen({ stage, name: 'Sample', title: 'Sample', content: '' }));
+  }
+  const query = new URLSearchParams(auth);
+  query.delete('client_id');
+  assert.equal((await f.broker.fetch(new Request(issuer + '/authorize?' + query))).status, 400);
+  const pair = await f.connect();
+  const vault = new Vault(f.db, f.env, f.options.audience, new Signals(f.db));
+  const family = vault.read('family', vault.token(digest(pair.access_token)).lineage);
+  delete family.clientId;
+  family.policy = 'other-policy';
+  vault.put('family', family.lineage, family, family);
+  f.restart();
+  assert.equal(vault.read('family', family.lineage), undefined);
+  assert.equal((await f.refresh(pair.refresh_token)).status, 400);
+});
+
+test('SF1 duration and local operator warning appear only for Connection check in every locale', async t => {
+  const f = fixture(t);
+  for (const [language, startCopy, reviewCopy] of [
+    ['en', 'Only continue if you started this check.', 'Renewal cannot extend the two-hour limit.'],
+    ['es', 'Continúa solo si iniciaste esta comprobación.', 'La renovación no amplía el límite de dos horas.'],
+    ['ja', 'ご自身で接続確認を開始した場合のみ続行してください。', '更新しても最長 2 時間の制限は延長されません。'],
+  ]) {
+    const headers = { 'Accept-Language': language };
+    for (const client_id of [codex, check]) {
+      const start = await f.broker.fetch(new Request(issuer + '/authorize?' + new URLSearchParams({ ...auth, client_id }), { headers }));
+      const intro = await start.clone().text();
+      assert.equal(intro.includes('<p class="warning">' + startCopy), client_id === check);
+      const choices = await f.broker.fetch(f.callback(await f.consent(start)));
+      const review = await f.consent(choices, ['read'], 'allow', headers);
+      assert.equal((await review.text()).includes(reviewCopy), client_id === check);
+    }
+  }
+});
+
+test('SF5 Connection check expires exactly two hours after exchange despite rotation and restart', async t => {
+  const f = fixture(t);
+  const hour = 3_600_000;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const code = await checkCode(f);
+  now += 30_000;
+  const cutoff = now + 2 * hour;
+  const first = await (await f.exchange(code, native)).json();
+  const standard = await f.connect();
+  const vault = new Vault(f.db, f.env, f.options.audience, new Signals(f.db));
+  const { lineage } = await (await f.call(first.access_token)).json();
+  const normalId = (await (await f.call(standard.access_token)).json()).lineage;
+  const normal = vault.read('family', normalId);
+  assert.equal(normal.absolute, now + 90 * 24 * hour);
+  assert.equal(normal.expires, now + 30 * 24 * hour);
+  const inspect = () => {
+    const family = vault.read('family', lineage);
+    assert.equal(family.clientId, check);
+    assert.equal(family.absolute, cutoff);
+    assert.equal(family.expires, cutoff);
+    const tokens = f.db.sql.exec('SELECT kind,expires FROM broker_tokens WHERE lineage=?', lineage);
+    assert.ok(tokens.some(row => row.kind === 'refresh'));
+    assert.ok(tokens.every(row => row.kind === 'access' ? row.expires <= cutoff : row.expires === cutoff));
+  };
+  inspect();
+  now += hour;
+  const second = await (await f.refresh(first.refresh_token, native)).json();
+  assert.equal(second.expires_in, 900);
+  f.restart();
+  inspect();
+  now = cutoff - 25_000;
+  const final = await (await f.refresh(second.refresh_token, native)).json();
+  assert.equal(final.expires_in, 25);
+  inspect();
+  await f.db.deleteAlarm();
+  await f.broker.alarm();
+  assert.equal(await f.db.getAlarm(), cutoff);
+  now = cutoff - 1;
+  assert.equal((await f.call(final.access_token)).status, 200);
+  now = cutoff;
+  assert.equal((await f.call(final.access_token)).status, 401);
+  const before = f.upstream.calls.length;
+  assert.equal((await f.refresh(final.refresh_token, native)).status, 400);
+  assert.equal(f.upstream.calls.length, before);
+  await f.broker.alarm();
+  assert.equal(f.db.sql.exec('SELECT * FROM broker_records WHERE lineage=?', lineage).length, 0);
+  assert.equal(f.db.sql.exec('SELECT * FROM broker_tokens WHERE lineage=?', lineage).length, 0);
+  f.restart();
+  assert.equal((await f.refresh(final.refresh_token, native)).status, 400);
+  assert.equal((await f.refresh(standard.refresh_token)).status, 200);
 });
