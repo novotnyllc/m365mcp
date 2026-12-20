@@ -12,7 +12,7 @@ npm test
 npm run build
 ```
 
-The build performs Wrangler dry runs and writes `dist/workers/m365/index.js`. It contacts no account.
+The build performs a Wrangler dry run and writes only `dist/workers/m365/index.js`. It contacts no account and compiles no interpreter.
 
 ## Configure
 

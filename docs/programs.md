@@ -29,6 +29,6 @@ A program can read anything the connection's scopes allow, so returned data can 
 
 ## Enable
 
-Enabling is a build-time change. The entry point in [apps/m365/src/index.ts](../apps/m365/src/index.ts) must construct the program runner and pass it to the application. The default entry point does not, so the production bundle imports no interpreter or loader code. The build also needs a Worker Loader binding and a monthly limit. Qualify the deployed runtime with synthetic data first. Local tests cannot show how the deployed platform enforces CPU limits or isolation. Return to the default entry point to remove the feature.
+Enabling is a build-time change. The entry point in [apps/m365/src/index.ts](../apps/m365/src/index.ts) must construct the program runner and pass it to the application. The default entry point does not, so the production bundle imports no interpreter or loader code. After that change, run `node scripts/guest.mjs` before `npm run build` to compile the guest and the metered interpreter. The deployment also needs a Worker Loader binding and a monthly limit. Qualify the deployed runtime with synthetic data first. Local tests cannot show how the deployed platform enforces CPU limits or isolation. Return to the default entry point to remove the feature.
 
 The interpreter build pins the QuickJS binary by SHA-256 digest and adds the instruction counter. Licenses are in the [third-party notices](../THIRD-PARTY-NOTICES.md).

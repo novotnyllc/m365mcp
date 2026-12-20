@@ -126,11 +126,11 @@ The repository contains no third-party package source. `npm run build` bundles t
 
 | Package | Version | License | Bundled into |
 | --- | --- | --- | --- |
-| [`jose`](https://registry.npmjs.org/jose/-/jose-6.3.1.tgz) | 6.3.1 | MIT | All three Workers |
+| [`jose`](https://registry.npmjs.org/jose/-/jose-6.3.1.tgz) | 6.3.1 | MIT | Productivity Connector and the optional example |
 | [`zod`](https://registry.npmjs.org/zod/-/zod-4.6.7.tgz) | 4.6.7 | MIT | Productivity Connector |
 | [`@modelcontextprotocol/sdk`](https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.32.3.tgz) | 1.32.3 | MIT | Productivity Connector |
 
-The QuickJS packages above are bundled only into a build that enables the optional guest. The private Scope Ferry sample and its synthetic backend bundle only `jose`.
+The QuickJS packages above are bundled only into a build that enables the optional guest. The optional [starter template](examples/entra-mcp/README.md) is built separately and bundles only `jose`.
 
 ### jose 6.3.1
 
@@ -222,6 +222,7 @@ Use Node 26 from a clean checkout. These commands need no account or credentials
 
 ```sh
 npm ci --ignore-scripts
+node scripts/guest.mjs
 npm run build
 shasum -a 256 node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm apps/m365/dist/quickjs.wasm
 node --test scripts/meter-quickjs.test.mjs scripts/verify-quickjs.test.mjs scripts/guest.test.mjs

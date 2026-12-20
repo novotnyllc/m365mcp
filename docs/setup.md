@@ -17,7 +17,7 @@ Define a helper with your own values. GUIDs are lowercase. The origin is an HTTP
 ```sh
 setup_m365() {
   node scripts/setup-entra.ts --subscription "$SUBSCRIPTION" --tenant "$TENANT" --operator "$OPERATOR_OID" \
-    --kind m365 --name "Productivity Connector" --origin "$ORIGIN" "$@"
+    --name "Productivity Connector" --origin "$ORIGIN" "$@"
 }
 ```
 
@@ -59,7 +59,7 @@ The administrator opens the link, checks the directory, the application and the 
 
 ```sh
 node scripts/setup-entra.ts --subscription "$SUBSCRIPTION" --tenant "$TENANT" --operator "$OPERATOR_OID" \
-  --kind m365 --client-id "$CLIENT_ID" --origin "$ORIGIN" --verify-consent --consent tenant
+  --client-id "$CLIENT_ID" --origin "$ORIGIN" --verify-consent --consent tenant
 ```
 
 Add `--show-tenant-label` in an interactive terminal to print the organization's display name for the policy. Consent in a customer tenant is separate from the home registration. Verify each tenant on its own.
