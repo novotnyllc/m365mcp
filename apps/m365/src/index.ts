@@ -27,7 +27,7 @@ export class M365Broker extends DurableObject<Env> {
     const pages = cursors(sql, keys);
     const mail = new MailReader(grant => pages.store(grant, "mail"), sql);
     const changes = effects(sql, keys, mail, [], signals);
-    const runtime = programs(ctx.storage, env, mail, guestModules);
+    const runtime = programs(ctx.storage, env, mail, guestModules, signals);
     this.#broker = new Broker(ctx.storage, env, {
       signals, name: serverInfo.title, subtitle, startSummary,
       audience, baseScopes, renderChoices, choiceAssets, describeChoice, review,
