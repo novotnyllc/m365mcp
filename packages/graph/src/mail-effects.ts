@@ -15,6 +15,7 @@ export const effectRoutes = [
   { method: "GET", version: "v1.0", path: "/me/mailFolders/{mailFolder-id}", operationId: "me.GetMailFolders" },
 ] as const;
 const [move, create, reply, edit, send, folder] = effectRoutes;
+const base64Id = /^[A-Za-z0-9+/_-]{1,512}={0,2}$/;
 const groups = ["to", "cc", "bcc"] as const;
 type People = Record<typeof groups[number], string[]>;
 type Field = { label: string; value: string };
@@ -124,7 +125,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
     resource.searchParams.set("$select", select);
     return grant.dispatch(op, bearer => {
       const controller = new AbortController();
-      const wire = request(resource, bearer, controller, undefined, select.endsWith(",body"));
+      const wire = request(resource, bearer, controller, undefined, select.split(",").includes("body"));
       return reader.prepareMail(grant, controller, async throttle => {
         const data = await graphObject(await once(wire, throttle), 200);
         verified(data.id === target && !Object.hasOwn(data, "@odata.nextLink"));
@@ -150,7 +151,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       fields.push(...recipientFields(list), { label: "Subject", value: subject }, { label: "Plain text", value: body });
       const message = { subject, body: { contentType: "Text", content: body }, ...recipientBody(action.args) };
       if (action.op === "mail.send") return finish("Send new message", send, { message });
-      return finish("Create unsent draft", create, message, data => matches(data, list));
+      return finish("Create unsent draft", create, message, data => data.subject === subject && matches(data, list));
     }
 
     const target = action.args.id;
@@ -158,7 +159,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       action.op === "mail.createReply" ? "from,replyTo,conversationId" :
         "toRecipients,ccRecipients,bccRecipients" + (action.args.body ? ",body" : "");
     const current = await inspect(detail, target, "id,changeKey,isDraft,subject," + select);
-    verified(typeof current.changeKey === "string" && /^[A-Za-z0-9+/_-]{1,512}={0,2}$/.test(current.changeKey) &&
+    verified(typeof current.changeKey === "string" && base64Id.test(current.changeKey) &&
       typeof current.isDraft === "boolean" && (current.subject === null ||
       typeof current.subject === "string" && current.subject.isWellFormed()));
     changeKey = current.changeKey;
@@ -169,13 +170,14 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       verified(typeof current.parentFolderId === "string" && id.test(current.parentFolderId) && current.parentFolderId !== destinationId);
       const destination = await inspect(folder, destinationId, "id,displayName");
       verified(typeof destination.displayName === "string" && destination.displayName.isWellFormed() && destination.displayName.trim());
-      fields.push({ label: "Source folder ID", value: current.parentFolderId },
+      fields.push({ label: "Draft", value: current.isDraft ? "Yes" : "No" },
+        { label: "Source folder ID", value: current.parentFolderId },
         { label: "Destination folder", value: destination.displayName }, { label: "Destination ID", value: destinationId });
       return finish("Move message", move, { destinationId }, data =>
-        data.parentFolderId === destinationId && data.isDraft === current.isDraft);
+        data.id !== target && data.parentFolderId === destinationId && data.isDraft === current.isDraft);
     }
     if (action.op === "mail.createReply") {
-      verified(!current.isDraft && typeof current.conversationId === "string" && /^[A-Za-z0-9+/_-]{1,512}={0,2}$/.test(current.conversationId));
+      verified(!current.isDraft && typeof current.conversationId === "string" && base64Id.test(current.conversationId));
       const replyTo = recipients(current.replyTo);
       const list = { to: replyTo.length ? replyTo : recipients([current.from]), cc: [], bcc: [] };
       const { body } = action.args;
@@ -195,27 +197,34 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       fields.push({ label: "New subject", value: subject });
       patch.subject = subject;
     }
+    let updatedBody: { contentType: string; content: string } | undefined;
     if (body) {
       const { contentType, content, source } = editBody(current.body, body);
       fields.push({ label: "Find", value: body.find }, { label: "Replace with", value: body.replace },
         { label: "Current " + contentType, value: source }, { label: "New " + contentType, value: content });
-      patch.body = { contentType, content };
+      updatedBody = { contentType, content };
+      patch.body = updatedBody;
     }
     fields.push({ label: "Concurrent edits", value:
       "Outlook cannot be locked. A simultaneous or unsynced save to the same field may be lost after the final version check." });
     return finish("Edit existing draft in place", edit, patch, data => data.id === target && matches(data, after) &&
-      typeof data.changeKey === "string" && data.changeKey.length > 0 && data.changeKey !== changeKey &&
-      (subject === undefined || data.subject === subject));
+      typeof data.changeKey === "string" && base64Id.test(data.changeKey) && data.changeKey !== changeKey &&
+      data.subject === (subject ?? current.subject) &&
+      (!updatedBody || object(data.body) && data.body.contentType === updatedBody.contentType && data.body.content === updatedBody.content));
   }
 
   function prepare(approved: MailReview, bearer: string) {
     const step = state;
     state = undefined;
+    grant.recheck();
     if (!step || JSON.stringify(approved) !== step.review) throw new GraphError("unavailable");
     const controller = new AbortController();
     const wire = request(url(step.route, lock), bearer, controller, step);
     return reader.prepareMail(grant, controller, throttle => outcome(wire, step, throttle));
   }
 
-  return { right: op, transportRevision: JSON.stringify([1, effectRoutes, detail]), args: structuredClone(action.args), lock, review, prepare };
+  return {
+    right: op, transportRevision: JSON.stringify([1, effectRoutes, detail]),
+    args: structuredClone(action.args), lock, review, prepare,
+  };
 }

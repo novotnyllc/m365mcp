@@ -7,6 +7,7 @@ function editable(node: Tree.TextNode) {
     if (!/^(html|body|div|p|span|b|strong|em|i|u|font|li|ul|ol|table|tbody|tr|td|h[1-6])$/.test(parent.tagName)) return false;
     for (const { name, value } of parent.attrs) {
       if (/^(hidden|inert|aria-hidden|contenteditable)$/.test(name)) return false;
+      if (name === "style" && /transparent/i.test(value)) return false;
       if (name === "style" && !value.split(";").every(rule =>
         !rule.trim() || /^\s*(font-family|font-weight|font-style|color|text-align|margin)\s*:[\w\s#.,'"-]+$/i.test(rule) ||
         /^\s*font-size\s*:\s*[1-9]\d*(\.\d+)?(px|pt)\s*$/i.test(rule))) return false;
@@ -24,14 +25,15 @@ function htmlSpan(source: string, start: number, end: number) {
     },
   });
   const pending: Tree.Node[] = [document];
+  const find = source.slice(start, end);
   let found = false;
   for (let node = pending.pop(); node; node = pending.pop()) {
     if ("tagName" in node && /^(style|link)$/.test(node.tagName)) return false;
     if ("childNodes" in node) pending.push(...node.childNodes);
     const loc = node.sourceCodeLocation;
-    if ("value" in node && loc && loc.startOffset <= start && loc.endOffset >= end) {
+    if ("value" in node && node.value.includes(find)) {
       // HTML decoding and parser error recovery can make source offsets ambiguous.
-      if (found || !editable(node) || node.value.includes("&") ||
+      if (found || !loc || loc.startOffset > start || loc.endOffset < end || !editable(node) || /[<&]/.test(node.value) ||
           node.value !== source.slice(loc.startOffset, loc.endOffset)) return false;
       found = true;
     }
