@@ -457,8 +457,6 @@ export const actionResolutions: readonly Resolution[] = [
   },
 ];
 
-export const resolutions: readonly Resolution[] = [...mailboxResolutions, ...actionResolutions];
-
 function disableProof(): Resolution {
   const { operationId: sourceId, id: transportId, ...patch } = disableRule.transport;
   const [check] = disableRule.preflights;
@@ -483,3 +481,5 @@ export const sharedResolutions: readonly Resolution[] = [
   ...select("mail.shared.message", sharedProof + "/messages/{}",
     "Check the exact member, Inbox and listed message. A message attachment indicator does not grant access to attachments."),
 ];
+
+export const resolutions: readonly Resolution[] = [...mailboxResolutions, ...actionResolutions, ruleResolution];
