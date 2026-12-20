@@ -3,10 +3,10 @@ import test from "node:test";
 import { defineChange } from "../../packages/graph/src/change.ts";
 import { area } from "./areas/tasks.ts";
 import { families, type Source } from "./families.ts";
-import { resolveSources, trustedChanges, verifyCoverage, type PreflightProof, type Resolution } from "./resolution.ts";
+import { resolveSources, trustedChanges, verifyCoverage, type PreflightProof, type Resolution, type SiblingProof } from "./resolution.ts";
 
 const path = "/planner/tasks/{plannerTask-id}";
-const entry = defineChange({
+const spec = {
   op: "tasks.rename", source: "Planner", topic: "tasks.planner", terms: "rename",
   label: { en: "Rename", es: "Renombrar", ja: "名前の変更" }, description: "Rename a task.",
   revision: "1", scope: "Tasks.ReadWrite", target: "planner", version: "v1.0", path,
@@ -15,7 +15,8 @@ const entry = defineChange({
   ids: { "plannerTask-id": "task" }, consumes: { task: { kind: "task", from: ["tasks.assigned"], global: true } },
   preflight: { path, operationId: "planner.GetTasks", documentation: "plannertask-get", display: "title" },
   method: "PATCH", status: 204, fields: ["title"], guard: "etag", example: { task: "abc", title: "New" },
-});
+} as const;
+const entry = defineChange(spec);
 const [read] = entry.preflights;
 assert(read);
 const update: Source = {
@@ -36,9 +37,9 @@ const proof: Resolution = {
   ...entry.transport, kind: "selected", sourceId: update.id, transportId: "tasks.rename", reason: "Rename only",
   familyEffect: "edit, complete, move or reassign", preflights: [preflight],
 };
-function resolve(selection: Resolution, rows = [update, get], scopes = pages) {
+function resolve(selection: Resolution, rows = [update, get], scopes = pages, entries = [entry]) {
   const groups = families([{ ...area, rules: area.rules.filter(rule => rule.id === "planner") }], rows);
-  return resolveSources(groups, scopes, trustedChanges([entry], []), new Map([["Tasks", [selection]]]));
+  return resolveSources(groups, scopes, trustedChanges(entries, []), new Map([["Tasks", [selection]]]));
 }
 
 test("only compiled changes with distinct rights and preflight identities can enter the catalog", () => {
@@ -66,4 +67,27 @@ test("change and preflight must each prove the exact operation, effect, identity
   for (const mismatch of [
     { preflights: [] }, { preflights: [preflight, preflight] }, { effect: "read" }, { familyEffect: "create" },
   ]) assert.throws(() => resolve({ ...proof, ...mismatch }));
+});
+
+test("one PATCH source can prove a distinct fixed completion with its own authorization and preflight", () => {
+  const complete = defineChange({ ...spec, op: "tasks.complete", fields: [], complete: "percentComplete",
+    label: { en: "Complete", es: "Completar", ja: "完了" }, example: { task: "abc" } });
+  const [check] = complete.preflights;
+  assert(check);
+  const sibling: SiblingProof = {
+    ...complete.transport, sourceId: update.id, kind: "selected", transportId: "tasks.complete",
+    familyEffect: "edit, complete, move or reassign", reason: "Set progress to 100 percent",
+    preflights: [{ ...check, transportId: check.id, sourceId: get.id, reason: "Check progress and etag" }],
+  };
+  const run = (second: SiblingProof) => resolve({ ...proof, siblings: [second] }, [update, get], pages, [entry, complete]);
+  const result = run(sibling);
+  assert.deepEqual(result.map(d => d.kind), ["selected", "pending"]);
+  assert.deepEqual(result[0]?.siblings, ["tasks.complete"]);
+  assert.throws(() => resolve(proof, [update, get], pages, [entry, complete]), /primary proof/);
+  assert.throws(() => run({ ...sibling, preflights: [preflight] }), /preflight/);
+  assert.throws(() => run({ ...sibling, authority: proof.authority }), /authorization/);
+  assert.throws(() => run({ ...sibling, sourceId: get.id }), /authorization/);
+  assert.throws(() => run({ ...sibling, preconditions: proof.preconditions }), /dynamic fields/);
+  assert.throws(() => run({ ...sibling, preconditions: sibling.preconditions.replace('"percentComplete":100', '"percentComplete":0') }),
+    /completion value/);
 });

@@ -17,15 +17,19 @@ export type PreflightProof = Candidate & { sourceId: string; transportId: string
 export type ChangeTransport = Transport & {
   role: "change"; preflights: readonly (Transport & { role: "preflight"; consumer: string })[];
 };
+export type SiblingProof = Candidate & {
+  kind: "selected"; sourceId: string; transportId: string; reason: string;
+  familyEffect: string; preflights: readonly PreflightProof[];
+};
 export type Resolution = { sourceId: string; reason: string } & (
   | (Candidate & { kind: "selected" | "alternate" | "alias" | "omission" | "twin" | "reuse"; transportId: string;
-      familyEffect?: string; preflights?: readonly PreflightProof[] })
+      familyEffect?: string; preflights?: readonly PreflightProof[]; siblings?: readonly SiblingProof[] })
   | { kind: "excluded"; evidence: string }
 );
 type Groups = ReturnType<typeof families>;
 type Group = Groups[number];
 type Binding = { group: Group; source: Source };
-type Decision = { sourceId: string; kind: Resolution["kind"] | "pending"; transportId?: string; reason?: string; evidence?: string; preflights?: readonly string[] };
+type Decision = { sourceId: string; kind: Resolution["kind"] | "pending"; transportId?: string; reason?: string; evidence?: string; preflights?: readonly string[]; siblings?: readonly string[] };
 function text(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.trim() === value;
 }
@@ -109,7 +113,14 @@ function verifyBinding(binding: Binding, proof: Exclude<Resolution, { kind: "exc
   const { source, group } = binding;
   compare(source, proof, transport);
   if (transport.effect === "write") {
-    assert(proof.familyEffect === group.effect && routine.get(proof.method)?.includes(group.effect),
+    const rename = source.id === "v1.0:planner.UpdatePlans" && proof.method === "PATCH" && group.effect === "rename";
+    if (rename) {
+      const { fields, guard, fixed } = JSON.parse(transport.preconditions);
+      assert.deepEqual(fields, ["title"], "only a title rename is reviewed");
+      assert(fixed === undefined && guard === "etag" && proof.scope === "Tasks.ReadWrite" && proof.documentation === "plannerplan-update",
+        "unverified Planner rename");
+    }
+    assert(proof.familyEffect === group.effect && (rename || routine.get(proof.method)?.includes(group.effect)),
       "unreviewed change effect");
   } else {
     assert(proof.familyEffect === undefined && group.effect === "read" && transport.effect === "read",
@@ -134,6 +145,39 @@ function verifyBinding(binding: Binding, proof: Exclude<Resolution, { kind: "exc
     assert(proof.kind === kind &&
       source.id === original.id && transport.documentation === proof.documentation, "invalid primary selection");
   }
+}
+
+// Distinct rights for disjoint fields on a single wire operation. Never
+// multiply inventory rows or use the primary right for the second action.
+const taskEdits = new Map([
+  ["v1.0:planner.UpdateTasks", ["title", "percentComplete"]],
+  ["v1.0:me.todo.lists.UpdateTasks", ["title", "status"]],
+  ["v1.0:me.todo.lists.tasks.UpdateChecklistItems", ["displayName", "isChecked"]],
+]);
+
+function checkSibling(first: Exclude<Resolution, { kind: "excluded" }>, second: SiblingProof) {
+  const pair = taskEdits.get(first.sourceId);
+  assert(pair && first.kind === "selected" && first.method === "PATCH" && first.effect === "write" &&
+    first.scope === "Tasks.ReadWrite" && second.sourceId === first.sourceId && second.kind === first.kind &&
+    second.documentation === first.documentation && second.scope === first.scope &&
+    first.transportId !== second.transportId && first.authority !== second.authority &&
+    !("siblings" in second) && text(second.reason), "invalid sibling authorization");
+  const a = JSON.parse(first.preconditions);
+  const b = JSON.parse(second.preconditions);
+  assert.deepEqual(a.fields, [pair[0]], "unreviewed primary field");
+  assert.equal(a.fixed, undefined, "unexpected primary fixed field");
+  if (pair[1] === "isChecked") {
+    assert.deepEqual(b.fields, ["isChecked"], "overlapping or unreviewed sibling field");
+    assert.equal(b.fixed, undefined, "unexpected sibling fixed field");
+  } else {
+    assert.deepEqual(b.fields, [], "completion cannot accept dynamic fields");
+    assert.deepEqual(b.fixed, pair[1] === "status" ? { status: "completed" } : { percentComplete: 100 },
+      "unverified completion value");
+  }
+  for (const key of ["ids", "consumes", "guard", "status"]) {
+    assert.deepEqual(a[key], b[key], "sibling target or guard mismatch");
+  }
+  assert(first.preflights?.[0]?.sourceId === second.preflights[0]?.sourceId, "different sibling preflight target");
 }
 
 const folderPreflight = "v1.0:me.GetMailFolders";
@@ -177,10 +221,35 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     checkRoute(source, transport);
     assert("role" in transport ? transport.role === "change" && transport.effect === "write" :
       transport.effect === "read", "invalid primary role");
-    assert(!anchors.has(source.id), "overlapping transport selections");
+    assert(!anchors.has(source.id) || taskEdits.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
     registry.set(transport.id, { transport, anchor });
   }
+  function validateSelection(binding: Binding, proof: Exclude<Resolution, { kind: "excluded" }>) {
+    const entry = registry.get(proof.transportId);
+    assert(entry, "unregistered transport");
+    validateCandidate(binding.source, proof, pages);
+    verifyBinding(binding, proof, entry.transport, entry.anchor);
+    const { transport } = entry;
+    if ("role" in transport && entry.anchor.source.id === proof.sourceId) {
+      assert(proof.preflights?.length === 1 && transport.preflights.length === 1, "missing or duplicate preflight");
+      const [read] = transport.preflights;
+      const [review] = proof.preflights;
+      assert(read && review && read.role === "preflight" && read.id === transport.id + ".preflight" &&
+        read.authority === transport.id && review.transportId === read.id && text(review.reason) &&
+        review.consumer === transport.operationId && read.consumer === review.consumer &&
+        read.effect === "read" && read.method === "GET" && read.paging === "single" &&
+        read.scope === transport.scope && read.version === transport.version && read.target === transport.target,
+      "incorrect preflight binding");
+      const get = members.get(review.sourceId);
+      assert(get && get.group.status === "review" && get.group.effect === "read" && get.source.topic === binding.source.topic &&
+        read.documentation === review.documentation, "unverified preflight source");
+      checkRoute(get.source, read);
+      validateCandidate(get.source, review, pages);
+      compare(get.source, review, read);
+    } else assert(proof.preflights === undefined, "unexpected preflight proof");
+  }
+
   for (const [topic, resolutions] of byTopic) {
     for (const proof of resolutions) {
       const binding = members.get(proof.sourceId);
@@ -193,37 +262,23 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         decisions.set(proof.sourceId, proof);
         continue;
       }
-      const entry = registry.get(proof.transportId);
-      assert(entry, "unregistered transport");
-      validateCandidate(binding.source, proof, pages);
-      verifyBinding(binding, proof, entry.transport, entry.anchor);
-      const { transport } = entry;
-      if ("role" in transport && entry.anchor.source.id === proof.sourceId) {
-        assert(proof.preflights?.length === 1 && transport.preflights.length === 1, "missing or duplicate preflight");
-        const [read] = transport.preflights;
-        const [review] = proof.preflights;
-        assert(read && review && read.role === "preflight" && read.id === transport.id + ".preflight" &&
-          read.authority === transport.id && review.transportId === read.id && text(review.reason) &&
-          review.consumer === transport.operationId && read.consumer === review.consumer &&
-          read.effect === "read" && read.method === "GET" && read.paging === "single" &&
-          read.scope === transport.scope && read.version === transport.version && read.target === transport.target,
-        "incorrect preflight binding");
-        const get = members.get(review.sourceId);
-        assert(get && get.group.status === "review" && get.group.effect === "read" && get.source.topic === topic &&
-          read.documentation === review.documentation, "unverified preflight source");
-        checkRoute(get.source, read);
-        validateCandidate(get.source, review, pages);
-        compare(get.source, review, read);
-      } else assert(proof.preflights === undefined, "unexpected preflight proof");
+      validateSelection(binding, proof);
+      if (proof.siblings) {
+        const [second] = proof.siblings;
+        assert(second && proof.siblings.length === 1, "expected exactly one sibling");
+        checkSibling(proof, second);
+        validateSelection(binding, second);
+      }
       decisions.set(proof.sourceId, { sourceId: proof.sourceId, kind: proof.kind, transportId: proof.transportId,
         reason: proof.reason, evidence: proof.documentation,
+        ...(proof.siblings && { siblings: proof.siblings.map(p => p.transportId) }),
         ...(proof.preflights && { preflights: proof.preflights.map(p => p.sourceId) }) });
     }
   }
   for (const { transport, anchor } of registry.values()) {
     const decision = decisions.get(anchor.source.id);
     for (const id of decision?.preflights ?? []) assert(decisions.get(id)?.kind !== "excluded", "excluded preflight");
-    assert(decision && decision.transportId === transport.id &&
+    assert(decision && (decision.transportId === transport.id || decision.siblings?.includes(transport.id)) &&
       (decision.kind === "selected" || decision.kind === "omission" || decision.kind === "reuse"), "registered transport lacks primary proof");
   }
   return Array.from(members.keys(), (sourceId): Decision =>
