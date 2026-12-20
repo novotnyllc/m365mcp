@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import { smtp } from "./calendar-guard.ts";
 import type { ReadSpec } from "./contracts.ts";
 import { GraphError, object } from "./mail.ts";
@@ -53,9 +54,12 @@ export function sharedMailPolicy(spec: ReadSpec, bound: Set<string>) {
   }
 
   const folder = spec.op === "mail.shared.inbox";
-  const detail = spec.op === "mail.shared.message";
+  const preview = spec.op === "mail.shared.preview";
+  const detail = spec.op === "mail.shared.message" || preview;
   const suffix = folder ? "" : detail ? "/messages/{message-id}" : "/messages";
-  const fields = folder ? { id: "id", displayName: "string", totalItemCount: "number", unreadItemCount: "number" } :
+  const address = { emailAddress: { address: "string" } };
+  const fields = preview ? { id: "id", subject: summary.subject, from: address, sender: address,
+    receivedDateTime: "string", isDraft: "boolean", bodyPreview: "string" } : folder ? { id: "id", displayName: "string", totalItemCount: "number", unreadItemCount: "number" } :
     detail ? { ...summary, isRead: "boolean", isDraft: "boolean", hasAttachments: "boolean" } : summary;
   requireSpec(spec.sharedMailbox === true && !spec.sharedMailboxMember && !spec.filter &&
     (folder || detail || spec.op === "mail.shared.messages") && spec.scope === "Mail.Read.Shared" &&
@@ -70,6 +74,15 @@ export function sharedMailPolicy(spec: ReadSpec, bound: Set<string>) {
     JSON.stringify(spec.consumes) === JSON.stringify(folder ? { userId } : detail ? { userId, folderId, messageId } : { userId, folderId }));
   if (!folder) bound.add("folderId");
   return [{ ...helper, consumer: spec.operationId }];
+}
+
+const sender = z.object({ emailAddress: z.object({ address: smtp }) });
+const excerpt = z.object({
+  isDraft: z.literal(false), from: sender, sender, receivedDateTime: z.iso.datetime(),
+  bodyPreview: z.string().refine(value => [...value].length <= 255),
+});
+export function checkInboxPreview(item: unknown) {
+  if (!excerpt.safeParse(item).success) throw new GraphError("provider_error");
 }
 
 type Identity = { oid?: string; tid?: string };

@@ -27,8 +27,8 @@ import { photoPolicy, checkPhoto, photoSize } from "./people-photo.ts";
 import { validatePersonalPeople } from "./personal-people.ts";
 import { reportingUsers } from "./shared-people.ts";
 import { sharedPolicy, type Workload } from "./shared-peer.ts";
-import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
-import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
+import { checkInboxPreview, inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
+import { attachmentHelpers, attachmentParent, folderAttachment } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
 import { checkDriveHit, driveLiteral, driveQuery, searchSegment, validateDriveSearch } from "./drive-search.ts";
 import { ownerPolicy, ownerRow } from "./file-owner.ts";
@@ -266,7 +266,7 @@ function parameters(spec: ReadSpec) {
     bound.add(key);
   }
   requireSpec(slots.size === Object.keys(ids).length);
-  if (spec.op === "mail.attachments.inFolder" || spec.path === "/me/mailFolders/{mailFolder-id}/messages/{message-id}/attachments") {
+  if (folderAttachment(spec)) {
     requireSpec(spec.method === "GET" && spec.mailAttachmentParent);
   }
   if (spec.path === setPath || spec.op === "sharepoint.taxonomy.set") requireSpec(spec.method === "GET" && spec.termSet);
@@ -803,6 +803,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (spec.source === "Teams") checkTeamsView(row, op, identity?.tid);
       const item = fields.project(sharing ? sharingRow(row, sharing.status) : taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
+      if (op === "mail.shared.preview") checkInboxPreview(item);
       if (spec.method === "GET" && spec.taskSelf) projectTaskSelf(op, item);
       if (spec.method === "GET" && spec.tenantSite) {
         const ids = property(row, ["sharepointIds"]);

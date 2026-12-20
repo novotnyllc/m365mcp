@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { reads } from "../../src/reads/mail.ts";
+import { folderAttachmentDetail, reads as registered } from "../../src/reads/mail.ts";
+import { evidenceReads, extraReads } from "../../src/registry.ts";
 import { MailReader, type GraphGrant, type CursorStore } from "../../src/transport.ts";
 
+const reads = [...registered, folderAttachmentDetail];
 const rule = { id: "AQAAAJ5dZp8=", displayName: "Review", sequence: 1, isEnabled: true };
 const category = { id: "4a9c8bee-4771-4a30-aafe-ea4221cab9e9", displayName: "Travel", color: "preset6" };
 const attachment = { id: "A=", name: "notes.pdf", contentType: "application/pdf", size: 142, isInline: false };
@@ -29,6 +31,8 @@ const cases: Example[] = [
   ["mail.attachments.get", "Mail.Read", "v1.0/me/messages/M%3D/attachments/A%3D", { messageId, attachmentId: attachment.id },
     { ...attachment, lastModifiedDateTime: note.lastModifiedDateTime }],
   ["mail.attachments.inFolder", "Mail.Read", "v1.0/me/mailFolders/F%3D/messages/M%3D/attachments", { folderId, messageId }, attachment, true],
+  ["mail.attachments.folderDetail", "Mail.Read", "v1.0/me/mailFolders/F%3D/messages/M%3D/attachments/A%3D",
+    { folderId, messageId, attachmentId: attachment.id }, { ...attachment, lastModifiedDateTime: note.lastModifiedDateTime }],
   ["mail.folders.get", "Mail.ReadBasic", "beta/me/mailFolders/F%3D", { folderId }, {
     id: folderId, displayName: "Inbox", wellKnownName: "inbox", isHidden: false, childFolderCount: 2, totalItemCount: 12, unreadItemCount: 3,
   }],
@@ -84,6 +88,7 @@ const issuers: Record<string, Record<string, string>> = {
   "mail.attachments.list": { messageId: "mail.messages.targets" },
   "mail.attachments.get": { messageId: "mail.messages.targets", attachmentId: "mail.attachments.list" },
   "mail.attachments.inFolder": located,
+  "mail.attachments.folderDetail": { ...located, attachmentId: "mail.attachments.inFolder" },
   "mail.folders.get": { folderId: "mail.folders.targets" },
   "mail.folders.operations": { folderId: "mail.folders.targets" },
   "mail.folders.operation": { folderId: "mail.folders.get", operationId: "mail.folders.operations" },
@@ -199,7 +204,7 @@ for (const [op, scope, path, args, expected, page] of cases) {
     const issued = result.items[0]?.id;
     if (protectedId) assert.match(String(issued), /^ref_[\w-]+\.[\w-]+$/);
     assert.deepEqual(result, { items: [protectedId ? { ...expected, id: issued } : expected], complete: true });
-    const guarded = op === "mail.attachments.inFolder";
+    const guarded = op === "mail.attachments.inFolder" || op === "mail.attachments.folderDetail";
     assert.deepEqual(authorities, guarded ? [op, op, op] : [op]);
     if (guarded) {
       const probe = "https://graph.microsoft.com/v1.0/me/mailFolders/F%3D/messages/M%3D?%24select=id%2CparentFolderId";
@@ -307,4 +312,30 @@ test("an attachment lookup cannot switch messages or substitute another attachme
     await assert.rejects(reader.read(grant, op, { ...input, ...wrong }), { code: "invalid_arguments" });
   }
   assert.equal(calls.length, 0);
+});
+
+test("held attachment detail verifies the list issuer, message and location again before disclosing metadata", async t => {
+  assert.ok(evidenceReads.includes(folderAttachmentDetail) && !extraReads.includes(folderAttachmentDetail));
+  const { reader, grant, argumentsFor, overrides, calls, store } = fixture(t);
+  const op = folderAttachmentDetail.right.id;
+  const input = await argumentsFor(op);
+  const other = await argumentsFor("mail.attachments.get");
+  const folder = { folderId: input.folderId };
+  overrides.push({ value: [{ id: "Other=", subject: null, isRead: false, isDraft: false, parentFolderId: folderId }] });
+  const another = (await reader.read(grant, "mail.folders.messages", folder)).items[0]?.id;
+  calls.length = 0;
+  for (const patch of [{ attachmentId: other.attachmentId }, { messageId: another }]) {
+    await assert.rejects(reader.read(grant, op, { ...input, ...patch }), { code: "invalid_arguments" });
+  }
+  assert.equal(calls.length, 0);
+  const size = store.size;
+  const before = { id: messageId, parentFolderId: folderId };
+  const moved = { ...before, parentFolderId: "New=" };
+  overrides.push(moved);
+  await assert.rejects(reader.read(grant, op, input), { code: "provider_error" });
+  assert.equal(calls.length, 1);
+  overrides.push(before, { ...attachment, lastModifiedDateTime: null }, moved);
+  await assert.rejects(reader.read(grant, op, input), { code: "provider_error" });
+  assert.equal(calls.length, 4);
+  assert.equal(store.size, size);
 });

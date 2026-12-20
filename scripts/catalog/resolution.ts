@@ -15,7 +15,7 @@ import { scalarFunction } from "./provenance-functions.ts";
 import { membershipEvidence } from "./resolution-membership.ts";
 import { profilePair, profilePairs } from "./resolution-profile.ts";
 import { peerEvidence } from "./resolution-peer.ts";
-import { directory, directoryPair, sharedMailEvidence } from "./resolution-shared-mail.ts";
+import { delegatedMessage, directory, directoryPair, previewPair, sharedMailEvidence } from "./resolution-shared-mail.ts";
 import { notebookPair, notebooks } from "./resolution-notebooks.ts";
 import { itemSource, titlePair } from "./resolution-content.ts";
 import { calendarPairs } from "./resolution-calendar.ts";
@@ -349,7 +349,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
     assert(!anchors.has(source.id) || filingPair(source.id) || siteBranches.has(source.id) || siteNavigationPairs.has(source.id) || libraryAnchors.has(source.id) || taskEdits.has(source.id) || documentSources.has(source.id) || source.id === stream ||
-      source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id) ||
+      source.id === delegatedMessage || source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id) ||
       source.id === teamRoster || profilePairs.has(source.id) || eventRolePairs.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
     registry.set(transport.id, { transport, anchor });
@@ -458,6 +458,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         continue;
       }
       if (proof.sourceId === itemSource) assert(proof.transportId === "sharepoint.items.get", "expected item metadata primary");
+      if (proof.sourceId === delegatedMessage) assert(proof.transportId === "mail.shared.message", "expected message detail primary");
       if (proof.sourceId === directory) assert(proof.transportId === "people.directory.lookup", "expected basic directory lookup");
       const notebook = notebooks.get(proof.sourceId);
       if (notebook) assert(proof.transportId === "onenote." + notebook && proof.scope === "Notes.Read",
@@ -495,6 +496,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             siteBranchPair(proof, second, byId.get(second.transportId));
           } else if (proof.sourceId === itemSource) {
             titlePair(proof, second);
+          } else if (proof.sourceId === delegatedMessage) {
+            previewPair(proof, second);
           } else if (proof.sourceId === directory) {
             directoryPair(proof, second);
           } else if (profilePairs.has(proof.sourceId)) {

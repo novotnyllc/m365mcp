@@ -119,6 +119,17 @@ test("message attachment work scope is local to the exact operation and its cont
   assert.throws(() => check(page.replace("[message]", "[event]")));
   assert.throws(() => check(page.replace("/me/", "/users/{id}/")));
   assert.throws(() => check(page, { ...row, path: row.path + "/$value" }));
+  const folder = { ...row, id: "v1.0:me.mailFolders.messages.GetAttachments",
+    path: "/me/mailFolders/{mailFolder-id}/messages/{message-id}/attachments/{attachment-id}",
+    operationId: "me.mailFolders.messages.GetAttachments" };
+  const exact = "GET /me/mailFolders/{id}/messages/{id}/attachments/{id}";
+  const nested = (route: string) => messageAttachmentEvidence("v1.0", page + "\n" + route,
+    { sources: [row, folder], pageScopes: new Map() }, true);
+  assert.equal(nested(exact).page, "v1.0:api/attachment-get.md#" + folder.id);
+  assert.deepEqual(nested(exact).source.scopes, ["Mail.Read"]);
+  for (const changed of ["", exact + "/$value", exact.replace("/me/", "/users/{id}/"), exact + "\n" + exact]) {
+    assert.throws(() => nested(changed));
+  }
 });
 
 test("delegated mail concept evidence binds three literal Inbox examples and preserves denial", () => {

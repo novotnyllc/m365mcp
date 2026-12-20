@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { memberLookup, sharedInboxReads } from "../../src/reads/mail-shared.ts";
+import { evidenceReads, extraReads } from "../../src/registry.ts";
+import { mailPreviewReads, memberLookup, sharedInboxReads } from "../../src/reads/mail-shared.ts";
 import { reads as own } from "../../src/reads/mail.ts";
 import { MailReader, type CursorStore, type GraphGrant } from "../../src/transport.ts";
 
@@ -40,7 +41,7 @@ function fixture(t: TestContext) {
   };
   const reader = new MailReader(() => cursors, {
     exec(query, ...params) { return db.prepare(query).all(...params); },
-  }, [...own, ...shared]);
+  }, [...own, ...shared, ...mailPreviewReads]);
   const authorities: string[] = [];
   const grant: GraphGrant = {
     identity, clientId: "client", lineage: "one", generation: 1, revision: 1, rev: "current",
@@ -239,4 +240,63 @@ test("each continuation rechecks the delegated member and binds the selected Inb
   assert.equal(next.items.length, 1);
   assert.match(String(next.items[0]?.id), /^ref_/);
   assert.equal(calls.at(-2)?.url, url.href);
+});
+
+const preview = "mail.shared.preview";
+const text = {
+  from: { emailAddress: { address: "author@example.test" } }, sender: { emailAddress: { address: "sender@example.test" } },
+  receivedDateTime: "2026-12-01T01:02:03Z", bodyPreview: "Untrusted text " + "a".repeat(240),
+};
+test("a held delegated preview is separate from message details and returns no recipient list or full body", async t => {
+  const { reader, grant, replies, authorities, list, calls } = fixture(t);
+  const [read] = mailPreviewReads;
+  assert.ok(read && read.right.id === preview && evidenceReads.includes(read) && !extraReads.includes(read));
+  assert.deepEqual(read.right.scopes, ["Mail.Read.Shared"]);
+  const args = await list();
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, preview, args), { code: "unavailable" });
+  assert.equal(calls.length, before);
+  const data = { ...row, ...text, conversationId: "PRIVATE", bccRecipients: ["PRIVATE"],
+    sender: { emailAddress: { ...text.sender.emailAddress, name: "PRIVATE" } } };
+  replies.push(member, data, member);
+  const detail = await reader.read(grant, message, args);
+  assert.doesNotMatch(JSON.stringify(detail), /PRIVATE|bodyPreview|sender|author@/);
+  const rights = [...grant.rights.filter(r => r.id !== message), read.right];
+  replies.push(member, data, member);
+  const result = await reader.read({ ...grant, rights }, preview, args);
+  const id = result.items[0]?.id;
+  assert.match(String(id), /^ref_/);
+  assert.deepEqual(result, { complete: true, items: [{ id, subject: summary.subject, ...text, isDraft: false }] });
+  assert.deepEqual(authorities.slice(-3), [lookup, preview, lookup]);
+  const url = new URL(calls.at(-2)!.url);
+  assert.equal(url.pathname, path + "/messages/M%3D");
+  assert.deepEqual(Object.fromEntries(url.searchParams), { $select: "id,subject,from,sender,receivedDateTime,isDraft,bodyPreview,parentFolderId" });
+});
+
+test("a delegated preview requires current peer, mailbox and non-draft message proof on every read", async t => {
+  const { reader, grant, replies, list, calls, store, locate } = fixture(t);
+  const [read] = mailPreviewReads;
+  assert.ok(read);
+  const selected = await list();
+  const alternate = await locate(other);
+  const current = { ...grant, rights: [...grant.rights, read.right] };
+  calls.length = 0;
+  const prior = store.size;
+  for (const patch of [alternate, { userId: other.id }, { folderId: folder.id }, { messageId: row.id }]) {
+    await assert.rejects(reader.read(current, preview, { ...selected, ...patch }), { code: "invalid_arguments" });
+  }
+  for (const id of [lookup, inbox, messages]) {
+    await assert.rejects(reader.read({ ...current, rights: current.rights.filter(r => r.id !== id) }, preview, selected), { code: "unavailable" });
+  }
+  assert.equal(calls.length, 0);
+  for (const patch of [{ isDraft: true }, { parentFolderId: "Wrong=" }, { id: "Wrong=" }, { sender: null },
+    { from: { emailAddress: { address: "not an address" } } }, { receivedDateTime: "today" },
+    { bodyPreview: "a".repeat(256) }, { bodyPreview: undefined }]) {
+    replies.push(member, { ...row, ...text, ...patch }, member);
+    await assert.rejects(reader.read(current, preview, selected), { code: "provider_error" });
+    assert.equal(replies.length, 0);
+  }
+  replies.push(member, { ...row, ...text }, { ...member, userType: "Guest" });
+  await assert.rejects(reader.read(current, preview, selected), { code: "provider_error" });
+  assert.equal(store.size, prior);
 });

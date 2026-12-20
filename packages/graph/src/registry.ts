@@ -28,8 +28,8 @@ import { sharingReads } from "./reads/file-sharing.ts";
 import { reads as files, driveRootGet, rootByName, officeReads, textDownload } from "./reads/files.ts";
 import { mailDeltaReads } from "./reads/mail-delta.ts";
 import { groupDirectoryReads, groupMailReads, groupMembership } from "./reads/mail-groups.ts";
-import { memberLookup, sharedInboxReads } from "./reads/mail-shared.ts";
-import { reads as mail } from "./reads/mail.ts";
+import { mailPreviewReads, memberLookup, sharedInboxReads } from "./reads/mail-shared.ts";
+import { folderAttachmentDetail, reads as mail } from "./reads/mail.ts";
 import { eventReadContracts, reads as meetings } from "./reads/meetings.ts";
 import { locationReads as noteLocations, locationMediaReads } from "./reads/onenote-locations.ts";
 import { reads as onenote, resourceReads } from "./reads/onenote.ts";
@@ -54,6 +54,7 @@ const pendingSelectors = new Set([
   "calendar.self.permissions", "calendar.self.permission", "calendar.self.eventPermissions", "calendar.self.eventPermission",
   "people.contacts.childCompanies", "people.contacts.childCategories"]);
 const pendingReads: readonly ReadContract[] = [
+  ...mailPreviewReads, folderAttachmentDetail,
   ...heldSiteNavigation, ...heldPagePlacements,
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
   ...channelRosterReads, ...defaultItemReads, ...libraryHistoryReads,

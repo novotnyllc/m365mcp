@@ -317,8 +317,10 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     readFileSync(join(resourceDir(v), "../api/site-get.md"), "utf8"), evidence));
   const noteLinks = [...versions.map(v => noteEvidence(v, readFileSync(join(resourceDir(v), "../api/page-get.md"), "utf8"), evidence)),
     ...noteLocationLinks(file, evidence)];
-  const attachmentLinks = versions.map(v => messageAttachmentEvidence(v,
-    readFileSync(join(resourceDir(v), "../api/attachment-get.md"), "utf8"), evidence));
+  const attachmentLinks = versions.flatMap(v => {
+    const page = readFileSync(join(resourceDir(v), "../api/attachment-get.md"), "utf8");
+    return [messageAttachmentEvidence(v, page, evidence), messageAttachmentEvidence(v, page, evidence, true)];
+  });
   for (const link of attachmentLinks) pageScopes.set(link.page, link.scopes);
   const calendarLinks: { page: string; scopes: string[]; source: Source }[] = versions.flatMap(v => (["calendar-get", "calendar-list-events"] as const).flatMap(slug =>
     calendarEvidence(v, slug, readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8"), evidence)));

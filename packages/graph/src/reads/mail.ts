@@ -259,3 +259,21 @@ export const reads: readonly ReadContract[] = [
     },
   }),
 ];
+
+// Held independently from the existing list and mailbox-wide metadata lookup.
+// Every input must originate in the same concrete folder and message.
+export const folderAttachmentDetail = defineRead({
+  ...own, ...inFolder, op: "mail.attachments.folderDetail", topic: "mail.attachments", scope: "Mail.Read",
+  path: "/me/mailFolders/{mailFolder-id}/messages/{message-id}/attachments/{attachment-id}",
+  operationId: "me.mailFolders.messages.GetAttachments", documentation: "attachment-get", mailAttachmentParent: true,
+  args: { ...inFolder.args, attachmentId: "id" }, ids: { ...inFolder.ids, "attachment-id": "attachmentId" },
+  example: { ...inFolder.example, attachmentId: "attachmentId" },
+  consumes: {
+    ...inFolder.consumes,
+    attachmentId: { kind: "mail.attachment", from: ["mail.attachments.inFolder"], parents: ["folderId", "messageId"] },
+  },
+  produces: { field: "id", kind: "mail.attachment" }, paging: "single", fields: { ...attachment, lastModifiedDateTime: text },
+  label: { en: "Check an attachment in a mail folder", es: "Consultar un adjunto en una carpeta de correo", ja: "メールフォルダー内の添付ファイルを確認" },
+  terms: "attachment folder modified date file adjunto carpeta fecha de modificación 添付 フォルダー 更新日時",
+  description: "Check one listed attachment’s name, type, size, inline status and last change time in the selected folder. Excludes file contents.",
+});

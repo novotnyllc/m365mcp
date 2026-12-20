@@ -3,8 +3,8 @@ import { mailDeltaReads } from "../../../packages/graph/src/reads/mail-delta.ts"
 import { copy, draftActions, recall, unsubscribe } from "../../../packages/graph/src/changes/mail-actions.ts";
 import { changes, disableRule } from "../../../packages/graph/src/changes/mail.ts";
 import { groupMailReads } from "../../../packages/graph/src/reads/mail-groups.ts";
-import { sharedInboxReads } from "../../../packages/graph/src/reads/mail-shared.ts";
-import { reads } from "../../../packages/graph/src/reads/mail.ts";
+import { mailPreviewReads, sharedInboxReads } from "../../../packages/graph/src/reads/mail-shared.ts";
+import { folderAttachmentDetail, reads } from "../../../packages/graph/src/reads/mail.ts";
 import type { Resolution } from "../resolution.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 
@@ -326,7 +326,7 @@ export const area: Area = { topic: "Mail", rules: [
 
 // Bind the exact projected signature to each reviewed source. No continuation or retry can switch versions.
 function select(op: string, sourceId: string, reason: string, alternate?: string): Resolution[] {
-  const transport = [...reads, ...sharedInboxReads, ...groupMailReads, ...mailDeltaReads].find(entry => entry.operation.op === op)?.transport;
+  const transport = [...reads, folderAttachmentDetail, ...sharedInboxReads, ...groupMailReads, ...mailDeltaReads].find(entry => entry.operation.op === op)?.transport;
   if (!transport) throw new Error("Missing mail read " + op);
   const { id: transportId, operationId, ...candidate } = transport;
   const omission = sourceId === operationId;
@@ -382,6 +382,10 @@ const mailboxResolutions: readonly Resolution[] = [
     "Both Mail.Read routes support the same folder and message, $top and id, name, contentType, size and isInline. " +
     "Keep the v1.0 message ID and parentFolderId checks around every page.",
     "beta:me.mailFolders.messages.ListAttachments"),
+  ...select("mail.attachments.folderDetail", "v1.0:me.mailFolders.messages.GetAttachments",
+    "Both message rows grant Mail.Read for the exact nested attachment. Select the same base metadata and last modification time. " +
+    "Bind all three references and retain both v1.0 parent checks. Never expand an item or fetch its contents.",
+    "beta:me.mailFolders.messages.GetAttachments"),
   ...select("mail.folders.get", "beta:me.GetMailFolders",
     "Only beta exposes wellKnownName to identify a default folder independently of its localized display name."),
   ...select("mail.folders.operations", "beta:me.mailFolders.ListOperations",
@@ -507,13 +511,24 @@ function disableProof(): Resolution {
 export const ruleResolution = disableProof();
 
 const sharedProof = "v1.0:concepts/outlook-share-messages-folders.md#GET " + sharedInbox;
+function delegatedDetails(): Resolution {
+  const sourceId = sharedProof + "/messages/{}";
+  const [primary] = select("mail.shared.message", sourceId,
+    "Check the exact member, Inbox and listed message. A message attachment indicator does not grant access to attachments.");
+  const preview = mailPreviewReads[0]?.transport;
+  if (primary?.kind !== "omission" || !preview || preview.operationId !== sourceId || mailPreviewReads.length !== 1) {
+    throw new Error("Missing delegated Inbox detail or preview");
+  }
+  return { ...primary, siblings: [{ ...preview, sourceId, path: primary.path, kind: "omission", transportId: preview.id,
+    reason: "Read the From and sender addresses, received time and at most 255 characters of plain text from the selected non-draft message under separate authority." }] };
+}
+
 export const sharedResolutions: readonly Resolution[] = [
   ...select("mail.shared.inbox", sharedProof,
     "Use the selected member's documented Inbox only. Check current membership and require delegated Inbox access separately."),
   ...select("mail.shared.messages", sharedProof + "/messages",
     "Bind each message to the selected member and Inbox. Select subjects, categories and follow-up flags without message bodies."),
-  ...select("mail.shared.message", sharedProof + "/messages/{}",
-    "Check the exact member, Inbox and listed message. A message attachment indicator does not grant access to attachments."),
+  delegatedDetails(),
 ];
 
 // Each nested chain has its own bound selectors. Do not equate a group-wide

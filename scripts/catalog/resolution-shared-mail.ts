@@ -7,9 +7,21 @@ const issuer = "mail.shared.lookup";
 const folder = "mail.shared.inbox";
 const messages = "mail.shared.messages";
 const message = "mail.shared.message";
+const preview = "mail.shared.preview";
 const slug = "outlook-share-messages-folders";
 const root = "/users/{user-id}/mailfolders('Inbox')";
-const routes = new Map([[folder, root], [messages, root + "/messages"], [message, root + "/messages/{message-id}"]]);
+const item = root + "/messages/{message-id}";
+export const delegatedMessage = "v1.0:concepts/" + slug + ".md#GET /users/{}/mailfolders('Inbox')/messages/{}";
+const routes = new Map([[folder, root], [messages, root + "/messages"], [message, item], [preview, item]]);
+
+export function previewPair(first: Exclude<Resolution, { kind: "excluded" }>, second: SiblingProof) {
+  assert(first.kind === "omission" && second.kind === first.kind && first.sourceId === delegatedMessage &&
+    first.sourceId === second.sourceId && first.transportId === message && second.transportId === preview &&
+    first.scope === "Mail.Read.Shared" && second.scope === first.scope && first.path === second.path &&
+    first.method === "GET" && second.method === "GET" && first.authority === message && second.authority === preview,
+    "invalid delegated preview pair");
+  assert.deepEqual(JSON.parse(first.preconditions), JSON.parse(second.preconditions));
+}
 const filter = { field: "mail", op: "eq", arg: "email" };
 
 export function directoryPair(first: Exclude<Resolution, { kind: "excluded" }>, second: SiblingProof) {
@@ -47,6 +59,7 @@ export function sharedMailEvidence(t: Transport, source: Source, registry: Reado
     "unexpected shared mailbox capability");
     return;
   }
+  const detail = t.id === message || t.id === preview;
   const member = registry.get(issuer);
   const expectedId = "v1.0:concepts/" + slug + ".md#GET " + path.replace("{user-id}", "{}").replace("{message-id}", "{}");
   assert(source.kind === "documentation" && source.id === expectedId && source.topic === "Mail" &&
@@ -67,15 +80,18 @@ export function sharedMailEvidence(t: Transport, source: Source, registry: Reado
   assert.deepEqual(p.consumes, {
     userId: { kind: "mail.sharedPeer", from: [issuer] },
     ...(t.id !== folder && { folderId: { kind: "mail.sharedInbox", from: [folder], parents: ["userId"] } }),
-    ...(t.id === message && { messageId: { kind: "mail.sharedMessage", from: [messages], parents: ["userId", "folderId"] } }),
+    ...(detail && { messageId: { kind: "mail.sharedMessage", from: [messages], parents: ["userId", "folderId"] } }),
   });
   assert.deepEqual(p.produces, { field: "id", kind: t.id === folder ? "mail.sharedInbox" : "mail.sharedMessage" });
-  assert.deepEqual(p.ids, { "user-id": "userId", ...(t.id === message && { "message-id": "messageId" }) });
-  assert.deepEqual(p.args, { userId: "guid", ...(t.id !== folder && { folderId: "id" }), ...(t.id === message && { messageId: "id" }) });
+  assert.deepEqual(p.ids, { "user-id": "userId", ...(detail && { "message-id": "messageId" }) });
+  assert.deepEqual(p.args, { userId: "guid", ...(t.id !== folder && { folderId: "id" }), ...(detail && { messageId: "id" }) });
   if (t.id !== folder) assert.deepEqual(p.matchArgs, { parentFolderId: "folderId" });
   const summary = { id: "id", subject: { nullable: "string" }, categories: ["string"], flag: { nullable: { flagStatus: "string" } } };
-  assert.deepEqual(JSON.parse(t.projection), t.id === folder
+  const address = { emailAddress: { address: "string" } };
+  assert.deepEqual(JSON.parse(t.projection), t.id === preview ?
+    { id: "id", subject: summary.subject, from: address, sender: address, receivedDateTime: "string", isDraft: "boolean", bodyPreview: "string" } :
+    t.id === folder
     ? { id: "id", displayName: "string", totalItemCount: "number", unreadItemCount: "number" }
-    : { ...summary, ...(t.id === message && { isRead: "boolean", isDraft: "boolean", hasAttachments: "boolean" }) });
+    : { ...summary, ...(detail && { isRead: "boolean", isDraft: "boolean", hasAttachments: "boolean" }) });
   return [get];
 }
