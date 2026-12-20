@@ -9,6 +9,7 @@ import { isTaskDelta, taskDeltaLink } from "./task-data.ts";
 import { readMedia, type MediaCall } from "./media.ts";
 import { memberDigest } from "./shared-mail.ts";
 import { tagUser } from "./teams-text.ts";
+import { sharingStamp } from "./file-sharing.ts";
 import { libraryInput, libraryReceipts } from "./file-locations.ts";
 import { namedRoot } from "./root-name.ts";
 import { checkNamedFile, listedEvidence, namedFile, rootChecks, rootEvidence } from "./file-evidence.ts";
@@ -426,6 +427,9 @@ export class MailReader {
     const memberLookup = "memberLookup" in step && step.memberLookup;
     const pageable = !step.single && step.method === "GET" && !workbook && !memberLookup;
     const { tid, oid } = grant.identity;
+    const sharing = "sharing" in step ? step.sharing : undefined;
+    const shareStamp = sharing ? proof?.sharing.get("driveItemId") : undefined;
+    if (sharing && (!shareStamp || !proof?.business.has("driveId"))) throw new GraphError("invalid_arguments");
     const library = "library" in step ? step.library : undefined;
     const selectedUser = op === "teams.tagMember" && proof?.tagUsers.get("memberId");
     if (op === "teams.tagMember" && !selectedUser) throw new GraphError("invalid_arguments");
@@ -483,6 +487,7 @@ export class MailReader {
       return resource.adapter.probe?.(args, mailAddress, get);
     });
     const before = verifyResource ? await verifyResource() : undefined;
+    if (sharing && !sharing.status && before !== shareStamp) throw new GraphError("unavailable");
     if (verifyParent) await verifyParent(sendBoundGet);
     const data = verifyParent || member || verifyResource ? await sendBoundGet(page.url) : "binary" in step && step.binary ?
       await readMedia(step.binary, step.url, tid, resolved ?? args, proof, sendBoundGet, call => sendBoundGet(call.url, call)) :
@@ -501,6 +506,9 @@ export class MailReader {
     if (resource?.peer) {
       if (!mailAddress) throw new GraphError("unavailable");
       resource.adapter.check?.(data, resource.args, mailAddress);
+    }
+    if (sharing && sharing.status && sharingStamp(data, tid, oid, resolved?.driveId) !== shareStamp) {
+      throw new GraphError("unavailable");
     }
     if (namedItem && proof) checkNamedFile(data, tid, proof.args, proof.files.get("driveItemId"));
     const rows = step.single ? [data] : data.value;
@@ -536,6 +544,9 @@ export class MailReader {
       recheck();
       await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved,
         result.items, { expiresAt, recheck, ancestors: proof?.ancestors ?? [] }, selected.map((row, index) => ({
+          sharing: sharing?.status ? shareStamp :
+            refs.fileEvidence && op !== namedRoot && this.#extra.has("files.sharing.status") && proof?.business.has("driveId") ?
+              sharingStamp(row, tid, oid, resolved.driveId, { folder: resolved.driveItemId }) : undefined,
           tagUser: op === "teams.tagMembers" ? tagUser(row, tid) : undefined,
           ...libraries?.[index],
           root: refs.rootEvidence ? rootEvidence(row, tid, String(resolved.driveId)) : undefined,
