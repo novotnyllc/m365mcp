@@ -87,12 +87,12 @@ function setup(t: TestContext, selected = contracts) {
   return { grant, reader, store, calls, queue, pass, read, members };
 }
 
-test("group directory proofs stay out of the approved group mail candidates", () => {
+test("group directory candidates remain independent of group mail", () => {
   assert.equal(contracts.length, 12);
   assert.equal(groupDirectoryReads.length, 3);
   for (const read of groupDirectoryReads) {
     assert.ok(evidenceReads.includes(read));
-    assert.ok(!extraReads.some(registered => registered.right.id === read.right.id));
+    assert.equal(extraReads.find(registered => registered.right.id === read.right.id), read);
     assert.equal(read.operation.effect, "read");
     assert.deepEqual(read.right.scopes, ["GroupMember.Read.All"]);
     assert.doesNotMatch(JSON.stringify(read.operation.example), /11111111/);

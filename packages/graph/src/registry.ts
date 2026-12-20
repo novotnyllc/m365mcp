@@ -26,9 +26,7 @@ import { reads as sharepoint } from "./reads/sharepoint.ts";
 import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams } from "./reads/teams.ts";
 
-const pendingReads: readonly ReadContract[] = [
-  ...groupDirectoryReads, ...mailDeltaReads, ...profileSelectors, ...profileVisibility, ...contactDetails,
-];
+const pendingReads: readonly ReadContract[] = [];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [
@@ -36,6 +34,7 @@ const candidates: readonly ReadContract[] = [
   groupMembership, ...groupMailReads,
   calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
   ...profileReads,
+  ...groupDirectoryReads, ...mailDeltaReads, ...profileSelectors, ...profileVisibility, ...contactDetails,
 ];
 
 // Explicit catalog evidence only. Runtime grants are selected independently.
