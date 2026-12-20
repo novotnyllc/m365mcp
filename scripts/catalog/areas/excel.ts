@@ -1,4 +1,5 @@
 import type { Area, Family, Source } from "../families.ts";
+import type { Resolution } from "../resolution.ts";
 
 // Request shapes stay distinct: drive addressing, item addressing, containers and parameter variants are never merged.
 const locations: readonly (readonly [string, string])[] = [
@@ -285,3 +286,6 @@ export const area: Area = { topic: "Excel", rules: [
       status: "review", reason: why.malformed };
   } },
 ] };
+
+// No source is resolved. No Excel read is registered, and no row has evidence for an exclusion.
+export const resolutions: readonly Resolution[] = Object.freeze([]);

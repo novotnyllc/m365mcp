@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, review, type Source } from "../families.ts";
-import { area } from "./excel.ts";
+import { area, resolutions } from "./excel.ts";
 
 const drives = "/drives/{drive-id}/items/{driveItem-id}/workbook";
 const own = "/me/drive/items/{}/workbook";
@@ -115,4 +115,9 @@ test("unknown segments, methods and prefixes stay unclassified", () => {
   for (const row of unknown) assert.equal(classify(area, row), undefined, row.id);
   assert.throws(() => review(area, [operation("GET", "/unknown")]), /unclassified/);
   assert.equal(classify(area, { ...operation("GET", "/worksheets"), topic: "Files" }), undefined);
+});
+
+test("no source is resolved while no Excel read is registered", () => {
+  assert.equal(resolutions.length, 0);
+  assert.equal(Object.isFrozen(resolutions), true);
 });
