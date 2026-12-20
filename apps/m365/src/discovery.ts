@@ -297,6 +297,11 @@ function rank(task: string, choices: Choice[], lang: Language, room: number, opt
   if (decision?.kind === 'unsupported') throw new GraphError('unavailable');
   const { scope, library, preferred } = decision ?? {};
   const property = read ? selectionIntent(text, readKeys) : undefined;
+  // Question words and requests for content alone do not identify a
+  // workload. A matching field name cannot supply the missing entity.
+  if (read && !preferred && !property && readKeys.size &&
+      [...readKeys].every(key => ['content', 'count', 'detail', 'enumerate'].includes(key)))
+    return guidance[lang].clarify;
   const japanese = (word: string) => /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(word);
   const fold = (word: string) => word.normalize('NFD').replace(/\p{M}/gu, '');
   const latin = words.filter(word => /\p{Script=Latin}/u.test(word)).map(fold);

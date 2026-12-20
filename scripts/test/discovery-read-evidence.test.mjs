@@ -6,6 +6,12 @@ import { compileSelection } from "../../apps/m365/src/registration.ts";
 const { rights, discovery } = compileSelection({ reads: extraReads, changes: extraChanges, removal: true });
 
 const examples = {
+  "teams.joined": ["Which teams am I part of in Teams?", "¿A qué equipos de Teams pertenezco?", "自分の所属しているチームをTeamsで確認したい"],
+  "teams.members": ["Show members of this team in Teams", "Miembros del equipo elegido de Teams", "このチームのメンバーをTeamsで表示"],
+  "files.document.docx": ["Read the text of the Word document about reporting rules in OneDrive", "Lee el contenido del DOCX de reglas del club en OneDrive", "OneDriveのルール集のWord文書の本文を表示"],
+  "onenote.sharedText": ["Read the page about contacts in the shared OneNote notebook", "Lee la página de contactos de mi bloc compartido de OneNote", "共有のOneNoteで連絡先ページの内容を読んで"],
+  "onenote.pages": ["Which pages in this OneNote section were modified?", "¿Qué páginas tiene esta sección de OneNote y cuándo se modificaron?", "OneNoteのセクション内のページ一覧と更新日時は？"],
+  "mail.settings.locale": ["Check my Outlook time zone", "Dime el huso horario del buzón de Outlook", "Outlookのタイムゾーンを教えて"],
   "meetings.townhalls.registrationQuestions": ["Which registration fields are required for the town hall?", "Campos de registro obligatorios de la asamblea virtual", "タウンホールの登録時の質問を確認"],
   "calendar.personal.namedAttachments": ["Show attachments to this event on my secondary calendar", "Adjuntos del evento del calendario adicional", "既定以外のカレンダーの予定の添付ファイルを確認"],
   "tasks.planner.bucketTasks": ["List the tasks in this Planner bucket", "Enumera las tareas de este depósito de Planner", "Plannerのこのバケット内のタスク一覧"],
