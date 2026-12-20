@@ -345,7 +345,7 @@ export class Authority {
     const result = this.vault.storage.transactionSync(() => {
       const used = this.vault.token(proof);
       if (used?.kind === 'redeemed') {
-        this.vault.invalidate(used.lineage, 'retire');
+        this.vault.retireGeneration(used);
         return;
       }
       const id = digest(code);
@@ -411,7 +411,7 @@ export class Authority {
   #replay(id: string) {
     const token = this.vault.token(id);
     if (token?.kind !== 'spent') return false;
-    this.vault.invalidate(token.lineage, 'retire');
+    this.vault.retireGeneration(token);
     return true;
   }
 
@@ -434,7 +434,7 @@ export class Authority {
   revoke(raw: string) {
     this.vault.storage.transactionSync(() => {
       const token = this.vault.token(digest(raw));
-      if (token && token.kind !== 'redeemed') this.vault.invalidate(token.lineage, 'retire');
+      if (token && token.kind !== 'redeemed') this.vault.retireGeneration(token);
     });
   }
 

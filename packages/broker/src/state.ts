@@ -113,6 +113,7 @@ export class Vault {
       CREATE TABLE IF NOT EXISTS broker_tokens(
         id TEXT PRIMARY KEY, kind TEXT, lineage TEXT, generation INTEGER, expires INTEGER);
       CREATE INDEX IF NOT EXISTS broker_token_lineage ON broker_tokens(lineage);
+      CREATE INDEX IF NOT EXISTS broker_token_expiry ON broker_tokens(expires);
       CREATE TABLE IF NOT EXISTS broker_profiles(subject TEXT PRIMARY KEY, profile TEXT UNIQUE)`);
   }
 
@@ -206,11 +207,24 @@ export class Vault {
     return this.sql.exec<Token>('SELECT * FROM broker_tokens WHERE id=? AND expires>?', id, Date.now()).toArray()[0];
   }
 
+  // Called inside the replay/revocation transaction. A disjoint replacement remains
+  // revocable by the predecessor until exchange commits the successor generation.
+  retireGeneration({ lineage, generation }: Token) {
+    if (!lineage) return;
+    const current = this.sql.exec(`SELECT 1 FROM broker_records
+      WHERE id=? AND lineage=? AND kind IN ('family','replacement') AND generation=? AND expires>?`,
+    lineage, lineage, generation, Date.now()).toArray();
+    if (current.length) this.invalidate(lineage, 'retire');
+  }
+
   invalidate(lineage: string, change: 'reduce' | 'replace' | 'retire') {
     this.#invalidate?.(lineage, change === 'retire');
     this.sql.exec("DELETE FROM broker_records WHERE lineage=? AND kind!='family'", lineage);
     if (change !== 'reduce') {
-      this.sql.exec('DELETE FROM broker_tokens WHERE lineage=?', lineage);
+      // Spent refreshes and code proofs stay non-authorizing through their original
+      // absolute cutoff. At final retirement sever even the opaque lineage link.
+      this.sql.exec("DELETE FROM broker_tokens WHERE lineage=? AND kind IN ('access','refresh')", lineage);
+      if (change === 'retire') this.sql.exec("UPDATE broker_tokens SET lineage='' WHERE lineage=?", lineage);
       this.sql.exec("DELETE FROM broker_records WHERE lineage=? AND kind='family'", lineage);
     }
   }
@@ -226,7 +240,9 @@ export class Vault {
   }
 
   async schedule(external?: number | null) {
-    const { next } = this.sql.exec<{ next: number | null }>('SELECT min(expires) AS next FROM broker_records').one();
+    const { next } = this.sql.exec<{ next: number | null }>(`SELECT min(expiry) AS next FROM (
+      SELECT min(expires) AS expiry FROM broker_records UNION ALL SELECT min(expires) AS expiry FROM broker_tokens
+    )`).one();
     const earliest = Math.min(next ?? Infinity, external ?? Infinity);
     if (Number.isFinite(earliest)) {
       const alarm = await this.storage.getAlarm();
