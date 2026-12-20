@@ -1,12 +1,19 @@
 // A calendar response goes to the organizer. An explicitly addressed
 // message must not silently substitute that role for a person or group.
 function otherAddressee(text: string) {
-  const recipient = text.match(/^(?:reply to|respond to|tell|say to|(?:dile|responde|contesta|comunica) al?) (.+)$/u)?.[1];
+  // Parse the addressee separately from the reported attendance clause.
+  // Only some response verbs can take a direct object without a preposition.
+  const [lead = ''] = text.split(/\s+(?:that|que)\s+/u, 1);
+  // Spanish personal "a" is an address marker only after a Spanish
+  // directive. Otherwise "a" could be an article, as in "send a no".
+  const recipient = lead.match(/^(?:dile|di|avisa|responde|contesta|comunica|confirma(?:le)?) al? (.+)$/u)?.[1] ??
+    lead.match(/^\p{L}+(?: back)? (?:to|with) (.+)$/u)?.[1] ??
+    lead.match(/^(?:tell|answer) (?!yes\b|no\b|maybe\b|i\b)(.+)$/u)?.[1];
   if (recipient && !/^(?:(?:the|this|that|my|la|el|esta|esa|mi) )?(?:(?:meeting|calendar) )?(?:organi[sz]er|host|invitation|invite|meeting|organizador[a]?|anfitrion[a]?|invitacion|reunion)\b/u.test(recipient)) return true;
   // Japanese addresses may precede the response or follow the quoted
   // attendance clause. Exclude the invitation itself and the host.
-  const address = text.replace(/(?:主催者|開催者|オーガナイザー|会議|ミーティング|招待|招待状|予定表|カレンダー)に/gu, ' ');
-  return /に[^。!?]*(?:返信|回答|返事|伝え|連絡|通知)/u.test(address);
+  const remaining = text.replace(/(?:主催者|開催者|オーガナイザー|会議|ミーティング|招待|招待状|予定表|カレンダー)[にへ]/gu, ' ');
+  return /[にへ][^。!?]*(?:返信|回答|返事|伝え|連絡|通知)/u.test(remaining);
 }
 
 // Calendar changes distinguish personal events, organizers and attendees.
@@ -29,7 +36,7 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   // Polarity describes *what* to communicate. Require a separate,
   // affirmative request to communicate it. A prediction, explanation or
   // statement about attending must never change the attendee's response.
-  const response = /^(?:accept|decline|reject|turn down|respond|reply|tell|say|send (?:(?:a|an) )?(?:yes|no|my response)|rsvp|mark|answer|confirm|count me in|put me down|acepta(?:r|la)?|rechazar?|declinar?|contesta|responde|dile|di|comunica|avisa|marca|confirmar?)\b/u.test(text) ||
+  const response = /^(?:accept|decline|reject|turn down|respond|reply|tell|say|send (?:(?:a|an) )?(?:yes|no|my response)|rsvp|mark|answer|confirm|count me in|put me down|acepta(?:r|la)?|rechazar?|declinar?|contesta|responde|dile|di|comunica|avisa|marca|confirma(?:r|le)?)\b/u.test(text) ||
     /(?:承諾|受諾|辞退|回答|返答|返事|返信|通知|連絡)(?:を)?(?:して(?:ください|ほしい)?|したい)$|(?:伝えて|断って|受けて)(?:おいて)?(?:ください|ほしい)?$/u.test(text);
   // An RSVP verb is not evidence of a calendar invitation. Virtual
   // event registration and calendar responses require distinct targets.
@@ -63,7 +70,7 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   // An inability to attend is negative even though it contains “attend”.
   const inability = /\b(?:cannot|can't|won't|unable to|will not) (?:make|attend|join|come|be there)|\bno (?:puedo |voy a )?(?:asistir|ir)\b|参加(?:できない|しません)/u.test(text);
   const tentative = /\b(?:tentative(?:ly)?|maybe|provisiona(?:l|lmente)|quiza[s]?|tal vez|might attend|may be able|may attend|might make|not sure|possibly)\b|仮(?:の)?(?:出席|承諾|参加)|仮で|未定|暫定/u.test(text);
-  const yes = !inability && /\b(?:accept|(?:rsvp|reply|respond|say|send (?:a|an)) yes|confirm (?:my )?attendance|accepting|(?:i am|i'm) attending|(?:will|i'll) (?:attend|be there|join)|voy a asistir|count me in|acepta(?:r|la)?|(?<!no )asistire|confirmar? (?:mi )?asistencia|si asistire)\b|承諾|出席(?:で|する|します)|参加(?:で|の返事|と回答|する|します)|受諾/u.test(text);
+  const yes = !inability && /\b(?:accept|(?:rsvp|reply|respond|say|send (?:a|an)) yes|confirm (?:my )?attendance|accepting|(?:i am|i'm) attending|(?:will|i'll) (?:attend|be there|join)|voy a asistir|count me in|acepta(?:r|la)?|(?<!no )asistire|confirmar? (?:mi )?asistencia|si asistire)\b|承諾|(?:出席|参加)(?:で|と|の返事|する|します)|受諾/u.test(text);
   const no = inability || /\b(?:decline|reject|turn down|(?:rsvp|reply|respond|say|send (?:a|an)) no|cannot attend|can't attend|won't attend|declina(?:r)?|rechaza(?:r)?|no asistire|no puedo asistir)\b|辞退|欠席|不参加|断って|断る/u.test(text);
   const recipient = meeting || invitation || single || privateEvent;
   if (recipient && (yes || no || declineReply || tentative)) {

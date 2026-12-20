@@ -506,7 +506,7 @@ export function intent(text: string, tokens: string[]) {
   const polarity = normalized
     // In a reported attendance response the negation belongs to the
     // attendee. Preserve the recipient for the calendar conflict check.
-    .replace(/^(dile|responde|contesta|comunica) (a(?:l)? [^.?!]+? que) no (?=asistire|puedo asistir|voy a asistir)/u, '$1 $2 ')
+    .replace(/^(dile|di|avisa|responde|contesta|comunica|confirma(?:le)?) (a(?:l)? [^.?!]+? que) no (?=asistire|puedo asistir|voy a asistir)/u, '$1 $2 ')
     .replace(/\b(rsvp|reply|respond|say|send (?:a|an)|(?:responde|contesta|dile|di)(?: al organizador)? que) no\b/g, '$1')
     .replace(/\b(?:without|no|sin) (?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b/g, '')
     .replace(/\b(?:without|sin) (?:attachments?|adjuntos?|archivos adjuntos|copies|cc|copias)\b/g, '')
@@ -555,9 +555,9 @@ export function intent(text: string, tokens: string[]) {
     inFolder ? acts.has('create') && 'createInFolder' :
     acts.has('rename') ? 'renameFolder' : acts.has('create') && (keys.has('child') ? 'createChildFolder' : 'createFolder') :
     acts.has('rename') ? 'update' : acts.has('delete') ? 'delete' : acts.has('create') && 'create';
-  // A quoted title can veto a calendar target, but can never supply a
-  // command. Inspect the original nouns only after detecting an action.
-  const targets = calendarAction && request.includes('value') ? dimensions(original) : keys;
+  // Both quotes and naming clauses mask titles. After identifying a
+  // calendar command, use original nouns only to veto a conflicting target.
+  const targets = calendarAction && normalized !== original ? dimensions(original) : keys;
   const outcome = calendarAction === 'statement' ? 'paused' :
     calendarAction === 'conflict' || calendarAction && (targets.has('webinar') || targets.has('townhall')) ? 'ambiguous' :
     disposition(request, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
