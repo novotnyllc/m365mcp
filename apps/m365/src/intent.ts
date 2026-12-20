@@ -1,5 +1,5 @@
 import { maskValues, requestClause, disposition, inspection as describesAction } from './routing-policy.ts';
-import { calendarIntent } from './calendar-intent.ts';
+import { calendarIntent, shortResponse } from './calendar-intent.ts';
 
 // Concepts are retrieval evidence only. Effects and access always come from
 // the registered operation and the broker, never from translated text.
@@ -526,11 +526,11 @@ export function intent(text: string, tokens: string[]) {
   const stateTime = /(?:作成|変更|チェック|更新|削除|追加|完了)(?:した|された)?(?:日|日時|時間|時刻)|(?:はいつ|いつ.*(?:した|された))/u.test(normalized);
   const question = /(?:どこ|誰|どれ|何|いつ|どう)[^。?!]*[?？]$/u.test(normalized) || keys.has('count') && /(?:教え|表示|数え|調べ|知りたい)/.test(normalized) || /^(?:how (?:much|far|often|many|long)|¿(?!puedes\b|podrias\b|quieres\b))|(?:何(?:件|人|個|回)|いくつ|どこまで|どれだけ|いつから|どんな|どうなっ)|(?:た|る|い|す|か)\?$/u.test(normalized);
   const inquiry = question || stateTime || stateQuestion || inspection || /^(?:[¿]?(?:can i|may i|could i|am i|are we|is|does|has|was|were|puedo|puede|se puede|es posible|esta permitido|como puedo)\b)|\b(?:possible|supported|supports|ability|permission|permissions|allowed|permitido|permite|posible)\b|可能|でき(?:ますか|るか|る？)|対応して|可否|権限|許可/u.test(normalized);
-  const polarity = normalized
+  const polarity = normalized.replace(shortResponse, 'response')
     // In a reported attendance response the negation belongs to the
     // attendee. Preserve the recipient for the calendar conflict check.
     .replace(/^(dile|di|avisa|responde|contesta|comunica|confirma(?:le)?) (a(?:l)? [^.?!]+? que) no (?=asistire|puedo asistir|voy a asistir)/u, '$1 $2 ')
-    .replace(/\b(rsvp|reply|respond|say|send (?:a|an)|(?:responde|contesta|dile|di)(?: al organizador)? que) no\b/g, '$1')
+    .replace(/\b((?:responde|contesta|dile|di)(?: al organizador)? que) no\b/g, '$1')
     .replace(/\b(?:without|no|sin) (?:any |sending |enviar )?(?:invit\w*|guests|attendees|asistentes|participants|participantes)\b/g, '')
     .replace(/\b(?:without|sin) (?:attachments?|adjuntos?|archivos adjuntos|copies|cc|copias)\b/g, '')
     .replace(/履歴(?=の[^。!?]{0,24}(?:フォルダ|ファイル|メール))/gu, '値')
@@ -546,6 +546,14 @@ export function intent(text: string, tokens: string[]) {
       /\b(?:existing|already|into|in|to|al|en)\b|既存/.test(normalized) && !/bloc de notas/.test(normalized);
   if (keys.has('event') && !keys.has('chat')) acts.delete('quote');
   if (keys.has('notebook') && !keys.has('sharepoint') && !/共有(?:する|したい|して)/.test(normalized)) acts.delete('share');
+  // A content predicate binds a channel name to the mail being searched.
+  // Keep both targets for unresolved alternatives and all change requests.
+  if (readOnly && keys.has('mail') && keys.has('channel') &&
+      /\b(?:emails?|mail) (?:mentioning|containing)\b|\bcorreos? que (?:mencion[ae]n?|contienen?)\b|(?:チャネル|チャンネル)を含むメール/u.test(normalized)) {
+    keys.delete('channel');
+    keys.delete('teams');
+    keys.delete('team');
+  }
   if (readOnly && !(acts.has('unhide') && /^show\b/.test(normalized) && !inquiry)) acts.clear();
   // A request for a specific change should never fall back to a nearby read.
   // Some verbs also describe state or inspection (check, complete, like).

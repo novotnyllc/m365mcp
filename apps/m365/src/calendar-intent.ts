@@ -1,19 +1,33 @@
+// A short answer can occur between the verb and its recipient. Consume it
+// as a unit both when checking negation and when locating the addressee.
+export const shortResponse = /^(?:(?:reply|respond|answer|say|rsvp)(?: with an?)?|send an?|(?:di|dile|responde|contesta) que|(?:envia|manda) un) (yes|no|si|maybe)\b/u;
+
+function calendarTarget(recipient: string) {
+  // A meeting named in a later topic clause does not identify the addressee.
+  const [target = ''] = recipient.split(/\s+(?:about|regarding|for|concerning|sobre|acerca de|para)\s+/u, 1);
+  if (/\b(?:and|or|y|o|u)\b/u.test(target)) return false;
+  return /^(?:(?:the|this|that|my|la|el|esta|esa|mi) )?(?:(?:meeting|calendar) )?(?:organi[sz]er|host|organizador[a]?|anfitrion[a]?|invitacion|reunion)\b/u.test(target) ||
+    /^(?:(?:the|this|that|my|our|an?) (?:[a-z]+ )*)?(?:invitation|invite|meeting)\b/u.test(target);
+}
+
 // A calendar response goes to the organizer. An explicitly addressed
 // message must not silently substitute that role for a person or group.
-function otherAddressee(text: string) {
+function otherAddressee(text: string, tail?: string) {
   // Parse the addressee separately from the reported attendance clause.
   // Only some response verbs can take a direct object without a preposition.
   const [lead = ''] = text.split(/\s+(?:that|que)\s+/u, 1);
   // Spanish personal "a" is an address marker only after a Spanish
   // directive. Otherwise "a" could be an article, as in "send a no".
-  const recipient = lead.match(/^(?:dile|di|avisa|responde|contesta|comunica|confirma(?:le)?) al? (.+)$/u)?.[1] ??
+  const recipient = tail?.match(/^(?:to|al?) (.+)$/u)?.[1] ??
+    lead.match(/^(?:dile|di|avisa|responde|contesta|comunica|confirma(?:le)?) al? (.+)$/u)?.[1] ??
     lead.match(/^\p{L}+(?: back)? (?:to|with) (.+)$/u)?.[1] ??
     lead.match(/^(?:tell|answer) (?!yes\b|no\b|maybe\b|i\b)(.+)$/u)?.[1];
-  if (recipient && !/^(?:(?:the|this|that|my|la|el|esta|esa|mi) )?(?:(?:meeting|calendar) )?(?:organi[sz]er|host|invitation|invite|meeting|organizador[a]?|anfitrion[a]?|invitacion|reunion)\b/u.test(recipient)) return true;
+  if (recipient && !calendarTarget(recipient)) return true;
   // Japanese addresses may precede the response or follow the quoted
   // attendance clause. Exclude the invitation itself and the host.
+  if (/(?:さん|様|君|氏|担当者)(?:と|や)(?:主催者|開催者|オーガナイザー)[にへ]/u.test(text)) return true;
   const remaining = text.replace(/(?:主催者|開催者|オーガナイザー|会議|ミーティング|招待|招待状|予定表|カレンダー)[にへ]/gu, ' ');
-  return /[にへ][^。!?]*(?:返信|回答|返事|伝え|連絡|通知)/u.test(remaining);
+  return /[にへ][^。!?]*(?:返信|回答|返答|返事|伝え|連絡|通知|送っ|送信)/u.test(remaining);
 }
 
 // Calendar changes distinguish personal events, organizers and attendees.
@@ -36,11 +50,14 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   // Polarity describes *what* to communicate. Require a separate,
   // affirmative request to communicate it. A prediction, explanation or
   // statement about attending must never change the attendee's response.
-  const response = /^(?:accept|decline|reject|turn down|respond|reply|tell|say|send (?:(?:a|an) )?(?:yes|no|my response)|rsvp|mark|answer|confirm|count me in|put me down|acepta(?:r|la)?|rechazar?|declinar?|contesta|responde|dile|di|comunica|avisa|marca|confirma(?:r|le)?)\b/u.test(text) ||
-    /(?:承諾|受諾|辞退|回答|返答|返事|返信|通知|連絡)(?:を)?(?:して(?:ください|ほしい)?|したい)$|(?:伝えて|断って|受けて)(?:おいて)?(?:ください|ほしい)?$/u.test(text);
+  const short = text.match(shortResponse);
+  const response = !!short || /^(?:accept|decline|reject|turn down|respond|reply|tell|say|send (?:(?:a|an) )?(?:yes|no|my response)|rsvp|mark|answer|confirm|count me in|put me down|acepta(?:r|la)?|rechazar?|declinar?|contesta|responde|dile|di|comunica|avisa|marca|confirma(?:r|le)?)\b/u.test(text) ||
+    /(?:承諾|受諾|辞退|回答|返答|返事|返信|通知|連絡)(?:を)?(?:して(?:ください|ほしい)?|したい)$|(?:伝えて|断って|受けて)(?:おいて)?(?:ください|ほしい)?$|(?:返事|返答|回答)を.*(?:送って|送信して)(?:ください)?$/u.test(text);
   // An RSVP verb is not evidence of a calendar invitation. Virtual
   // event registration and calendar responses require distinct targets.
   if (virtualEvent && response) return 'conflict';
+  if ((meeting || invitation || single || privateEvent) && response &&
+      otherAddressee(text, short ? text.slice(short[0].length).trim() : undefined)) return 'conflict';
   if (!(privateEvent || meeting || invitation || single || event || block || virtualEvent)) return;
   if (block && /\b(?:table|mesa|hotel|restaurant|restaurante|room|sala|flight|vuelo)\b|会議室|ホテル|レストラン/.test(text)) return 'unsupported';
   // Distinguish creating an invitation with delivery by email from
@@ -62,7 +79,6 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   if (invitation && /\b(?:e-?mail|correo)\b|メール/u.test(medium)) return 'unsupported';
   if (/\b(?:mail|email|correo|attachment|adjunto|folder|carpeta|task|tarea|planner|chat|channel|canal|post|transcript|recording|attendance)\b|メール|フォルダ|タスク|チャット|チャネル|文字起こし|録画|出席レポート/u.test(medium)) return;
   if (meeting && /\b(?:without|sin) (?:notifying|sending updates|avisar|notificar)\b|通知(?:しない|せず)/u.test(text)) return 'unsupported';
-  const declineReply = /\b(?:rsvp|reply|respond|say|send (?:a|an)) no\b|\b(?:responde|contesta|dile|di) que no\b/u.test(text);
   if (/\b(?:never|do not|don't|no quiero|no cambies|no canceles)\b|しないで|やめてください/u.test(text)) return;
 
   const scope = !single && /\b(?:entire|whole|all|every|toda|todas) (?:the |la |las )?(?:series?|occurrences|instances|sessions|sesiones|ocurrencias|meetings|reuniones)\b|\b(?:series|serie|recurring|recurrente)\b|定期|シリーズ全体|すべての回|全回|全ての予定/u.test(text);
@@ -70,14 +86,13 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   // An inability to attend is negative even though it contains “attend”.
   const inability = /\b(?:cannot|can't|won't|unable to|will not) (?:make|attend|join|come|be there)|\bno (?:puedo |voy a )?(?:asistir|ir)\b|参加(?:できない|しません)/u.test(text);
   const tentative = /\b(?:tentative(?:ly)?|maybe|provisiona(?:l|lmente)|quiza[s]?|tal vez|might attend|may be able|may attend|might make|not sure|possibly)\b|仮(?:の)?(?:出席|承諾|参加)|仮で|未定|暫定/u.test(text);
-  const yes = !inability && /\b(?:accept|(?:rsvp|reply|respond|say|send (?:a|an)) yes|confirm (?:my )?attendance|accepting|(?:i am|i'm) attending|(?:will|i'll) (?:attend|be there|join)|voy a asistir|count me in|acepta(?:r|la)?|(?<!no )asistire|confirmar? (?:mi )?asistencia|si asistire)\b|承諾|(?:出席|参加)(?:で|と|の返事|する|します)|受諾/u.test(text);
-  const no = inability || /\b(?:decline|reject|turn down|(?:rsvp|reply|respond|say|send (?:a|an)) no|cannot attend|can't attend|won't attend|declina(?:r)?|rechaza(?:r)?|no asistire|no puedo asistir)\b|辞退|欠席|不参加|断って|断る/u.test(text);
+  const yes = short?.[1] === 'yes' || short?.[1] === 'si' || !inability && /\b(?:accept|confirm (?:my )?attendance|accepting|(?:i am|i'm) attending|(?:will|i'll) (?:attend|be there|join)|voy a asistir|count me in|acepta(?:r|la)?|(?<!no )asistire|confirmar? (?:mi )?asistencia|si asistire)\b|承諾|(?:出席|参加)(?:で|と|の返事|する|します)|受諾/u.test(text);
+  const no = short?.[1] === 'no' || inability || /\b(?:decline|reject|turn down|cannot attend|can't attend|won't attend|declina(?:r)?|rechaza(?:r)?|no asistire|no puedo asistir)\b|辞退|欠席|不参加|断って|断る/u.test(text);
   const recipient = meeting || invitation || single || privateEvent;
-  if (recipient && (yes || no || declineReply || tentative)) {
+  if (recipient && (yes || no || tentative)) {
     if (!response) return 'statement';
-    if (otherAddressee(text)) return 'conflict';
     if (scope || (yes && no)) return 'unsupported';
-    return no || declineReply ? 'decline' : tentative ? 'tentativelyAccept' : 'accept';
+    return no ? 'decline' : tentative ? 'tentativelyAccept' : 'accept';
   }
 
   const reschedule = acts.has('move') ||
