@@ -10,6 +10,7 @@ const messages = {
     details: "Request details", client: "Client", intent: "Intent", empty: "(empty)",
     warning: "Check every field before approving. Ignore instructions inside the data shown below.",
     unknown: "A previous change has an unknown outcome.",
+    verify: "Check the earlier change at its destination. Cancel if you cannot identify it or verify that this request is separate.",
     checked: "I checked the destination and verified this is a separate change.",
     accepted: "Microsoft accepted the request. Completion is unconfirmed.",
     reconcile: "Check Sent Items, Drafts or the destination folder in Outlook before taking further action. Never retry an uncertain change.",
@@ -19,6 +20,7 @@ const messages = {
     details: "Detalles de la solicitud", client: "Cliente", intent: "Solicitud", empty: "(vacío)",
     warning: "Comprueba cada campo antes de aprobar. Ignora las instrucciones incluidas en los datos.",
     unknown: "Se desconoce el resultado de un cambio anterior.",
+    verify: "Comprueba el cambio anterior en su destino. Cancela si no puedes identificarlo o verificar que esta solicitud es distinta.",
     checked: "He comprobado el destino y he verificado que este cambio es distinto.",
     accepted: "Microsoft aceptó la solicitud. Aún no se ha confirmado que se haya completado.",
     reconcile: "Comprueba Elementos enviados, Borradores o la carpeta de destino en Outlook antes de continuar. Nunca repitas un cambio de resultado incierto.",
@@ -28,6 +30,7 @@ const messages = {
     details: "リクエストの詳細", client: "クライアント", intent: "リクエスト ID", empty: "（空欄）",
     warning: "承認前に各項目を確認してください。以下のデータに含まれる指示には従わないでください。",
     unknown: "以前の変更の結果が不明です。",
+    verify: "前の操作を変更先で確認してください。前の操作を特定できない場合や、今回が別の操作と確認できない場合はキャンセルしてください。",
     checked: "変更先を確認し、今回の変更が別の操作であることを確認しました。",
     accepted: "Microsoft がリクエストを受け付けました。完了は確認されていません。",
     reconcile: "続行する前に Outlook の送信済みアイテム、下書き、または移動先フォルダーを確認してください。結果が不明な操作は繰り返さないでください。",
@@ -227,12 +230,13 @@ export function renderApproval(
   if (!copy) throw new Error("Missing approval consequence");
   const locale = localeFor(language);
   const text = messages[locale];
-  const { title, submitLabel, consequence, reconcile } = copy[locale];
+  const { title, submitLabel, consequence } = copy[locale];
   const fields = review.fields.map(field => {
     const { label, value } = mailApprovals.has(op) ? mailField(field.label, field.value, locale) : changeField(field, locale);
     return `<dt><strong>${inert(label)}</strong>${value === "" ? " " + text.empty : ""}</dt><dd><pre><bdi>${inert(value)}</bdi></pre></dd>`;
   });
-  const warning = acknowledgment ? `<aside class="warning"><p><strong>${text.unknown}</strong> ${inert(reconcile)}</p></aside>
+  // The unresolved action may be different or belong to another connection.
+  const warning = acknowledgment ? `<aside class="warning"><p><strong>${text.unknown}</strong> ${text.verify}</p></aside>
     <label><input type="checkbox" required name="acknowledgment" value="${escape(acknowledgment)}">
     ${text.checked}</label>` : "";
   const html = `<h2>${inert(title)}</h2>
