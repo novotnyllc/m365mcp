@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import { isReadContract, type ReadContract } from "./contracts.ts";
 import { GraphError, object, operations, plan, rights } from "./mail.ts";
+import { issueReferences, resolveReferences, validateConsumers, type Consumes } from "./references.ts";
 
 export { GraphError };
 
@@ -35,13 +36,15 @@ const encoder = new TextEncoder();
 const [read] = rights;
 type ReadStep = ReturnType<typeof plan> | ReturnType<ReadContract["plan"]>;
 
-function nextLink(value: unknown, first: URL, code: "invalid_cursor" | "provider_error") {
+function nextLink(value: unknown, first: URL, code: "invalid_cursor" | "provider_error", pagingKey: string) {
   if (typeof value !== "string" || value.length > 8192 || /[^!-~]|[#;\\]|%(?![0-9a-f]{2})/i.test(value)) {
     throw new GraphError(code);
   }
   // Compare before URL normalization to reject path aliases, alternate authorities and dot segments.
-  const path = value.split("?", 1)[0]?.replace(/%3d/gi, "=");
-  if (path !== (first.origin + first.pathname).replace(/%3d/gi, "=")) throw new GraphError(code);
+  if (!value.startsWith(first.origin + "/")) throw new GraphError(code);
+  const normalize = (s: string) => s.replace(/%3d|%3a|%40/gi, decodeURIComponent);
+  const path = value.slice(first.origin.length).split("?", 1)[0] ?? "";
+  if (normalize(path) !== normalize(first.pathname)) throw new GraphError(code);
   const params = new URL(value).searchParams;
   for (const [key, expected] of first.searchParams) {
     if (params.get(key) !== expected) throw new GraphError(code);
@@ -50,21 +53,23 @@ function nextLink(value: unknown, first: URL, code: "invalid_cursor" | "provider
   for (const [key, part] of params) {
     if (params.getAll(key).length !== 1) throw new GraphError(code);
     if (first.searchParams.has(key)) continue;
+    if (pagingKey !== "legacy" && pagingKey !== "graph" && key !== pagingKey) throw new GraphError(code);
     if (page || !(key === "$skip" && /^[1-9]\d{0,14}$/.test(part) ||
-      key === "$skiptoken" && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(part))) throw new GraphError(code);
+      (key === "$skiptoken" || (key === "$skipToken" && pagingKey !== "legacy")) &&
+      /^[A-Za-z0-9._~+/-]+={0,2}$/.test(part))) throw new GraphError(code);
     page = true;
   }
   if (!page) throw new GraphError(code);
   return value;
 }
 
-function resume(raw: string | undefined, binding: string, first: URL) {
+function resume(raw: string | undefined, binding: string, first: URL, pagingKey: string) {
   try {
     const record = raw && parseUniqueJSON(raw);
     if (object(record) && record.binding === binding && typeof record.expiresAt === "number" &&
         record.expiresAt > Date.now() && record.expiresAt <= Date.now() + ttl &&
         typeof record.seen === "number" && Number.isSafeInteger(record.seen) && record.seen >= 0) {
-      return { url: nextLink(record.next, first, "invalid_cursor"), expiresAt: record.expiresAt, seen: record.seen };
+      return { url: nextLink(record.next, first, "invalid_cursor", pagingKey), expiresAt: record.expiresAt, seen: record.seen };
     }
   } catch {
     // Never expose a damaged record, provider URL or a parser excerpt.
@@ -176,7 +181,7 @@ export class MailReader {
     };
   }
 
-  async #fetch(grant: GraphGrant, right: string, step: ReadStep, page: { url: string; expiresAt: number }, signal?: AbortSignal) {
+  async #fetch(grant: GraphGrant, right: string, step: ReadStep, page: { url: string; expiresAt: number }, signal?: AbortSignal, check?: () => void) {
     const deadline = Date.now() + 12_000;
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
@@ -194,6 +199,7 @@ export class MailReader {
         });
         return this.prepareMail(grant, controller, async throttle => {
           signal?.throwIfAborted();
+          check?.();
           if (Date.now() >= page.expiresAt) throw new GraphError("invalid_cursor");
           if (Date.now() >= deadline) throw new GraphError("provider_error");
           try {
@@ -223,6 +229,23 @@ export class MailReader {
     }
   }
 
+  #resolve(grant: GraphGrant, consumes: Consumes, args: Record<string, unknown>) {
+    return resolveReferences(grant, this.#storeFor(grant), consumes, args, issuer => {
+      const current = this.#extra.get(issuer.id)?.right;
+      return current?.revision === issuer.revision && current.limits === issuer.limits &&
+        grant.rights.some(r => r.id === issuer.id && r.effect === "read" && r.revision === issuer.revision &&
+          r.limits === issuer.limits && current.scopes.every(scope => r.scopes.includes(scope)));
+    });
+  }
+
+  // Trusted change contracts bind these rules to their own authority and validate
+  // the resolved path grammar. Recheck synchronously at the point of dispatch.
+  async resolveChange(grant: GraphGrant, consumes: Consumes, args: Record<string, unknown>, ids: readonly string[] = Object.keys(args)) {
+    validateConsumers(consumes, ids);
+    const proof = await this.#resolve(grant, consumes, args);
+    return { args: proof.args, recheck: proof.recheck };
+  }
+
   async read(grant: GraphGrant, op: string, args: unknown, cursor?: string, signal?: AbortSignal): Promise<Page> {
     grant.recheck();
     const extra = this.#extra.get(op);
@@ -231,33 +254,47 @@ export class MailReader {
         right.scopes.every(s => r.scopes.includes(s)) && (!extra || r.limits === extra.right.limits))) {
       throw new GraphError("unavailable");
     }
-    const step = extra ? extra.plan(args) : plan(op, args);
+    const refs = extra?.references;
+    const input = refs?.parse(args);
+    const proof = input && refs?.consumes ? await this.#resolve(grant, refs.consumes, input) : undefined;
+    const resolved = proof?.args ?? input;
+    const step = extra ? extra.plan(resolved ?? args, grant.identity) : plan(op, args);
+    const pagingKey = "pagingKey" in step ? step.pagingKey : "legacy";
     const pageable = !step.single && step.method === "GET";
     const { tid, oid } = grant.identity;
     const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
       tid, oid, grant.clientId, right.id, right.revision, transportRevision, op, step.url.href,
-      ...(extra ? [extra.right.limits] : [])]);
+      ...(extra ? [extra.right.limits] : []), ...(proof ? [proof.ancestors] : [])]);
     let page = { url: step.url.href, expiresAt: Infinity, seen: 0 };
     if (cursor !== undefined) {
       if (!pageable || typeof cursor !== "string" || !cursorPattern.test(cursor)) throw new GraphError("invalid_cursor");
-      page = resume(await this.#storeFor(grant).get(grant.lineage, cursor), binding, step.url);
+      page = resume(await this.#storeFor(grant).get(grant.lineage, cursor), binding, step.url, pagingKey);
     }
-    const data = await this.#fetch(grant, right.id, step, page, signal);
+    proof?.recheck();
+    const data = await this.#fetch(grant, right.id, step, page, signal, proof?.recheck);
     signal?.throwIfAborted();
     const rows = step.single ? [data] : data.value;
     const link = data["@odata.nextLink"];
+    if ("skipTop" in step && step.skipTop && Array.isArray(rows) && rows.length > step.size) throw new GraphError("too_large");
     if (!Array.isArray(rows) || rows.length > step.size || (!pageable && link !== undefined)) {
       throw new GraphError("provider_error");
     }
-    const next = link === undefined ? undefined : nextLink(link, step.url, "provider_error");
+    const next = link === undefined ? undefined : nextLink(link, step.url, "provider_error", pagingKey);
     if (next === page.url) throw new GraphError("provider_error");
     const seen = page.seen + rows.length;
     const capped = op === "mail.search" && seen >= 1000;
     const result: Page = { items: rows.map(step.project), complete: link === undefined && !capped };
+    if (input && refs?.itemKey && refs.consumes?.[refs.itemKey]) {
+      const key = refs.itemKey;
+      if (refs.produces?.field !== "id") for (const item of result.items) item.id = input[key];
+    }
+    if (extra && resolved && refs?.produces) {
+      await issueReferences(grant, this.#storeFor(grant), extra.right, refs.produces, refs.parents, resolved, result.items, proof);
+    }
     const json = JSON.stringify(result);
     if (encoder.encode(json + JSON.stringify(json)).length > 31_500) throw new GraphError("too_large");
     if (next && !capped) {
-      const expiresAt = Date.now() + ttl;
+      const expiresAt = Math.min(Date.now() + ttl, proof?.expiresAt ?? Infinity);
       const record = JSON.stringify({ binding, next, expiresAt, seen });
       if (encoder.encode(record).length > 16_384) throw new GraphError("too_large");
       result.cursor = await this.#storeFor(grant).put(grant.lineage, record, expiresAt, () => grant.recheck());
@@ -265,6 +302,7 @@ export class MailReader {
     }
     signal?.throwIfAborted();
     grant.recheck();
+    proof?.recheck();
     return result;
   }
 }
