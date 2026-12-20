@@ -118,11 +118,31 @@ const directoryQueries = new Map([
   ["/{}/getmemberobjects", "get directory memberships"],
 ]);
 
+// Generated directory methods do not all have an operation page. The
+// orgContact resource defines the collection and explicitly makes it read-only.
+const organizationOnly = new Map([
+  ["contacts.GetCount-60f9 GET /contacts/$count", family("organization directory", "count contacts")],
+  ["contacts.delta GET /contacts/delta()", family("organization directory", "track contact changes")],
+  ["contacts.orgContact.UpdateOrgContact PATCH /contacts/{orgContact-id}", family("organization directory", "edit contacts", "update")],
+  ["contacts.orgContact.DeleteOrgContact DELETE /contacts/{orgContact-id}", family("organization directory", "delete contacts", "delete")],
+  ["contacts.orgContact.restore POST /contacts/{orgContact-id}/restore", family("organizational contact", "restore contact", "restore")],
+]);
+
 function directory(row: Source) {
   const target = "organizational contact";
   const match = /^\/contacts(\/.*|)$/.exec(path(row));
   if (!match) return;
   const suffix = match[1] ?? "";
+  if (row.kind === "operation" && (row.version === "v1.0" || row.version === "beta")) {
+    const decision = organizationOnly.get([row.operationId, row.method, row.path].join(" "));
+    if (decision) return {
+      ...decision, status: "excluded" as const,
+      evidence: "https://learn.microsoft.com/en-us/graph/api/resources/orgcontact?view=graph-rest-" + row.version,
+      reason: row.method === "GET"
+        ? "This request counts or tracks the entire organizational contact directory without a selected contact."
+        : "Graph defines organizational contacts as administrator-managed and read-only. This method would change a directory record.",
+    };
+  }
   if (row.method === "GET" && ["", "/delta", "/delta()"].includes(suffix)) {
     return outside(row, family("organization directory", suffix ? "track contact changes" : "list contacts"),
       suffix ? "orgcontact-delta" : "orgcontact-list", "Organization-wide contact inventory is outside user lookups.");

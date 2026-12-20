@@ -80,3 +80,27 @@ test("approved contacts changes have no directory target, delivery, sharing or u
     }
   }
 });
+
+test("organization-wide counts, sync and read-only directory changes preserve targeted contact reads", () => {
+  for (const version of ["v1.0", "beta"]) {
+    for (const [operationId, method, path] of [
+      ["contacts.GetCount-60f9", "GET", "/contacts/$count"],
+      ["contacts.delta", "GET", "/contacts/delta()"],
+      ["contacts.orgContact.UpdateOrgContact", "PATCH", "/contacts/{orgContact-id}"],
+      ["contacts.orgContact.DeleteOrgContact", "DELETE", "/contacts/{orgContact-id}"],
+      ["contacts.orgContact.restore", "POST", "/contacts/{orgContact-id}/restore"],
+    ] as const) {
+      const row = { kind: "operation", version, id: version + ":" + operationId, operationId, method, path,
+        topic: "People", subgroup: "Directory", documentation: [], grouped: [], scopes: [], selector: "directory",
+        unusual: false, body: false, parameters: [] } as const;
+      const decision = classify(area, row);
+      assert(decision?.status === "excluded");
+      assert.equal(decision.evidence, "https://learn.microsoft.com/en-us/graph/api/resources/orgcontact?view=graph-rest-" + version);
+      assert.notEqual(classify(area, { ...row, operationId: "unverified" })?.status, "excluded");
+      assert.notEqual(classify(area, { ...row, path: "/contacts/{orgContact-id}", method: "GET" })?.status, "excluded");
+    }
+  }
+  for (const path of ["/contacts/{}/manager", "/contacts/{}/memberOf", "/contacts/{}/directReports", "/me/contacts"]) {
+    assert.notEqual(decide("GET " + path)?.status, "excluded");
+  }
+});
