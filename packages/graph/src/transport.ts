@@ -316,6 +316,7 @@ export class MailReader {
     validateConsumers(consumes, ids);
     const proof = await this.#resolve(grant, consumes, args);
     return { args: proof.args, expiresAt: proof.expiresAt, recheck: proof.recheck,
+      workbooks: proof.workbooks as ReadonlyMap<string, string>,
       files: proof.files, business: proof.business, roots: proof.roots as ReadonlyMap<string, string> };
   }
 
