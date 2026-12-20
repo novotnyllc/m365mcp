@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { validateJpeg } from "./jpeg.ts";
 import { readBytes, readFileBytes } from "./bytes.ts";
 import { documentByteLimit, documentMime, readDocument, type DocumentKind } from "./documents.ts";
 import { fileChecks, fileEvidence, type FileStamp } from "./file-evidence.ts";
@@ -119,8 +120,7 @@ function simpleMedia(binary: "photo" | "noteText" | "transcript", url: string): 
     const limit = binary === "photo" ? 10_000 : binary === "noteText" ? 65_536 : 12_000;
     const bytes = await readBytes(response, { limit, accept }, signal, check);
     if (binary === "photo") {
-      if (bytes.length < 4 || bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255 ||
-        bytes.at(-2) !== 255 || bytes.at(-1) !== 217) invalid();
+      validateJpeg(bytes);
       return { mediaType: "image/jpeg", base64: Buffer.from(bytes).toString("base64") };
     }
     const body = utf8(bytes);

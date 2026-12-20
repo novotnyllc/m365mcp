@@ -166,6 +166,7 @@ export function defineDocumentChange(spec: DocumentChangeSpec) {
           const signal = AbortSignal.any([controller.signal, deadline]);
           const request = new Request(url, { redirect: "manual", signal, headers: {
             Authorization: "Bearer " + bearer, Accept: accept, ...(range && { Range: range }),
+            ...(accept !== "application/json" && { "Accept-Encoding": "identity" }),
           } });
           return reader.prepareMail(grant, controller, async throttle => {
             recheck();

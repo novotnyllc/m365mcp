@@ -256,7 +256,10 @@ test("directory, transcript speakers and JPEG content need individual permission
       const { description } = describeChoice(right, language);
       if (right.id === "people.directory.lookup") assert.match(description, /organization|organización|組織/);
       else if (right.id === "meetings.transcripts.content") assert.match(description, /speaker|oradores|発言者/);
-      else assert.match(description, /JPEG/);
+      else {
+        assert.match(description, /JPEG/);
+        assert.match(description, /untrusted|no confiables|安全性は保証されません/);
+      }
     }
   }
 });
