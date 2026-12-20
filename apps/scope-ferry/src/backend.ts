@@ -1,0 +1,155 @@
+import type { Grant, Right } from "@m365mcp/broker/src/oauth.ts";
+import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
+
+type Backend = { fetch(request: Request): Promise<Response> };
+type Access = Pick<Grant, "rights" | "dispatch" | "recheck">;
+type Fields = Record<string, unknown>;
+
+const protocolVersion = "2025-11-25";
+const legacy = "2025-06-18";
+const contract = "fixture-v1";
+const method = "tools/call";
+
+// Only reviewed, literal inputs and outputs cross this private binding. Change the contract at both ends together.
+export const rights = [
+  {
+    id: "fixture.read", revision: contract, effect: "read", scopes: ["Fixture.Read"],
+    label: "Read the sample", description: "Read a fixed synthetic sample from the private fixture.",
+    limits: { method, name: "fixture_read", arguments: { target: "sample" }, text: "sample" },
+  },
+  {
+    id: "fixture.write", revision: contract, effect: "write", scopes: ["Fixture.Write"],
+    label: "Simulate a write", description: "Send the probe value to the sample. No data is changed.",
+    limits: { method, name: "fixture_write", arguments: { target: "sample", value: "probe" }, text: "simulated" },
+  },
+] as const satisfies readonly Right[];
+type Route = typeof rights[number];
+
+function object(value: unknown): value is Fields {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function only(record: Fields, ...keys: string[]) {
+  return Object.keys(record).every(key => keys.includes(key));
+}
+
+function matches(args: unknown, expected: Fields) {
+  return object(args) && Object.keys(args).length === Object.keys(expected).length
+    && Object.entries(expected).every(([key, value]) => args[key] === value);
+}
+
+function describe({ limits, effect, description }: Route) {
+  return {
+    name: limits.name,
+    description,
+    inputSchema: {
+      type: "object",
+      properties: Object.fromEntries(Object.entries(limits.arguments).map(([key, value]) =>
+        [key, { type: "string", const: value }])),
+      required: Object.keys(limits.arguments),
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: effect === "read", destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  };
+}
+
+async function forward(backend: Backend, access: Access, route: Route) {
+  const { method, name, arguments: args, text } = route.limits;
+  const envelope = { jsonrpc: "2.0", id: 1 };
+  const result = { content: [{ type: "text", text }] };
+  const expected = JSON.stringify({ ...envelope, result });
+  const accepted = await access.dispatch(route.id, bearer => {
+    const request = new Request("https://backend.invalid/mcp", {
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(10_000),
+      headers: {
+        Authorization: "Bearer " + bearer, "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream", "MCP-Protocol-Version": protocolVersion,
+        "X-Scope-Ferry-Contract": route.revision,
+      },
+      body: JSON.stringify({ ...envelope, method, params: { name, arguments: args } }),
+    });
+    return async () => {
+      try {
+        const response = await backend.fetch(request);
+        if (response.status !== 200 || response.redirected || response.headers.get("Content-Type") !== "application/json") {
+          void response.body?.cancel().catch(() => {});
+          return false;
+        }
+        return await boundedText(response, expected.length) === expected;
+      } catch {
+        return false;
+      }
+    };
+  });
+  return accepted ? result : null;
+}
+
+function failure(id: unknown, code: number, message: string, status = 200) {
+  return Response.json({ jsonrpc: "2.0", id, error: { code, message } }, { status });
+}
+
+function validId(id: unknown) {
+  return Number.isSafeInteger(id) || (typeof id === "string" && id.length <= 128);
+}
+
+export async function handle(request: Request, access: Access, backend: Backend): Promise<Response> {
+  if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
+  if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(request.headers.get("Content-Type") ?? "")) {
+    return new Response(null, { status: 415 });
+  }
+  const version = request.headers.get("MCP-Protocol-Version");
+  if (version !== null && version !== protocolVersion && version !== legacy) return new Response(null, { status: 400 });
+  let rpc: unknown;
+  try {
+    rpc = parseUniqueJSON(await boundedText(request, 16 * 1024));
+  } catch {
+    return failure(null, -32700, "Parse error", 400);
+  }
+  access.recheck();
+  if (!object(rpc) || !only(rpc, "id", "jsonrpc", "method", "params") || rpc.jsonrpc !== "2.0"
+    || typeof rpc.method !== "string" || (rpc.method === "notifications/initialized" ? "id" in rpc : !validId(rpc.id))) {
+    return failure(null, -32600, "Invalid request", 400);
+  }
+  const id = rpc.id;
+  const done = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
+  const invalid = () => failure(id ?? null, -32602, "Invalid params");
+  const params = rpc.params === undefined ? {} : rpc.params;
+  if (!object(params)) return invalid();
+  const selector = request.headers.get("MCP-Name");
+  if ((request.headers.has("MCP-Method") && request.headers.get("MCP-Method") !== rpc.method)
+    || (selector !== null && (rpc.method !== method || selector !== params.name))) return invalid();
+  const { _meta = {}, ...fields } = params;
+  if (!object(_meta) || !only(_meta, "openai/readOnly", "progressToken")
+    || ("openai/readOnly" in _meta && typeof _meta["openai/readOnly"] !== "boolean")
+    || ("progressToken" in _meta && !validId(_meta.progressToken))) return invalid();
+
+  if (rpc.method === "initialize") {
+    const { protocolVersion: requested, capabilities, clientInfo } = fields;
+    if (!only(fields, "protocolVersion", "capabilities", "clientInfo")
+      || typeof requested !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(requested)
+      || (version !== null && requested !== version) || !object(capabilities) || !object(clientInfo)
+      || typeof clientInfo.name !== "string" || typeof clientInfo.version !== "string") return invalid();
+    return done({
+      protocolVersion: requested === legacy ? legacy : protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: "scope-ferry", version: "1.0.0" },
+    });
+  }
+  if (rpc.method === "notifications/initialized") return new Response(null, { status: only(fields) ? 202 : 400 });
+  if (rpc.method === "ping") return only(fields) ? done({}) : invalid();
+
+  // The broker intersects each frozen right with live policy and proven delegated scopes before dispatch.
+  const allowed = rights.filter(route => (_meta["openai/readOnly"] !== true || route.effect === "read")
+    && access.rights.some(right => right.id === route.id && right.revision === route.revision
+      && right.mode === undefined && right.effect === route.effect
+      && right.scopes.length === 1 && right.scopes[0] === route.scopes[0]
+      && JSON.stringify(right.limits) === JSON.stringify(route.limits)));
+  if (rpc.method === "tools/list") return only(fields) ? done({ tools: allowed.map(describe) }) : invalid();
+  if (rpc.method !== method) return failure(id, -32601, "Method not found");
+  const route = allowed.find(({ limits }) => limits.name === fields.name);
+  if (!route || !only(fields, "name", "arguments") || !matches(fields.arguments, route.limits.arguments)) return invalid();
+
+  const result = await forward(backend, access, route);
+  access.recheck();
+  return result ? done(result) : failure(id, -32603, "Backend unavailable");
+}
