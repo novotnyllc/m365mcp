@@ -98,7 +98,7 @@ async function requestJson(request: Request, attempt: number) {
 export class MailReader {
   readonly #storeFor: (grant: GraphGrant) => CursorStore;
   readonly #sql: Sql;
-  readonly #active = new Map<string, number>();
+  readonly #active = new Map<AbortController, { mailbox: string; lineage: string }>();
 
   constructor(storeFor: (grant: GraphGrant) => CursorStore, sql: Sql) {
     this.#storeFor = storeFor;
@@ -108,12 +108,20 @@ export class MailReader {
       PRIMARY KEY(mailbox, minute))`);
   }
 
+  invalidate(lineage: string) {
+    for (const [controller, active] of this.#active) {
+      if (active.lineage === lineage) controller.abort();
+    }
+  }
+
   // Include the entire oldest minute so no rolling ten-minute interval can exceed the limit.
   #reserve(mailbox: string) {
     const now = Date.now();
     const minute = Math.floor(now / 60_000);
-    const active = this.#active.get(mailbox) ?? 0;
-    if (active >= 4) throw new GraphError("throttled", 1);
+    let count = 0;
+    for (const active of this.#active.values()) {
+      if (active.mailbox === mailbox && ++count >= 4) throw new GraphError("throttled", 1);
+    }
     this.#sql.exec("DELETE FROM mail_quota WHERE minute < ? AND blocked <= ?", minute - 10, now);
     const [state] = this.#sql.exec(`SELECT coalesce(sum(requests),0) AS total, coalesce(max(blocked),0) AS untilMs
       FROM mail_quota WHERE mailbox = ?`, mailbox);
@@ -122,7 +130,6 @@ export class MailReader {
     if (state.total >= 10_000) throw new GraphError("throttled", 60);
     this.#sql.exec(`INSERT INTO mail_quota (mailbox,minute,requests) VALUES (?,?,1)
       ON CONFLICT(mailbox,minute) DO UPDATE SET requests=requests+1`, mailbox, minute);
-    this.#active.set(mailbox, active + 1);
     return minute;
   }
 
@@ -132,13 +139,16 @@ export class MailReader {
       const result = await grant.dispatch(read.id, bearer => {
         const headers = new Headers({ Authorization: `Bearer ${bearer}`, Accept: "application/json" });
         if (step.single) headers.set("Prefer", 'outlook.body-content-type="text"');
+        const controller = new AbortController();
         const request = new Request(page.url, {
-          method: step.method, headers, redirect: "manual", signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+          method: step.method, headers, redirect: "manual",
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]),
         });
         return async () => {
           if (Date.now() >= page.expiresAt) throw new GraphError("invalid_cursor");
           if (Date.now() >= deadline) throw new GraphError("provider_error");
           const minute = this.#reserve(mailbox);
+          this.#active.set(controller, { mailbox, lineage: grant.lineage });
           try {
             const response = await requestJson(request, attempt);
             if (response.wait !== undefined) {
@@ -147,9 +157,7 @@ export class MailReader {
             }
             return response;
           } finally {
-            const remaining = (this.#active.get(mailbox) ?? 1) - 1;
-            if (remaining) this.#active.set(mailbox, remaining);
-            else this.#active.delete(mailbox);
+            this.#active.delete(controller);
           }
         };
       });
