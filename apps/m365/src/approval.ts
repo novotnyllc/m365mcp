@@ -2,7 +2,7 @@ import { filingAction, filingField } from "./approval-mail-filing.ts";
 import { meetingField } from "./approval-meetings.ts";
 import { excelField } from "./approval-excel.ts";
 import { documentField } from "./approval-documents.ts";
-import { chatVisibility, visibilityField } from "./approval-teams.ts";
+import { chatVisibility, unreadField, visibilityField } from "./approval-teams.ts";
 import { peopleField } from "./approval-people.ts";
 import { siteField } from "./approval-sharepoint.ts";
 import { notesField } from "./approval-onenote.ts";
@@ -279,6 +279,7 @@ export function renderApproval(
     }
     if (mailApprovals.has(op) || op === "mail.copy" || op === "mail.createReplyAll" || op === "mail.createForward") return mailField(field.label, field.value, locale);
     if (filingAction(op)) return filingField(field, locale);
+    if (op === "teams.markUnreadAfter") return unreadField(field, locale);
     if (chatVisibility(op)) return visibilityField(field, locale);
     if (op === "excel.comments.create" || op === "excel.worksheets.add") return excelField(field, locale);
     if (op.startsWith("files.")) return documentField(field, locale);

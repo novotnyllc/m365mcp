@@ -33,8 +33,46 @@ export function visibilityField({ label, value }: EffectReview["fields"][number]
   throw new Error("Unreviewed Teams visibility field");
 }
 
+export function unreadField({ label, value }: EffectReview["fields"][number], locale: "en" | "es" | "ja") {
+  const local = (en: string, es: string, ja: string) => ({ en, es, ja })[locale];
+  if (label === "Chat") {
+    const { type, topic } = JSON.parse(value);
+    const kind = type === "oneOnOne" ? local("One-on-one chat", "Chat individual", "1 対 1 のチャット") :
+      type === "group" ? local("Group chat", "Chat de grupo", "グループ チャット") :
+      type === "meeting" ? local("Meeting chat", "Chat de reunión", "会議チャット") : undefined;
+    if (!kind) throw new Error("Unknown chat type");
+    return { label: kind, value: topic === null ? local("No topic", "Sin tema", "トピックなし") : JSON.stringify(topic) };
+  }
+  if (label === "Participants") return { label: local(label, "Participantes", "参加者"), value };
+  if (label === "Current read position (UTC)") return { label: local(label, "Posición de lectura actual (UTC)", "現在の既読位置（UTC）"), value };
+  if (label === "Mark messages after this time unread (UTC)") {
+    return { label: local(label, "Marcar como no leídos los mensajes posteriores a esta hora (UTC)", "この時刻より後を未読にする（UTC）"), value };
+  }
+  if (label === "Concurrency" && value === '"Your read position can change after the last check. There is no atomic version check."') {
+    return { label: local("Concurrent changes", "Cambios simultáneos", "同時変更"),
+      value: local(JSON.parse(value), "Tu posición de lectura puede cambiar entre la última comprobación y el guardado.",
+        "最終確認から保存までの間に既読位置が変わる場合があります。") };
+  }
+  throw new Error("Unreviewed read marker field");
+}
+
 export function teamsApproval(change: ChangeContract): ApprovedChange {
   const { label, op } = change.operation;
+  if (op === "teams.markUnreadAfter") return {
+    change, scope: "shared", submitLabel: label,
+    translations: {
+      es: {
+        consequence: "Tu posición de lectura retrocederá a la hora de creación del mensaje seleccionado. Los mensajes posteriores se marcarán como no leídos solo para ti. Esto no garantiza la retirada de confirmaciones de lectura.",
+        changed: "Revisa la posición de lectura y el mensaje en Teams antes de solicitar otra aprobación.",
+        reconcile: "Comprueba tu posición de lectura en Teams. La respuesta vacía de Microsoft no confirma el resultado. No repitas la acción si sigue siendo incierto.",
+      },
+      ja: {
+        consequence: "選んだメッセージの作成時刻まで既読位置を戻します。それより後のメッセージが自分にだけ未読になります。開封確認が取り消される保証はありません。",
+        changed: "Teams で現在の既読位置とメッセージを確認してから、再度承認を依頼してください。",
+        reconcile: "Teams で既読位置を確認してください。Microsoft の空の応答からは結果を確認できません。結果が不明な間は操作を繰り返さないでください。",
+      },
+    },
+  };
   if (chatVisibility(op)) {
     const hide = op === "teams.hideChat";
     // A shared target lock serializes changes to this chat. Only the caller's list is changed.

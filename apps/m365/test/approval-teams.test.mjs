@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { oid, other, tid } from "@m365mcp/broker/test/flow.mjs";
-import { changes } from "@m365mcp/graph/src/changes/teams.ts";
+import { release } from "../src/release-selection.ts";
+import { changes, unreadAfter } from "@m365mcp/graph/src/changes/teams.ts";
 import { reads } from "@m365mcp/graph/src/reads/teams.ts";
 import { approvedChange } from "../src/approval-registrations.ts";
 import { setup } from "./effect-fixture.mjs";
@@ -67,9 +68,10 @@ for (const hide of [true, false]) {
 
 async function chatActions(t, actions) {
   const producers = ["teams.chats", "teams.chatMembers", "teams.chatMessages"];
+  const marker = actions.includes(unreadAfter.right.id);
   const { f, connect, preview, calls, row, restart } = setup(t,
-    reads.filter(r => producers.includes(r.right.id)), changes.map(approvedChange));
-  const account = await connect([...producers, "teams.postChat", ...actions]);
+    reads.filter(r => producers.includes(r.right.id)), marker ? release.changes.filter(c => c.change === unreadAfter) : changes.map(approvedChange));
+  const account = await connect([...producers, ...(marker ? [] : ["teams.postChat"]), ...actions]);
   const chat = { id: "19:example@thread.v2", topic: "Source", chatType: "group", createdDateTime: null, lastUpdatedDateTime: null };
   const target = { ...chat, id: "19:recipient@thread.v2", topic: "Destination" };
   const self = { "@odata.type": "#microsoft.graph.aadUserConversationMember", userId: oid, tenantId: tid, displayName: "Self" };
@@ -92,7 +94,7 @@ async function chatActions(t, actions) {
   const { items } = await account.read("teams.chats");
   const chatId = items[0].id;
   const messageId = (await account.read("teams.chatMessages", { chatId })).items[0].id;
-  return { f, preview, calls, row, restart, account, chatId, messageId, message, targetChatId: items[1].id };
+  return { f, preview, calls, row, restart, account, chat, chatId, messageId, message, targetChatId: items[1].id };
 }
 
 test("Teams refuses unbound quotes before issuing approval and when a reviewed source loses its tenant", async t => {
@@ -143,5 +145,40 @@ for (const [lang, warning, recovery, accepted] of [
     const next = await preview(await account.propose(request), {}, lang);
     assert.match(await next.text(), /required name="acknowledgment"/);
     assert.equal(calls.filter(r => r.method === "POST").length, 2);
+  });
+}
+
+for (const lost of [false, true]) {
+  test("Teams read marker rechecks the previous position before one " + (lost ? "uncertain" : "accepted") + " request", async t => {
+    const op = unreadAfter.right.id;
+    const { f, preview, calls, restart, account, chat, chatId, messageId, message } = await chatActions(t, [op]);
+    const request = { op, args: { chatId, messageId } };
+    chat.viewpoint = { isHidden: false, lastMessageReadDateTime: "2026-01-02T00:00:00Z" };
+    const read = f.graph;
+    f.graph = wire => {
+      if (wire.method === "GET") return read(wire);
+      if (lost) throw Error("lost response");
+      return new Response(null, { status: 204 });
+    };
+    await assert.rejects(account.propose({ op, args: { chatId, messageId, user: { id: other } } }));
+    const changed = await preview(await account.propose(request));
+    chat.viewpoint.lastMessageReadDateTime = "2026-01-02T00:00:01Z";
+    await f.consent(changed);
+    const pending = await account.propose(request);
+    for (const [language, warning] of [["en", /read receipts/], ["es", /confirmaciones de lectura/], ["ja", /開封確認/]]) {
+      const page = await preview(await account.propose(request, pending.intentId), {}, language);
+      const html = await page.clone().text();
+      assert.match(html, warning);
+      assert.match(html, /Source.*Self.*2026-01-02T00:00:01Z.*2026-01-01T00:00:00Z/s);
+      assert.doesNotMatch(html, /19:example|ref_|Source message/);
+      assert(calls.every(r => r.method === "GET"));
+      if (language === "ja") await f.consent(page);
+    }
+    restart();
+    assert.equal((await account.propose(request, pending.intentId)).status, lost ? "Unknown" : "Accepted");
+    const writes = calls.filter(r => r.method === "POST");
+    assert.equal(writes.length, 1);
+    assert.equal(new URL(writes[0].url).pathname, "/v1.0/chats/" + encodeURIComponent(chat.id) + "/markChatUnreadForUser");
+    assert.deepEqual(await writes[0].json(), { user: { id: oid, tenantId: tid }, lastMessageReadDateTime: message.createdDateTime });
   });
 }
