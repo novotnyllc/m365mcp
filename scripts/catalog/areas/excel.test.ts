@@ -185,7 +185,7 @@ test("Excel proofs require registered workbook reads", () => {
   assert.equal(resolve([], trustedReads(fileReads)).filter(d => d.kind !== "pending" && !d.transportId?.startsWith("files.")).length, 0);
 });
 
-test("candidate proofs name only the seven list pages that carry their own Files.ReadWrite evidence", () => {
+test("registered proofs name only the seven list pages that carry their own Files.ReadWrite evidence", () => {
   assert.equal(Object.isFrozen(resolutions), true);
   assert.deepEqual(resolutions.map(proof => [proof.kind, proof.sourceId]), [
     ["omission", "v1.0:api/workbook-list-worksheets.md#" + lists.worksheets],
@@ -206,7 +206,7 @@ test("candidate proofs name only the seven list pages that carry their own Files
   }
 });
 
-test("each candidate proof equals the compiled read it names", () => {
+test("each registered proof equals the compiled read it names", () => {
   assert.deepEqual(excelReads.map(read => read.id), ["excel.worksheets.list", "excel.tables.list", "excel.names.list"]);
   for (const read of excelReads) {
     const proofs = resolutions.filter(proof => proof.kind !== "excluded" && proof.transportId === read.id);
