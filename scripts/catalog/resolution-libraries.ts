@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { sharingRoles, sharingStatus } from "./areas/file-sharing.proofs.ts";
 import type { Resolution, SiblingProof } from "./resolution.ts";
 import type { sharedMailEvidence } from "./resolution-shared-mail.ts";
 
@@ -60,11 +61,13 @@ const navigation = [...navigationProofs("browse"), ...navigationProofs("children
 
 export function libraryPair(first: Exclude<Resolution, {kind: "excluded"}>, second: SiblingProof) {
   const root = first.sourceId === libraryRoot;
+  const sharing = second.transportId === sharingStatus.transportId;
+  if (sharing) assert.deepEqual(second, sharingStatus, "unreviewed item sharing proof");
   const home = root ? "files.drive.root.children.list" : first.sourceId === item ? "files.drive.item.get" : "files.drive.item.children.list";
   assert(libraryAnchors.has(first.sourceId) && first.kind === (root ? "omission" : "selected") && first.transportId === home &&
     first.authority === home && second.authority === second.transportId && second.sourceId === first.sourceId &&
     second.kind === first.kind && first.scope === "Files.Read" && second.scope === first.scope &&
-    (root && locations.some(l => second.transportId === "files." + l.name + ".root") ||
+    (sharing || root && locations.some(l => second.transportId === "files." + l.name + ".root") ||
       navigation.some(p => p.sourceId === first.sourceId && p.authority === second.authority)), "invalid library sibling");
 }
 
@@ -72,6 +75,21 @@ export function libraryPair(first: Exclude<Resolution, {kind: "excluded"}>, seco
 // are different prerequisites even when two drives happen to share an ID.
 export const libraryEvidence: typeof sharedMailEvidence = (t, source, registry, lookup, pages) => {
   const p = JSON.parse(t.preconditions);
+  const sharing = [sharingStatus, sharingRoles].find(proof => proof.transportId === t.id);
+  if (sharing) {
+    assert(source.id === sharing.sourceId && t.authority === t.id);
+    for (const key of ["method", "effect", "scope", "target", "path", "version", "documentation", "projection",
+      "paging", "preconditions"] as const) assert.equal(t[key], sharing[key], "sharing " + key);
+    if (sharing === sharingRoles) {
+      const parent = registry.get(sharingStatus.transportId);
+      assert(parent?.preconditions === sharingStatus.preconditions && parent.authority === sharingStatus.authority,
+        "missing sharing status probe");
+      return [sharingStatus.sourceId];
+    }
+    return;
+  }
+  assert(!p.sharingHelper && !p.sharingSelect && p.produces?.kind !== "files.sharing.item" &&
+    p.consumes?.driveItemId?.kind !== "files.sharing.item", "unexpected sharing proof");
   const nav = navigation.find(n => n.authority === t.id);
   const location = locations.find(l => nav?.authority.startsWith("files." + l.name + ".") || t.id === "files." + l.name + ".root" || l.producers.includes(t.id));
   if (!location) {

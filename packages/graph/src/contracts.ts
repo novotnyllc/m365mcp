@@ -8,6 +8,7 @@ import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from 
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
 import { mailDeltaRow, mailDeltaSelect, validateMailDelta } from "./mail-delta.ts";
+import { sharingPolicy, sharingProbe, sharingRow } from "./file-sharing.ts";
 import { libraryPolicy, type Library } from "./file-locations.ts";
 import { groupMailPolicy } from "./group-mail.ts";
 import { reportingUsers } from "./shared-people.ts";
@@ -425,6 +426,7 @@ export function defineRead(descriptor: ReadSpec) {
   requireSpec(schema.safeParse(spec.example).success);
   if (window) calendarWindow(spec.example, window === "utc");
   if (spec.method === "POST" && spec.schedule) scheduleQuery(spec.example);
+  const sharing = sharingPolicy(spec);
   const fields = projection(spec.fields, binary ? 16_000 : 4096, !!cells);
   const single = paging === "single";
   const last = single && method === "GET" && /\{([\w-]+|id\|name)\}$/.exec(path)?.[1];
@@ -495,7 +497,7 @@ export function defineRead(descriptor: ReadSpec) {
     },
   }) : undefined;
   const checks = Object.entries(spec.method === "GET" ? spec.matchArgs ?? {} : {});
-  const select = new Set(deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
+  const select = new Set(sharing?.select ?? deltaSelect ?? (root ? rootChecks : fields.select.split(",")));
   for (const [name] of checks) select.add(name.split(".")[0] ?? "");
   if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   const expandParent = spec.method === "GET" ? (termSet ? "parentGroup" : spec.expandParent) : undefined;
@@ -536,6 +538,7 @@ export function defineRead(descriptor: ReadSpec) {
         sharedMailboxMember: spec.sharedMailboxMember, sharedMailbox: spec.sharedMailbox, sharedMailboxHelpers,
         mailDelta: spec.mailDelta, mailDeltaSelect: deltaSelect, mailDeltaPrefer,
         mailDeltaMarker: mailDelta ? "series-v1" : undefined,
+        sharingSelect: sharing?.select, sharingHelper: sharing?.helper,
         library: spec.library, librarySelect: library?.select, libraryHelpers: library?.membership?.helpers,
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
@@ -666,7 +669,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (cells) checkCells(cells, row, args.address);
       if (spec.documentation === "chatmessage-list-hostedcontents" || spec.documentation === "chatmessagehostedcontent-get") checkHostedType(row);
       if (spec.method === "GET" && spec.teamsUser) tenantParticipant(row, identity?.tid);
-      const item = fields.project(taskData ? taskRow(taskData, row, identity?.oid) :
+      const item = fields.project(sharing ? sharingRow(row, sharing.status) : taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
       if (spec.method === "GET" && spec.tenantSite) {
         const ids = property(row, ["sharepointIds"]);
@@ -701,11 +704,13 @@ export function defineRead(descriptor: ReadSpec) {
     const verifyParent = mailAttachmentHelpers ? attachmentParent(args) : undefined;
     const verifyMember = sharedMailboxHelpers || shared ? mailboxProbe(args.userId, identity, shared?.lookup) : undefined;
     const resource = shared ? { args, adapter: shared.adapter, authority: shared.parent, peer: true as const } :
+      sharing?.helper ? { args: { ...args, tenant: identity?.tid, subject: identity?.oid },
+        adapter: sharingProbe, authority: sharingProbe.authority, peer: false as const } :
       library?.membership ? { args: { ...args, tenant: identity?.tid?.toLowerCase() }, adapter: library.membership,
         authority: library.authority, peer: false as const } :
       groupMail && { args, adapter: groupMail, authority: "mail.groups.memberships", peer: false as const };
     return { url, method, body, single, size, project, constrain, skipTop, pagingKey, workbook, binary, taskData,
-      verifyParent, verifyMember, memberLookup, resource, library, mailDelta, mailDeltaPrefer };
+      verifyParent, verifyMember, memberLookup, resource, library, sharing, mailDelta, mailDeltaPrefer };
   }
 
   const contract = Object.freeze({ operation: Object.freeze(operation), right, transport: Object.freeze(transport), plan, references });

@@ -441,7 +441,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
           assert(proof.kind === "selected" && JSON.parse(proof.preconditions).binary === "textRange",
             "expected text range primary");
         } else if (proof.sourceId === directory || libraryAnchors.has(proof.sourceId)) {
-          assert(proof.siblings.length <= (proof.sourceId === libraryRoot ? 6 : 3));
+          assert(proof.siblings.length <= (proof.sourceId === libraryRoot ? 6 : proof.sourceId === "v1.0:drives.GetItems" ? 4 : 3));
         }
         else if (!document) assert(proof.siblings.length === 1, "expected exactly one sibling");
         for (const second of proof.siblings) {
