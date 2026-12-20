@@ -246,3 +246,32 @@ test("only visible saved values survive hidden sheets, rows, columns and zero di
   assert.throws(() => readDocument("xlsx", change(page, "<sheetData>",
     '<cols><col min="1" max="16385" hidden="1"/></cols><sheetData>')), GraphError);
 });
+
+test("extension siblings cannot supply cell values, inline text or shared strings", () => {
+  const files = unzipSync(workbook(
+    '<x:c xmlns:x="urn:other"><v>999</v></x:c><c r="A1"/>' +
+    '<x:is xmlns:x="urn:other"><t>private</t></x:is><c r="B1" t="inlineStr"/>' +
+    '<c r="C1" t="inlineStr"><is><r><t>shown</t></r><x:r xmlns:x="urn:other"><t>private</t></x:r>' +
+    '<rPh><t>private</t></rPh><x:ext xmlns:x="urn:other"><r><t>private</t></r></x:ext></is></c>' +
+    '<c r="D1" t="s"><v>0</v></c><c r="E1"><v>7</v><extLst><c><v>999</v></c></extLst></c>'));
+  files["xl/sharedStrings.xml"] = encode(`<sst xmlns="${sheet}" xmlns:x="urn:other">
+    <x:si><t>private</t></x:si><x:r><t>private</t></x:r><x:ext><si><t>private</t></si></x:ext>
+    <si><x:r><t>private</t></x:r><r><t>real</t></r><x:ext><r><t>private</t></r></x:ext></si></sst>`);
+  assert.equal(readDocument("xlsx", zipSync(files)).text,
+    '["Data","C1","shown"]\n["Data","D1","real"]\n["Data","E1","7"]');
+});
+
+test("edits verify a unique projected change, including literal replacement syntax and hidden duplicates", () => {
+  const bytes = modified("word/document.xml", xml => xml.replace("<w:r>",
+    "<w:r><w:rPr><w:vanish/></w:rPr><w:t>Before</w:t></w:r><w:r>"));
+  const result = updateDocument("docx", bytes, "Before", "$& <After>");
+  assert.equal(readDocument("docx", result).text, "$& <After>");
+  const part = "word/document.xml";
+  const xml = (zip: Uint8Array) => new TextDecoder().decode(unzipSync(zip)[part]);
+  assert.equal(xml(result), xml(bytes).replace("Before</w:t></w:r></w:p>", () => "$&amp; &lt;After&gt;</w:t></w:r></w:p>"));
+  const splitDuplicate = modified(part, xml => xml.replace("Before", "Before Be</w:t></w:r><w:r><w:t>fore"));
+  assert.throws(() => updateDocument("docx", splitDuplicate, "Before", "After"), GraphError);
+  const long = Array.from({ length: 2100 }, (_, i) => i.toString(36).padStart(4, "0")).join("");
+  const clipped = modified(part, xml => xml.replace("Before", "Before " + long));
+  assert.throws(() => updateDocument("docx", clipped, "Before", "After"), GraphError);
+});

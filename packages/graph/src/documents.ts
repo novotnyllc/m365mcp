@@ -1,3 +1,4 @@
+import type { SaxesTagNS } from "saxes";
 import { hiddenColumns, hiddenContent, hiddenRow } from "./documents-visibility.ts";
 import { build } from "./documents-create.ts";
 import { GraphError } from "./mail.ts";
@@ -73,6 +74,13 @@ function paragraphs(kind: "docx" | "pptx", path: string, xml: string, output: Ou
   requirePart(bodies === 1);
 }
 
+// Accept only paths rooted in the current SpreadsheetML document. An
+// extension can contain look-alike cells, shared strings or rich text.
+function sheetPath(parents: readonly { tag: SaxesTagNS }[], ...names: string[]) {
+  return parents.length === names.length &&
+    parents.every(({ tag }, i) => tag.uri === sheet && tag.local === names[i]);
+}
+
 function strings(pkg: Package) {
   const refs = [...pkg.links.values()].filter(link => link.type === office + "/sharedStrings");
   requirePart(refs.length <= 1);
@@ -84,9 +92,8 @@ function strings(pkg: Package) {
   walk(pkg.get(path), ({ tag, text }, parents) => {
     if (!parents.length) requirePart(tag.local === "sst" && tag.uri === sheet);
     if (tag.uri !== sheet) return;
-    if (tag.local === "t" && ["si", "r"].includes(parents.at(-1)?.tag.local ?? "")) value += text;
-    if (tag.local === "si") {
-      requirePart(parents.length === 1);
+    if (tag.local === "t" && (sheetPath(parents, "sst", "si") || sheetPath(parents, "sst", "si", "r"))) value += text;
+    if (tag.local === "si" && sheetPath(parents, "sst")) {
       bounded(value.length <= 32_767 && values.length < 10_000);
       values.push(value);
       value = "";
@@ -103,22 +110,22 @@ function cells(xml: string, name: string, shared: string[], output: Output) {
   walk(xml, ({ tag, text }, parents) => {
     if (!parents.length) requirePart(tag.uri === sheet && tag.local === "worksheet");
     if (tag.uri !== sheet) return;
-    if (tag.local === "v" && parents.at(-1)?.tag.local === "c") {
+    if (tag.local === "v" && sheetPath(parents, "worksheet", "sheetData", "row", "c")) {
       requirePart(value === undefined && !inline);
       value = text;
     }
-    if (tag.local === "t" && parents.some(p => p.tag.local === "is")) {
+    if (tag.local === "t" && (sheetPath(parents, "worksheet", "sheetData", "row", "c", "is") ||
+        sheetPath(parents, "worksheet", "sheetData", "row", "c", "is", "r"))) {
       requirePart(value === undefined || inline);
       inline = true;
       value = (value ?? "") + text;
     }
-    if (tag.local !== "c") return;
+    if (tag.local !== "c" || !sheetPath(parents, "worksheet", "sheetData", "row")) return;
     const id = attribute(tag, "r");
     const type = tag.attributes.t?.value ?? "n";
     const address = /^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(id);
     const row = parents.at(-1)?.tag;
-    requirePart(parents.length === 3 && parents[1]?.tag.uri === sheet && parents[1].tag.local === "sheetData" &&
-      row?.uri === sheet && row.local === "row" && address?.[1] && Number(address[2]) <= 1_048_576 &&
+    requirePart(row && address?.[1] && Number(address[2]) <= 1_048_576 &&
       (address[1].length < 3 || address[1] <= "XFD") && (!row.attributes.r || row.attributes.r.value === address[2]) && !seen.has(id) &&
       ["s", "str", "inlineStr", "n", "b", "e", "d"].includes(type));
     requirePart(value === undefined || inline === (type === "inlineStr"));
@@ -213,11 +220,23 @@ export function updateDocument(kind: "docx" | "pptx", bytes: Uint8Array, find: s
   return guarded(() => {
     const parts = unpack(bytes);
     const edit: Edit = { find, replacement };
-    project(kind, inspect(kind, parts), edit);
-    if (!edit.change) throw new GraphError("invalid_arguments");
+    const before = project(kind, inspect(kind, parts), edit);
+    const index = before.text.indexOf(find);
+    if (!edit.change || before.truncated || index < 0 || index !== before.text.lastIndexOf(find)) {
+      throw new GraphError("invalid_arguments");
+    }
+    const expected = before.text.slice(0, index) + replacement + before.text.slice(index + find.length);
+    bounded(expected.length <= limit);
     parts.set(edit.change.path, new TextEncoder().encode(edit.change.xml));
     const result = pack(parts);
-    readDocument(kind, result);
+    const saved = unpack(result);
+    requirePart(saved.size === parts.size);
+    for (const [path, bytes] of parts) {
+      const member = saved.get(path);
+      requirePart(member && member.length === bytes.length && bytes.every((byte, i) => member[i] === byte));
+    }
+    const after = project(kind, inspect(kind, saved));
+    requirePart(!after.truncated && after.text === expected);
     return result;
   });
 }
