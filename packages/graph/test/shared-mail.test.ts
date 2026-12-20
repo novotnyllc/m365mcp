@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { evidenceReads, extraReads } from "../src/registry.ts";
+import { calendarMemberLookup, sharedCalendarReads } from "../src/reads/calendar-shared.ts";
+import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "../src/reads/people-shared.ts";
 import { peopleRoute } from "../src/shared-people.ts";
 import { defineRead, type ReadContract } from "../src/contracts.ts";
 import { MailReader, type GraphGrant } from "../src/transport.ts";
@@ -160,4 +163,11 @@ test("a known contact folder seals only after member and access checks, and both
   assert.match(String(result.items[0]?.id), /^ref_/);
   assert.deepEqual(authorities.slice(-5), [member.op, folderSpec.op, contacts.op, folderSpec.op, member.op]);
   assert.doesNotMatch(JSON.stringify(result), /Folder=|other|peer@example/);
+});
+
+test("delegated calendar and colleague contracts have evidence without default registration", () => {
+  for (const entry of [calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads]) {
+    assert.ok(evidenceReads.includes(entry));
+    assert.ok(!extraReads.some(read => read.operation.op === entry.operation.op));
+  }
 });
