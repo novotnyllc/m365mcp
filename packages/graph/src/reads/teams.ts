@@ -325,6 +325,9 @@ export const reads: readonly ReadContract[] = [
     description: "Read one chat message's text, mentions, timestamps and attachment names and types. Links and files are omitted.",
     terms: "chat message text mentions attachments mensaje chat menciones adjuntos チャット メッセージ 本文 メンション 添付",
     scope: "Chat.Read", path: chatPath, operationId: "chats.GetMessages", matchArgs: { chatId: "chatId" },
+    consumes: { ...chatMessage.consumes, messageId: {
+      ...chatMessage.consumes.messageId, from: ["teams.chatMessages", "teams.pinnedMessages"],
+    } },
   }),
   defineRead({
     ...get, ...post, ...messageContent, op: "teams.post",

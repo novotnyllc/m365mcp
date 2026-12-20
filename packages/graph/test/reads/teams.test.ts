@@ -320,7 +320,7 @@ test("inline references conceal embedded locations and retain the chat, post or 
   const f = fixture(t);
   const a = await thread(f);
   const id = Buffer.from("https://example.test/hidden").toString("base64url");
-  const data = { value: [{ id, contentType: null, contentBytes: "hidden", contentUrl: "hidden" }] };
+  const data = { value: [{ id, contentType: null, contentBytes: null, contentUrl: "hidden" }] };
   for (const [op, args, path] of [
     ["teams.chatHosted", a.inChat, a.messagePath], ["teams.postHosted", a.inPost, a.postPath],
     ["teams.replyHosted", a.inReply, a.replyPath],
@@ -447,7 +447,17 @@ test("pinned chat messages issue references only and do not expand a message", a
   const chatId = await ownChat(f);
   const pins = await f.request("teams.pinnedMessages", { chatId }, chatPath + "/pinnedMessages", {},
     { value: [{ id: post, message: { body: "hidden" } }] });
-  assert.deepEqual(pins.items, [{ id: reference(pins) }]);
+  const messageId = reference(pins);
+  assert.deepEqual(pins.items, [{ id: messageId }]);
+  const message = { id: post, chatId: chat, ...metadata, body: { contentType: "text", content: "Pinned note" },
+    attachments: [], mentions: [] };
+  const result = await f.request("teams.chatMessage", { chatId, messageId }, chatPath + "/messages/" + post, {}, message);
+  assert.equal(result.items[0]?.text, "Pinned note");
+  assert.equal(result.items[0]?.id, messageId);
+  await f.denied("teams.chatMessage", { chatId, messageId }, {
+    ...f.grant, rights: f.grant.rights.filter(r => r.id !== "teams.pinnedMessages"),
+  });
+  await f.denied("teams.chatHosted", { chatId, messageId });
   await f.denied("teams.pinnedMessages", { chatId, $expand: "message" });
   await f.denied("teams.pinnedMessages", { chatId: chat });
 });
