@@ -12,6 +12,9 @@ const nullableNumber = { nullable: "number" } as const;
 const date = { nullable: { dateTime: "string", timeZone: text } } as const;
 const todoList = { id: "id", displayName: text, isOwner: "boolean", isShared: "boolean", wellknownListName: "string" } as const;
 const todoTask = { id: "id", title: text, status: "string", importance: "string", dueDateTime: date } as const;
+const step = { id: "id", displayName: text, isChecked: { nullable: "boolean" } } as const;
+const reference = { id: "id", displayName: text, applicationName: text } as const;
+const attachment = { id: "id", name: text, size: "number", contentType: text } as const;
 const planSummary = { title: "string", createdDateTime: text } as const;
 const plan = { id: "id", ...planSummary } as const;
 const categoryDescriptions = Object.fromEntries(
@@ -36,6 +39,15 @@ const inTodoTask = {
   },
   example: { ...inList.example, todoTaskId: "taskA=" },
 } as const;
+const todoTaskPath = "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}";
+function todoChild(key: string, slot: string, kind: string, from: string) {
+  return {
+    args: { ...inTodoTask.args, [key]: "id" },
+    ids: { ...inTodoTask.ids, [slot]: key },
+    consumes: { ...inTodoTask.consumes, [key]: { kind, from: [from], parents: ["todoListId", "todoTaskId"] } },
+    example: { ...inTodoTask.example, [key]: "childA" },
+  } as const;
+}
 const inPlan = {
   args: { plannerPlanId: "id" }, ids: { "plannerPlan-id": "plannerPlanId" },
   consumes: { plannerPlanId: { kind: "tasks.planner.plan", from: ["tasks.planner.plans"] } },
@@ -95,29 +107,54 @@ export const reads: readonly ReadContract[] = [
     ...todo, ...inTodoTask, ...noQuery, op: "tasks.todo.checklist",
     operationId: "me.todo.lists.tasks.ListChecklistItems", documentation: "todotask-list-checklistitems",
     path: "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}/checklistItems",
-    fields: { id: "id", displayName: text, isChecked: { nullable: "boolean" } },
+    fields: step,
     produces: { field: "id", kind: "tasks.todo.step" },
     label: { en: "Read To Do checklist", es: "Ver pasos de To Do", ja: "To Do のチェックリスト" },
     description: "Read checklist steps and check marks on the selected To Do task.",
     terms: "steps checklist pasos subtareas ステップ チェックリスト",
   }),
   defineRead({
-    ...todo, ...inTodoTask, op: "tasks.todo.references",
+    ...todo, ...todoChild("stepId", "checklistItem-id", "tasks.todo.step", "tasks.todo.checklist"),
+    op: "tasks.todo.step", operationId: "me.todo.lists.tasks.GetChecklistItems", documentation: "checklistitem-get",
+    path: todoTaskPath + "/checklistItems/{checklistItem-id}", paging: "single",
+    fields: { ...step, checkedDateTime: text, createdDateTime: "string" },
+    label: { en: "Check a To Do step’s status", es: "Consultar el estado de un paso de To Do", ja: "To Do ステップの状態を確認" },
+    description: "Read one step’s name, check mark, creation time and completion time on its original To Do task.",
+    terms: "step checklist completion time paso lista de comprobación ステップ チェック 時刻",
+  }),
+  defineRead({
+    ...todo, ...inTodoTask, revision: "2", op: "tasks.todo.references",
     operationId: "me.todo.lists.tasks.ListLinkedResources", documentation: "todotask-list-linkedresources",
     path: "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}/linkedResources",
-    fields: { displayName: text, applicationName: text },
+    fields: reference, produces: { field: "id", kind: "tasks.todo.reference" },
     label: { en: "List To Do references", es: "Ver referencias de To Do", ja: "To Do の参照一覧" },
     description: "Read reference names and source apps for one To Do task. Links stay hidden.",
     terms: "references linked resources referencias recursos vinculados 関連リソース 参照",
   }),
   defineRead({
-    ...todo, ...inTodoTask, op: "tasks.todo.attachments",
+    ...todo, ...todoChild("referenceId", "linkedResource-id", "tasks.todo.reference", "tasks.todo.references"),
+    op: "tasks.todo.reference", operationId: "me.todo.lists.tasks.GetLinkedResources", documentation: "linkedresource-get",
+    path: todoTaskPath + "/linkedResources/{linkedResource-id}", paging: "single", fields: reference,
+    label: { en: "Check a To Do reference", es: "Consultar una referencia de To Do", ja: "To Do の参照を確認" },
+    description: "Read the current label and app of one To Do reference. The destination and external ID stay hidden.",
+    terms: "linked resource reference source app recurso vinculado aplicación 参照 関連リソース アプリ",
+  }),
+  defineRead({
+    ...todo, ...inTodoTask, revision: "2", op: "tasks.todo.attachments",
     operationId: "me.todo.lists.tasks.ListAttachments", documentation: "todotask-list-attachments",
     path: "/me/todo/lists/{todoTaskList-id}/tasks/{todoTask-id}/attachments",
-    fields: { name: text, size: "number", contentType: text },
+    fields: attachment, produces: { field: "id", kind: "tasks.todo.attachment" },
     label: { en: "List To Do attachments", es: "Ver adjuntos de To Do", ja: "To Do の添付ファイル一覧" },
     description: "Read attachment names, sizes and file types on one To Do task.",
     terms: "attachments files adjuntos archivos 添付 ファイル",
+  }),
+  defineRead({
+    ...todo, ...todoChild("attachmentId", "attachmentBase-id", "tasks.todo.attachment", "tasks.todo.attachments"),
+    op: "tasks.todo.attachment", operationId: "me.todo.lists.tasks.GetAttachments", documentation: "taskfileattachment-get",
+    path: todoTaskPath + "/attachments/{attachmentBase-id}", paging: "single", fields: { ...attachment, lastModifiedDateTime: text },
+    label: { en: "Check a To Do attachment", es: "Consultar un adjunto de To Do", ja: "To Do の添付ファイルを確認" },
+    description: "Read a selected To Do attachment’s name, type, size and last modification time. File contents stay hidden.",
+    terms: "attachment metadata modified time adjunto modificación 添付ファイル 更新日時",
   }),
   defineRead({
     ...mine, op: "tasks.planner.assigned", operationId: "me.planner.ListTasks",
@@ -240,6 +277,14 @@ export const reads: readonly ReadContract[] = [
     label: { en: "My Planner assignment changes", es: "Cambios en mis tareas de Planner", ja: "Planner の自分の担当タスクの変更" },
     description: "Read changes to Planner tasks assigned to you. Use cursor for more pages or deltaCursor for a later round. IDs are temporary.",
     terms: "changes delta assignments removed cambios asignaciones eliminadas 担当タスク 差分 削除", example: {},
+  }),
+  defineRead({
+    ...planner, ...inPlannerTask, version: "beta", op: "tasks.planner.assignments", paging: "single", skipSelect: true,
+    operationId: "planner.GetTasks", documentation: "plannertask-get", path: "/planner/tasks/{plannerTask-id}",
+    matchArgs: { id: "plannerTaskId" }, taskData: "assignments", fields: taskFields("assignments"),
+    label: { en: "Check Planner assignments", es: "Consultar asignaciones de Planner", ja: "Planner の担当状況を確認" },
+    description: "Check whether you are assigned to a task, the number of assignees and assignment times. Other identities stay hidden.",
+    terms: "assigned to me assignee count asignada a mí responsables 自分の担当 担当者数",
   }),
   defineRead({
     ...planner, ...inPlannerTask, op: "tasks.planner.details", paging: "single", skipSelect: true,

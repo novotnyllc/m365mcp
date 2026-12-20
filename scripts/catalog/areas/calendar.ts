@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { reads } from "../../../packages/graph/src/reads/calendar.ts";
-import type { Resolution } from "../resolution.ts";
+import { changes } from "../../../packages/graph/src/changes/calendar.ts";
+import type { Resolution, SiblingProof } from "../resolution.ts";
 import type { Area, Family, Source } from "../families.ts";
 
 // Pattern normalization groups review tasks only. It never supplies a transport or scope.
@@ -202,7 +203,28 @@ function alternate(sourceId: string, reason: string): Resolution {
   return { ...transport, version: "beta", sourceId, transportId: transport.id, reason, kind: "alternate" };
 }
 
+function action(name: string, familyEffect: string, reason: string): SiblingProof {
+  const contract = changes.find(c => c.operation.op === "calendar." + name);
+  assert(contract);
+  const preflights = contract.preflights.map(t => ({
+    ...t, sourceId: t.version + ":" + t.operationId, transportId: t.id,
+    reason: t.operationId === "me.GetCalendar" ? "Verify the default calendar reference, owner, sharing flags and edit permission."
+      : "Bind the event version, organizer, role, recipient list and occurrence to the approval.",
+  }));
+  const t = contract.transport;
+  return { ...t, sourceId: t.version + ":" + t.operationId, transportId: t.id, kind: "selected", familyEffect, reason, preflights };
+}
+
 export const resolutions: readonly Resolution[] = [
+  { ...action("appointment", "create and potentially invite", "Create only an appointment without attendees on the verified default calendar."),
+    siblings: [action("invite", "create and potentially invite", "Require distinct send authority and approval for every required attendee and repeated meeting.")] },
+  { ...action("rescheduleAppointment", "update and potentially notify", "Move a single timed item only when it has no attendees."),
+    siblings: [action("rescheduleMeeting", "update and potentially notify", "Require organizer authority and separate approval of every notified attendee.")] },
+  action("deleteAppointment", "delete and potentially notify", "Delete one personal appointment after confirming an empty attendee list."),
+  action("accept", "respond and potentially notify", "Send an acceptance only to the organizer of a verified invitation."),
+  action("tentativelyAccept", "respond and potentially notify", "Send a tentative response only for a verified attendee."),
+  action("decline", "respond and potentially notify", "Decline one invitation and notify its organizer."),
+  action("cancel", "cancel and notify", "Cancel a single meeting or occurrence as organizer and notify all current attendees."),
   selected("v1.0:me.ListCalendarGroups", "Return group names and protected references in the signed-in mailbox."),
   selected("v1.0:me.GetCalendarGroups", "Check a listed group by ID under the same mailbox."),
   selected("v1.0:me.GetCalendar", "Read the name and color of the default user calendar directly."),
