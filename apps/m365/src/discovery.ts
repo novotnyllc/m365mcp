@@ -1,0 +1,221 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
+import { GraphError, operations, rights, type Operation } from '@m365mcp/graph/src/mail.ts';
+import type { CursorStore } from '@m365mcp/graph/src/transport.ts';
+
+export type DiscoveryQuery = { topic?: string; op?: string; cursor?: string; task?: string; locale?: string };
+export function language(locale = '') {
+  const code = locale.toLowerCase().split('-')[0];
+  return code === 'ja' || code === 'es' ? code : 'en';
+}
+
+type Language = keyof Operation['label'];
+type Option = {
+  right: Right;
+  labels: Operation['label'];
+  terms: string;
+  context?: string;
+  actions: readonly (Omit<Operation, 'effect'> & { effect: string; terms: string; example: unknown })[];
+};
+type Choice = Option & { status: Grant['eligible'][number]['status'] };
+const continuation = z.strictObject({
+  group: z.string().min(1).optional(), topic: z.string().min(1).optional(),
+  offset: z.int().nonnegative(), lang: z.enum(['en', 'es', 'ja']), version: z.string(),
+}).refine(page => Boolean(page.topic) !== Boolean(page.group));
+
+const hints: Record<string, [string, unknown]> = {
+  'mail.search': ['find search invoice invoices buscar busca encuentra factura facturas 検索 探して 請求書', { query: 'invoice', limit: 5 }],
+  'mail.get': ['read open text body leer abre texto cuerpo 本文 開いて 読んで', { id: 'messageId' }],
+  'mail.unread': ['unread sin_leer no_leídos no_leído 未読', { limit: 5 }],
+  'mail.thread': ['conversation conversations thread hilo conversación conversaciones 会話 スレッド', { id: 'conversationId' }],
+  'mail.list': ['latest recent list nuevos recientes lista 最新 一覧', { limit: 5 }],
+  'mail.folders': ['folders folder carpetas carpeta フォルダ', { limit: 5 }],
+  'mail.children': ['subfolders child subcarpetas サブフォルダ 子フォルダ', { id: 'folderId' }],
+  'mail.folderMessages': ['folder carpeta フォルダ in_folder in_a_folder in_the_folder de_una_carpeta en_carpeta フォルダ内 フォルダー内', { id: 'folderId', limit: 5 }],
+};
+
+const mail: Option = {
+  right: rights[0],
+  labels: { en: rights[0].label, es: 'Leer correo', ja: 'メールの読み取り' },
+  terms: 'mail email emails inbox message messages correo correos mensaje mensajes メール 受信',
+  actions: operations.filter(o => o.right === rights[0].id).map(operation => {
+    const hint = hints[operation.op];
+    if (!hint) throw new Error('Missing discovery metadata');
+    return { ...operation, terms: hint[0], example: hint[1] };
+  }),
+};
+
+const guidance = {
+  en: {
+    off: 'For the requested option only, reconnect Microsoft 365 in this client and select it. On fresh sign-in reselect any access to keep. Refresh tools and ask again. Enabling alone runs nothing.',
+    pending: 'Wait for administrator approval.',
+    clarify: 'Clarify which option is needed before changing access.',
+  },
+  es: {
+    off: 'Solo para la opción solicitada, vuelve a conectar Microsoft 365 en este cliente y selecciónala. Al iniciar sesión de nuevo, vuelve a elegir los permisos que quieras conservar. Actualiza las herramientas y pregunta otra vez. Activarla no ejecuta nada.',
+    pending: 'Espera la aprobación del administrador.',
+    clarify: 'Aclara qué opción necesitas antes de cambiar el acceso.',
+  },
+  ja: {
+    off: '必要な場合のみ、このクライアントで Microsoft 365 に再接続し、該当項目を選択してください。新規サインイン時は維持する権限も再選択し、ツールを更新して再度質問してください。有効にしただけでは実行されません。',
+    pending: '管理者の承認をお待ちください。',
+    clarify: 'アクセスを変更する前に必要な項目を確認してください。',
+  },
+};
+
+function row(choice: Choice, lang: Language) {
+  const topics = [...new Set(choice.actions.map(a => a.topic))];
+  return [choice.right.id, choice.labels[lang], choice.status, ...topics].join(' ');
+}
+
+function signature(action: Option['actions'][number], lang: Language) {
+  return `${action.signature} | ${action.effect} ${action.source} · ${action.label[lang]}`;
+}
+
+function rank(task: string, choices: Choice[], lang: Language): string {
+  const text = task.normalize('NFKC').toLowerCase().trim();
+  const words = Array.from(new Intl.Segmenter(lang, { granularity: 'word' }).segment(text))
+    .filter(s => s.isWordLike).map(s => s.segment).join('_');
+  // Use word boundaries for Latin phrases and match Japanese compounds without spaces.
+  function score(id: string, terms: string) {
+    if (text === id.toLowerCase()) return 100;
+    if (/^[\w-]+(?:\.[\w-]+)+$/.test(text)) return 0;
+    return terms.split(' ').filter(term => term && (/\p{Script=Latin}/u.test(term)
+      ? `_${words}_`.includes(`_${term}_`) : text.includes(term))).length;
+  }
+  const matches = choices.flatMap(choice => {
+    const context = choice.context ? score(choice.right.id, choice.context) : 0;
+    if (choice.context && !context) return [];
+    const base = score(choice.right.id, choice.terms);
+    if (choice.status !== 'on') return [{ choice, score: base && (base + context) * 2, line: row(choice, lang) }];
+    // A broad workload match is only a fallback when no action matches.
+    return choice.actions.map(a => {
+      const hits = score(a.op, a.terms);
+      return { choice, score: hits ? (hits + context) * 2 : Number(base > 0), line: signature(a, lang) };
+    });
+  }).filter(m => m.score > 0).sort((a, b) => b.score - a.score);
+  const first = matches[0];
+  if (!first) throw new GraphError('unavailable');
+  const tied = matches.filter(m => m.score === first.score);
+  if (tied.some(m => m.choice.status !== 'on') && tied.length > 1) return guidance[lang].clarify;
+  if (first.choice.status !== 'on') {
+    return first.line + '\n' + guidance[lang][first.choice.status === 'off' ? 'off' : 'pending'];
+  }
+  return matches.filter(m => m.choice.status === 'on' && (first.score === 1 || m.score > 1)).slice(0, 3).map(m => m.line).join('\n');
+}
+
+function bytes(value: string) {
+  return new TextEncoder().encode(JSON.stringify(value)).length;
+}
+
+// Leave room for JSON-RPC framing, including an escaped request ID.
+const browse = 3440;
+const detail = 11632;
+
+export function createDiscovery(additions: readonly Option[]) {
+  const options = [mail, ...additions];
+  function visible(grant: Grant): Choice[] {
+    grant.recheck();
+    return options.flatMap(option => {
+      const matches = (r: Right) => r.id === option.right.id && r.revision === option.right.revision;
+      const current = grant.eligible.find(matches);
+      if (!current || (current.status === 'on' && !grant.rights.some(matches))) return [];
+      return [{ ...option, status: current.status, actions: current.status === 'on' ? option.actions : [] }];
+    });
+  }
+
+  function localizedLabel(right: Right, locale: string) {
+    return options.find(o => o.right.id === right.id)?.labels[language(locale)] ?? right.label;
+  }
+
+  function topics(grant: Grant) {
+    return [...new Set(visible(grant).flatMap(c => c.actions.map(a => a.topic)))];
+  }
+
+  async function discover(grant: Grant, query: DiscoveryQuery, store: CursorStore) {
+    const choices = visible(grant);
+    const header = `rev ${grant.rev}\n`;
+    function finish(body: string, limit = browse) {
+      if (bytes(header + body) > limit) throw new GraphError('too_large');
+      grant.recheck();
+      return header + body;
+    }
+    const locale = language(query.locale);
+    if (query.task !== undefined) return finish(rank(query.task, choices, locale));
+    if (query.op !== undefined) {
+      for (const choice of choices) {
+        const action = choice.actions.find(a => a.op === query.op);
+        if (action) return finish([
+          signature(action, locale),
+          `requires ${choice.right.id} ${choice.right.scopes.join(' ')}`,
+          `args ${JSON.stringify(action.args)}`,
+          `example ${JSON.stringify({ rev: grant.rev, op: action.op, args: action.example })}`,
+        ].join('\n'), detail);
+      }
+      throw new GraphError('unavailable');
+    }
+
+    const version = createHash('sha256').update(JSON.stringify([
+      grant.lineage, grant.clientId, grant.identity.tid, grant.identity.oid, grant.generation,
+      grant.revision, grant.rev, grant.policyVersion, choices, guidance,
+    ])).digest('base64url');
+    let page: z.infer<typeof continuation> = { topic: query.topic, offset: 0, lang: locale, version };
+    if (query.cursor !== undefined) {
+      const saved = await store.get(grant.lineage, query.cursor);
+      grant.recheck();
+      if (!saved) throw new GraphError('invalid_cursor');
+      try { page = continuation.parse(JSON.parse(saved)); } catch { throw new GraphError('invalid_cursor'); }
+      if (page.version !== version || (query.locale && locale !== page.lang)) {
+        throw new GraphError('invalid_cursor');
+      }
+    }
+    const { lang, topic, group, offset } = page;
+    const room = browse - bytes(header);
+    async function chunk(lines: string[], selector: { group?: string; topic?: string }, budget: number) {
+      let end = offset;
+      let body = '';
+      while (end < lines.length) {
+        const next = body + (body ? '\n' : '') + lines[end];
+        if (bytes(next) + (end + 1 < lines.length ? 140 : 0) > budget) break;
+        body = next;
+        end++;
+      }
+      if (!body && (offset || topic || group)) throw new GraphError('too_large');
+      if (end < lines.length) {
+        const value = JSON.stringify({ ...selector, version, lang, offset: end });
+        grant.recheck();
+        const cursor = await store.put(grant.lineage, value, Date.now() + 600_000, grant.recheck);
+        grant.recheck();
+        body += `\ncursor ${cursor}`;
+      }
+      return body;
+    }
+    if (topic !== undefined) {
+      const lines = choices.flatMap(c => c.actions.filter(a => a.topic === topic).map(a => signature(a, lang)));
+      if (!lines.length) throw new GraphError('unavailable');
+      return finish(await chunk(lines, { topic }, room));
+    }
+    if (!choices.length) return finish('');
+    const groups = Map.groupBy(choices, c => c.right.id.split('.', 1)[0] ?? '');
+    if (group !== undefined) {
+      const selected = groups.get(group);
+      if (!selected) throw new GraphError('invalid_cursor');
+      groups.clear();
+      groups.set(group, selected);
+    }
+    const sections: string[] = [];
+    const entries = [...groups.values()].flat();
+    if (entries.some(c => c.status === 'off')) sections.push(guidance[lang].off);
+    if (entries.some(c => c.status === 'admin-pending')) sections.push(guidance[lang].pending);
+    const budget = Math.floor((room - bytes(sections.join('\n'))) / groups.size);
+    for (const [name, options] of groups) {
+      const lines = options.map(c => row(c, lang));
+      sections.push(name + '\n' + await chunk(lines, { group: name }, budget - bytes(name) - 4));
+    }
+    return finish(sections.join('\n'));
+  }
+  return { discover, topics, localizedLabel };
+}
+
+export const { discover, topics, localizedLabel } = createDiscovery([]);

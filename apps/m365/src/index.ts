@@ -1,0 +1,39 @@
+import { DurableObject } from "cloudflare:workers";
+import { Broker, type BrokerEnv } from "@m365mcp/broker/src/oauth.ts";
+import { Keyring } from "@m365mcp/broker/src/state.ts";
+import { baseScopes, rights } from "@m365mcp/graph/src/mail.ts";
+import { MailReader } from "@m365mcp/graph/src/transport.ts";
+import { renderChoices } from "./consent.ts";
+import { cursors } from "./cursors.ts";
+import { mcp } from "./mcp.ts";
+
+const audience = "https://graph.microsoft.com";
+
+export class M365Broker extends DurableObject<BrokerEnv> {
+  readonly #broker: Broker;
+
+  constructor(ctx: DurableObjectState, env: BrokerEnv) {
+    super(ctx, env);
+    const { sql } = ctx.storage;
+    const { store, invalidate, expire, nextExpiry } = cursors(sql, new Keyring(env, audience));
+    const mail = new MailReader(grant => store(grant, "mail"), sql);
+    this.#broker = new Broker(ctx.storage, env, {
+      name: "Microsoft 365", audience, rights, baseScopes, renderChoices, invalidate, expire, nextExpiry,
+      handle: (request, grant) => mcp(request, grant, mail, store(grant, "discovery")),
+    });
+  }
+
+  fetch(request: Request) {
+    return this.#broker.fetch(request);
+  }
+
+  alarm() {
+    return this.#broker.alarm();
+  }
+}
+
+export default {
+  fetch(request, env) {
+    return env.BROKER.getByName("authority").fetch(request);
+  },
+} satisfies ExportedHandler<{ BROKER: DurableObjectNamespace<M365Broker> }>;

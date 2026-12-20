@@ -1,0 +1,202 @@
+import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
+import { GraphError, object, plan, rights } from "./mail.ts";
+
+export { GraphError };
+
+export type GraphGrant = {
+  identity: { tid: string; oid: string };
+  clientId: string;
+  lineage: string;
+  generation: number;
+  revision: number;
+  rev: string;
+  policyVersion: string;
+  rights: readonly { id: string; revision: string; effect: string; scopes: readonly string[] }[];
+  recheck(): void;
+  dispatch<T>(id: string, prepare: (bearer: string) => () => Promise<T>): Promise<T>;
+};
+
+export type Page = { items: Record<string, unknown>[]; cursor?: string; complete: boolean };
+
+// The DO seals values for this grant and invokes recheck synchronously at commit.
+export type CursorStore = {
+  put(lineage: string, value: string, expiresAt: number, recheck: () => void): Promise<string>;
+  get(lineage: string, cursor: string): Promise<string | undefined>;
+};
+
+type Sql = { exec(query: string, ...bindings: (string | number)[]): Iterable<Record<string, unknown>> };
+
+const transportRevision = "1";
+const cursorPattern = /^[A-Za-z0-9_-]{22,128}$/;
+const ttl = 600_000;
+const encoder = new TextEncoder();
+const [read] = rights;
+
+function nextLink(value: unknown, first: URL, code: "invalid_cursor" | "provider_error") {
+  if (typeof value !== "string" || value.length > 8192 || /[^!-~]|[#;\\]|%(?![0-9a-f]{2})/i.test(value)) {
+    throw new GraphError(code);
+  }
+  // Compare before URL normalization to reject path aliases, alternate authorities and dot segments.
+  const path = value.split("?", 1)[0]?.replace(/%3d/gi, "=");
+  if (path !== (first.origin + first.pathname).replace(/%3d/gi, "=")) throw new GraphError(code);
+  const params = new URL(value).searchParams;
+  for (const [key, expected] of first.searchParams) {
+    if (params.get(key) !== expected) throw new GraphError(code);
+  }
+  let page = false;
+  for (const [key, part] of params) {
+    if (params.getAll(key).length !== 1) throw new GraphError(code);
+    if (first.searchParams.has(key)) continue;
+    if (page || !(key === "$skip" && /^[1-9]\d{0,14}$/.test(part) ||
+      key === "$skiptoken" && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(part))) throw new GraphError(code);
+    page = true;
+  }
+  if (!page) throw new GraphError(code);
+  return value;
+}
+
+function resume(raw: string | undefined, binding: string, first: URL) {
+  try {
+    const record = raw && parseUniqueJSON(raw);
+    if (object(record) && record.binding === binding && typeof record.expiresAt === "number" &&
+        record.expiresAt > Date.now() && record.expiresAt <= Date.now() + ttl &&
+        typeof record.seen === "number" && Number.isSafeInteger(record.seen) && record.seen >= 0) {
+      return { url: nextLink(record.next, first, "invalid_cursor"), expiresAt: record.expiresAt, seen: record.seen };
+    }
+  } catch {
+    // Never expose a damaged record, provider URL or a parser excerpt.
+  }
+  throw new GraphError("invalid_cursor");
+}
+
+function backoff(value: string | null, attempt: number) {
+  const fallback = 250 * 2 ** attempt;
+  if (!value) return fallback;
+  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  return Number.isSafeInteger(ms) ? Math.max(fallback, ms) : fallback;
+}
+
+async function requestJson(request: Request, attempt: number) {
+  try {
+    const response = await fetch(request);
+    if (response.status !== 200 || response.redirected ||
+        response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+      void response.body?.cancel().catch(() => {});
+      if (response.status === 429 || response.status === 503) {
+        return { wait: backoff(response.headers.get("Retry-After"), attempt) };
+      }
+      throw new GraphError("provider_error");
+    }
+    const parsed = parseUniqueJSON(await boundedText(response, 1_048_576));
+    if (!object(parsed) || Object.hasOwn(parsed, "error")) throw new GraphError("provider_error");
+    return { parsed };
+  } catch (error) {
+    throw new GraphError(error instanceof Error && error.message === "Body too large" ? "too_large" : "provider_error");
+  }
+}
+
+export class MailReader {
+  readonly #storeFor: (grant: GraphGrant) => CursorStore;
+  readonly #sql: Sql;
+  readonly #active = new Map<string, number>();
+
+  constructor(storeFor: (grant: GraphGrant) => CursorStore, sql: Sql) {
+    this.#storeFor = storeFor;
+    this.#sql = sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS mail_quota (
+      mailbox TEXT, minute INTEGER, requests INTEGER, blocked INTEGER DEFAULT 0,
+      PRIMARY KEY(mailbox, minute))`);
+  }
+
+  // Include the entire oldest minute so no rolling ten-minute interval can exceed the limit.
+  #reserve(mailbox: string) {
+    const now = Date.now();
+    const minute = Math.floor(now / 60_000);
+    const active = this.#active.get(mailbox) ?? 0;
+    if (active >= 4) throw new GraphError("throttled", 1);
+    this.#sql.exec("DELETE FROM mail_quota WHERE minute < ? AND blocked <= ?", minute - 10, now);
+    const [state] = this.#sql.exec(`SELECT coalesce(sum(requests),0) AS total, coalesce(max(blocked),0) AS untilMs
+      FROM mail_quota WHERE mailbox = ?`, mailbox);
+    if (typeof state?.total !== "number" || typeof state.untilMs !== "number") throw new GraphError("unavailable");
+    if (state.untilMs > now) throw new GraphError("throttled", Math.ceil((state.untilMs - now) / 1000));
+    if (state.total >= 10_000) throw new GraphError("throttled", 60);
+    this.#sql.exec(`INSERT INTO mail_quota (mailbox,minute,requests) VALUES (?,?,1)
+      ON CONFLICT(mailbox,minute) DO UPDATE SET requests=requests+1`, mailbox, minute);
+    this.#active.set(mailbox, active + 1);
+    return minute;
+  }
+
+  async #fetch(grant: GraphGrant, step: ReturnType<typeof plan>, page: { url: string; expiresAt: number }, mailbox: string) {
+    const deadline = Date.now() + 12_000;
+    for (let attempt = 0; ; attempt++) {
+      const result = await grant.dispatch(read.id, bearer => {
+        const headers = new Headers({ Authorization: `Bearer ${bearer}`, Accept: "application/json" });
+        if (step.single) headers.set("Prefer", 'outlook.body-content-type="text"');
+        const request = new Request(page.url, {
+          method: step.method, headers, redirect: "manual", signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+        });
+        return async () => {
+          if (Date.now() >= page.expiresAt) throw new GraphError("invalid_cursor");
+          if (Date.now() >= deadline) throw new GraphError("provider_error");
+          const minute = this.#reserve(mailbox);
+          try {
+            const response = await requestJson(request, attempt);
+            if (response.wait !== undefined) {
+              this.#sql.exec("UPDATE mail_quota SET blocked=max(blocked,?) WHERE mailbox=? AND minute=?",
+                Date.now() + response.wait, mailbox, minute);
+            }
+            return response;
+          } finally {
+            const remaining = (this.#active.get(mailbox) ?? 1) - 1;
+            if (remaining) this.#active.set(mailbox, remaining);
+            else this.#active.delete(mailbox);
+          }
+        };
+      });
+      if (result.wait === undefined) return result.parsed;
+      if (attempt >= 2 || result.wait > 2000 || Date.now() + result.wait >= deadline) {
+        throw new GraphError("throttled", Math.ceil(result.wait / 1000));
+      }
+      await new Promise(resolve => setTimeout(resolve, result.wait));
+    }
+  }
+
+  async read(grant: GraphGrant, op: string, args: unknown, cursor?: string): Promise<Page> {
+    grant.recheck();
+    if (!grant.rights.some(r => r.id === read.id && r.effect === read.effect && r.revision === read.revision &&
+        read.scopes.every(s => r.scopes.includes(s)))) throw new GraphError("unavailable");
+    const step = plan(op, args);
+    const { tid, oid } = grant.identity;
+    const binding = JSON.stringify([grant.lineage, grant.generation, grant.revision, grant.rev, grant.policyVersion,
+      tid, oid, grant.clientId, read.id, read.revision, transportRevision, op, step.url.href]);
+    let page = { url: step.url.href, expiresAt: Infinity, seen: 0 };
+    if (cursor !== undefined) {
+      if (step.single || typeof cursor !== "string" || !cursorPattern.test(cursor)) throw new GraphError("invalid_cursor");
+      page = resume(await this.#storeFor(grant).get(grant.lineage, cursor), binding, step.url);
+    }
+    const digest = await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify([tid, oid])));
+    const mailbox = btoa(String.fromCharCode(...new Uint8Array(digest)));
+    const data = await this.#fetch(grant, step, page, mailbox);
+    const rows = step.single ? [data] : data.value;
+    const link = data["@odata.nextLink"];
+    if (!Array.isArray(rows) || rows.length > step.size || (step.single && link !== undefined)) {
+      throw new GraphError("provider_error");
+    }
+    const seen = page.seen + rows.length;
+    const capped = op === "mail.search" && seen >= 1000;
+    const result: Page = { items: rows.map(step.project), complete: link === undefined && !capped };
+    const json = JSON.stringify(result);
+    if (encoder.encode(json + JSON.stringify(json)).length > 31_500) throw new GraphError("too_large");
+    if (link !== undefined && !capped) {
+      const next = nextLink(link, step.url, "provider_error");
+      if (next === page.url) throw new GraphError("provider_error");
+      const expiresAt = Date.now() + ttl;
+      const record = JSON.stringify({ binding, next, expiresAt, seen });
+      if (encoder.encode(record).length > 16_384) throw new GraphError("too_large");
+      result.cursor = await this.#storeFor(grant).put(grant.lineage, record, expiresAt, () => grant.recheck());
+      if (!cursorPattern.test(result.cursor)) throw new GraphError("provider_error");
+    }
+    grant.recheck();
+    return result;
+  }
+}
