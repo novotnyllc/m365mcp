@@ -1,6 +1,38 @@
 import assert from "node:assert/strict";
-import type { ChangeTransport } from "./resolution.ts";
+import type { ChangeTransport, Resolution, SiblingProof, Transport } from "./resolution.ts";
 import type { Action, Lookup } from "./resolution-actions.ts";
+
+export const teamRoster = "v1.0:teams.ListMembers";
+
+// The existing roster has no selector authority. Bind the separate picker
+// to its one consumer and to the same directly joined parent team.
+export function teamRosterPair(first: Exclude<Resolution, { kind: "excluded" }>, second: SiblingProof,
+  registry: ReadonlyMap<string, Transport>) {
+  const path = "/teams/{team-id}/members";
+  assert(first.transportId === "teams.members" && second.transportId === "teams.members.select" &&
+    [first, second].every(t => t.sourceId === teamRoster && t.kind === "selected" && t.authority === t.transportId &&
+      t.version === "v1.0" && t.target === "teams" && t.path === path && t.method === "GET" && t.effect === "read" &&
+      t.scope === "TeamMember.Read.All" && t.documentation === "team-list-members" && t.paging === "page"),
+  "invalid team member selector");
+  const parent = { args: { teamId: "guid" }, ids: { "team-id": "teamId" },
+    consumes: { teamId: { kind: "teams.team", from: ["teams.joined"] } } };
+  const displayName = { nullable: "string" };
+  const roles = [displayName];
+  assert.deepEqual(JSON.parse(first.preconditions), parent);
+  assert.deepEqual(JSON.parse(first.projection), { displayName, roles });
+  assert.deepEqual(JSON.parse(second.preconditions), { ...parent, produces: { field: "id", kind: "teams.member" } });
+  assert.deepEqual(JSON.parse(second.projection), { id: "id", displayName });
+  const child = registry.get("teams.member");
+  assert(child && child.id === "teams.member" && child.authority === child.id && child.target === "teams" &&
+    child.version === "v1.0" && child.method === "GET" && child.effect === "read" && child.paging === "single" &&
+    child.scope === first.scope && child.documentation === "team-get-members" && child.operationId === "teams.GetMembers" &&
+    child.path === path + "/{conversationMember-id}", "invalid team member lookup");
+  assert.deepEqual(JSON.parse(child.preconditions), {
+    args: { ...parent.args, memberId: "id" }, ids: { ...parent.ids, "conversationMember-id": "memberId" }, skipSelect: true,
+    consumes: { ...parent.consumes, memberId: { kind: child.id, from: [second.transportId], parents: ["teamId"] } },
+  });
+  assert.deepEqual(JSON.parse(child.projection), { id: "id", displayName, roles });
+}
 
 type Target = "chat" | "channel" | "message" | "post" | "reply";
 type Route = [name: string, operation: string, effect: string, target: Target, page: string];

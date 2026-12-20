@@ -34,7 +34,7 @@ import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/p
 import { contactDetails, reads as people } from "./reads/people.ts";
 import { reads as sharepoint, heldBranchReads, pendingSiteReads } from "./reads/sharepoint.ts";
 import { attachmentText, membershipPlans, plannerRequirements, personalActivity, reads as tasks } from "./reads/tasks.ts";
-import { reads as teams, pendingTeamsReads, heldTeamsReads } from "./reads/teams.ts";
+import { reads as teams, pendingTeamsReads, heldTeamsReads, familyTeamsReads } from "./reads/teams.ts";
 import { driveWorkbookSpecs } from "./workbook-drive.ts";
 
 const driveWorkbooks = driveWorkbookSpecs().map(spec => defineRead(spec));
@@ -44,6 +44,7 @@ const pendingReads: readonly ReadContract[] = [
   ...heldTeamsReads.filter(read => !membershipChecks.has(read.right.id)),
   ...ownerReads,
   ...photoReads, ...personalPeopleReads,
+  ...familyTeamsReads,
 ];
 
 // Eligible for separate consent and review in the application release snapshot.

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, reminderLiteral, reminderSegment, windowPath } from "./calendar-guard.ts";
-import { accessSegment, checkHostedType, checkTeamsView, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
+import { accessSegment, checkHostedType, checkTeamsView, customSection, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { branch, checkSiteBranch, siteBranchPolicy } from "./site-term-branches.ts";
 import { checkGeneralTerm, generalTermPolicy } from "./general-terms.ts";
@@ -586,6 +586,7 @@ export function defineRead(descriptor: ReadSpec) {
         noteLocation: notes && { query: notes.query, expand: notes.expand, recent: notes.recent, helpers: notes.helpers },
         groupMail: spec.groupMail, groupMailHelpers: groupMail?.helpers, groupMailSelect: groupMail?.select,
         sharedMember: spec.sharedMember, sharedResource: spec.sharedResource, sharedSelect: shared?.adapter.select, sharedHelpers: shared?.helpers,
+        sectionType: op === "teams.sections" || op === "teams.section" ? "userDefined" : undefined,
         ownPlanner: spec.ownPlanner, ownPeople: spec.ownPeople,
         photoSizes: photo && "size" in photo.args ? photoSize.options : undefined, teamsText: spec.teamsText, teamsUser: spec.teamsUser, teamsSelf: spec.teamsSelf,
         binary, binaryHelpers, mailAttachmentHelpers, taskContainer, taskData, deltaExpand: taskData === "delta" ? "details" : undefined, calendarWindowDays: spec.calendarWindow && windowDays, calendarShared: spec.calendarShared,
@@ -669,6 +670,7 @@ export function defineRead(descriptor: ReadSpec) {
     const sharedCalendar = spec.method === "GET" ? spec.calendarShared : undefined;
     function constrain(rows: unknown[]) {
       if (scheduled) return scheduled.order(rows);
+      if (op === "teams.sections") return rows.filter(customSection);
       if (spec.documentation === "user-list-manager" || spec.documentation === "user-list-directreports") {
         return reportingUsers(rows, args.userId ?? identity?.oid, single);
       }
@@ -735,7 +737,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (cells) checkCells(cells, row, args.address);
       if (spec.documentation === "chatmessage-list-hostedcontents" || spec.documentation === "chatmessagehostedcontent-get") checkHostedType(row);
       if (spec.method === "GET" && spec.teamsUser) tenantParticipant(row, identity?.tid);
-      if (op === "teams.myLocale" || op === "teams.associatedTeams" || op === "teams.myChatMembers") checkTeamsView(row, op);
+      if (spec.source === "Teams") checkTeamsView(row, op, identity?.tid);
       const item = fields.project(sharing ? sharingRow(row, sharing.status) : taskData ? taskRow(taskData, row, identity?.oid) :
         spec.method === "GET" && spec.teamsText ? teamsMessage(row, op) : row);
       if (spec.method === "GET" && spec.tenantSite) {

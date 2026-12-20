@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/teams.ts";
-import { heldTeamsReads, pendingTeamsReads, reads } from "../../../packages/graph/src/reads/teams.ts";
+import { familyTeamsReads, heldTeamsReads, pendingTeamsReads, reads } from "../../../packages/graph/src/reads/teams.ts";
 import type { Area, Family, Rule, Source } from "../families.ts";
 import type { Resolution, SiblingProof, Transport } from "../resolution.ts";
 
@@ -543,8 +543,9 @@ export const area: Area = { topic: "Teams", rules: [
 
 // Only pairs checked against both request pages and both metadata pins belong
 // here. A different navigation path or projection needs a separate decision.
-function stable(operationId: string, reason: string) {
-  const transport = [...reads, ...pendingTeamsReads, ...heldTeamsReads].find(read => read.transport.operationId === operationId)?.transport;
+function stable(operationId: string, reason: string, selector?: string) {
+  const transport = [...reads, ...pendingTeamsReads, ...heldTeamsReads, ...familyTeamsReads].find(read =>
+    read.transport.operationId === operationId && (!selector || read.transport.id === selector))?.transport;
   assert(transport && transport.version === "v1.0");
   const { id: transportId, method, path, scope, documentation, target, effect, authority, projection,
     paging, preconditions } = transport;
@@ -553,10 +554,18 @@ function stable(operationId: string, reason: string) {
   return { ...evidence, kind: "selected", sourceId: "v1.0:" + operationId, version: "v1.0", reason } as const;
 }
 
+function preview(operationId: string, reason: string): Resolution {
+  const read = familyTeamsReads.find(r => r.transport.operationId === operationId);
+  assert(read?.transport.version === "beta");
+  return { ...evidence(read.transport), kind: "selected", reason };
+}
+
 function pair(operationId: string, reason: string): Resolution[] {
   const selected = stable(operationId, reason);
   return [
-    selected,
+    operationId === "teams.ListMembers" ? { ...selected, siblings: [stable(operationId,
+      "Select a member by name with a separate protected handle under the joined team. The roster read cannot issue this handle.",
+      "teams.members.select")] } : selected,
     { ...selected, kind: "alternate", sourceId: "beta:" + operationId, version: "beta",
       reason: "Both versions support the same delegated request for this projection. " + reason },
   ];
@@ -610,6 +619,24 @@ export const resolutions: readonly Resolution[] = [
     "The global endpoint returns the signed-in user's availability and activity in a single response."),
   ...pair("teams.ListMembers",
     "The joined team roster supports selecting names and roles with bounded pages."),
+  ...pair("teams.GetMembers",
+    "Resolve one direct membership under its joined team and selected roster reference. Omit query parameters and directory identifiers."),
+  ...pair("users.ListJoinedTeams",
+    "Read names and archive state for a verified chat participant in this tenant. The user row cannot issue joined-team references."),
+  ...pair("users.GetChats",
+    "Bind the user ID privately to the caller and the chat to their visibility list. Return type and dates without expanding other resources."),
+  ...pair("users.chats.ListMembers",
+    "The signed-in user and selected chat bind a queryless name picker. Both member pages allow the visibility list’s Chat.ReadBasic permission."),
+  ...pair("users.chats.GetMembers",
+    "Read names and roles with the same caller, chat and protected roster selection. No directory or mention targets."),
+  ...pair("users.chats.ListMessages",
+    "Only the caller’s own selected chat supports these bounded message pages. Check each chat ID before sealing message references."),
+  ...pair("users.chats.GetMessages",
+    "Use the chat permission table and the selected message under this caller and chat. Strip links and return text, dates, mention labels and attachment metadata."),
+  ...pair("users.chats.messages.ListHostedContents",
+    "Use the chat table and the caller’s selected chat and message. Issue sealed inline references without query options, links or media."),
+  ...pair("users.chats.messages.GetHostedContents",
+    "Check one protected item with the same caller, chat and message. The chat permission table covers metadata only here, without requesting the content stream."),
   ...pair("teams.ListChannels",
     "The joined team's visible hosted channels support selection of IDs, names and membership types without a page size."),
   ...pair("teams.GetPrimaryChannel",
@@ -654,6 +681,22 @@ export const resolutions: readonly Resolution[] = [
     "Require the selected reply within its original thread. The channel permission table covers hosted item metadata."),
   ...pair("chats.GetMembers",
     "Look up an exact member without query options and seal the user ID only for a verified participant in the signed-in tenant."),
+  ...pair("communications.GetPresences",
+    "Both versions document this distinct presence path for a user GUID. Match the protected participant reference and require organization presence permission."),
+  preview("teams.channels.ListTags",
+    "Require a hosted channel in a joined team and verify both IDs on every tag. The beta page supports bounded token paging."),
+  preview("teams.channels.GetTags",
+    "Bind the selected standard channel tag to both its channel and its host team. No tag from the team-wide roster is accepted."),
+  preview("teams.channels.tags.ListMembers",
+    "Use the channel tag's own member list, bounded by top and skiptoken. Seal only verified same-tenant people without issuing user references."),
+  preview("teams.channels.tags.GetMembers",
+    "Use the membership ID from the same team, channel and tag. Recheck the person and tenant before returning a display name."),
+  preview("users.teamwork.ListSections",
+    "Use the signed-in account only, without query parameters. Exclude system sections before issuing references, since their item lists are unsupported."),
+  preview("users.teamwork.GetSections",
+    "Verify one selected custom section under the signed-in account. Omit expanded items, section order and service annotations."),
+  preview("users.teamwork.sections.ListItems",
+    "List only types and timestamps from the caller’s selected custom section, without query options or transferable conversation handles."),
   ...pair("users.GetPresence",
     "Both versions require Presence.Read.All for another user. Require the participant proof and match the returned presence ID."),
   ...pair("chats.GetMessages",

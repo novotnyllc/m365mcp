@@ -446,8 +446,9 @@ export class MailReader {
     const shareStamp = sharing ? proof?.sharing.get("driveItemId") : undefined;
     if (sharing && (!shareStamp || !proof?.business.has("driveId"))) throw new GraphError("invalid_arguments");
     const library = "library" in step ? step.library : undefined;
-    const selectedUser = op === "teams.tagMember" && proof?.tagUsers.get("memberId");
-    if (op === "teams.tagMember" && !selectedUser) throw new GraphError("invalid_arguments");
+    const tagMember = op === "teams.tagMember" || op === "teams.channelTagMember";
+    const selectedUser = tagMember && proof?.tagUsers.get("memberId");
+    if (tagMember && !selectedUser) throw new GraphError("invalid_arguments");
     const location = library && libraryInput(library, proof);
     // Implicit drive URLs omit the selected drive. Keep the cursor tied
     // to the exact original receipts, including their parent context.
@@ -568,7 +569,7 @@ export class MailReader {
           sharing: sharing?.status ? shareStamp :
             refs.fileEvidence && op !== namedRoot && this.#extra.has("files.sharing.status") && proof?.business.has("driveId") ?
               sharingStamp(row, tid, oid, resolved.driveId, { folder: resolved.driveItemId }) : undefined,
-          tagUser: op === "teams.tagMembers" ? tagUser(row, tid) : undefined,
+          tagUser: op === "teams.tagMembers" || op === "teams.channelTagMembers" ? tagUser(row, tid) : undefined,
           ...libraries?.[index],
           root: refs.rootEvidence ? rootEvidence(row, tid, String(resolved.driveId)) : undefined,
           peer: memberLookup ? memberDigest(row, grant.identity) : undefined,
