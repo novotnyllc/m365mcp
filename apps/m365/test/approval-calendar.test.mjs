@@ -14,7 +14,8 @@ const dates = { startDateTime: "2030-02-04T09:00:00Z", endDateTime: "2030-02-04T
 function fixture(t, named) {
   const calendarId = named ? additional : primary;
   const events = named ? "calendar.personal.namedEvents" : "calendar.personal.events";
-  const producers = reads.filter(r => [calendarId, events].includes(r.right.id));
+  const instances = named ? "calendar.personal.namedInstances" : "calendar.personal.instances";
+  const producers = reads.filter(r => [calendarId, events, instances].includes(r.right.id));
   const state = setup(t, producers, changes.map(approvedChange));
   const calendar = { id: "Calendar=", name: "Personal", color: "auto", owner: { address: "owner@example.org" },
     changeKey: "Version1", canEdit: true, canShare: true, isDefaultCalendar: !named, isSharedWithMe: false };
@@ -23,7 +24,7 @@ function fixture(t, named) {
   state.f.graph = request => request.method === "GET"
     ? Response.json(new URL(request.url).pathname.endsWith("/calendars") ? { value: [calendar] } : calendar)
     : new Response(null, { status: 503 });
-  return { ...state, calendar, calendarId, events };
+  return { ...state, calendar, calendarId, events, instances };
 }
 
 for (const named of [false, true]) {
@@ -82,7 +83,7 @@ for (const named of [false, true]) {
 
   for (const action of ["accept", "tentativelyAccept", "decline", "cancel", "rescheduleMeeting", "rescheduleAppointment", "deleteAppointment"]) {
     test(prefix + action + " confirms the role, occurrence and exact notice list", async t => {
-      const { calendar, f, connect, preview, calls, calendarId, events } = fixture(t, named);
+      const { calendar, f, connect, preview, calls, calendarId, events, instances } = fixture(t, named);
       const op = prefix + action;
       const response = ["accept", "tentativelyAccept", "decline"].includes(action);
       const appointment = action.endsWith("Appointment");
@@ -99,20 +100,28 @@ for (const named of [false, true]) {
           { emailAddress: { address: "team@example.org" }, type: "optional" },
         ],
       };
+      const series = { ...current, type: "seriesMaster", id: current.seriesMasterId, seriesMasterId: null, originalStart: null,
+        recurrence: { pattern: { type: "weekly", interval: 1, daysOfWeek: ["monday"], firstDayOfWeek: "sunday" },
+          range: { type: "numbered", startDate: "2030-02-04", numberOfOccurrences: 3, recurrenceTimeZone: "UTC" } } };
       f.graph = request => {
         const path = new URL(request.url).pathname;
         if (request.method !== "GET") return new Response(null, { status: 202 });
         if (path.endsWith("/calendars")) return Response.json({ value: [calendar] });
         if (path.endsWith(named ? "/calendars/Calendar%3D" : "/calendar")) return Response.json(calendar);
-        if (path.endsWith("/events")) return Response.json({ value: [current] });
+        if (path.endsWith("/events")) return Response.json({ value: [action === "cancel" ? series : current] });
+        if (path.endsWith("/instances")) return Response.json({ value: [current] });
         return Response.json(current);
       };
-      const account = await connect([calendarId, events, op]);
+      const account = await connect([calendarId, events, op, ...(action === "cancel" ? [instances] : [])]);
       const ref = (await account.read(calendarId)).items[0].id;
       const eventId = (await account.read(events, named ? { calendarId: ref } : {})).items[0].id;
       const args = { calendarId: ref, eventId, ...(update && {
         startDateTime: "2030-02-04T11:00:00Z", endDateTime: "2030-02-04T12:00:00Z",
       }) };
+      if (action === "cancel") {
+        const range = { ...(named ? { calendarId: ref } : {}), eventId, ...dates };
+        args.occurrenceId = (await account.read(instances, range)).items[0].id;
+      }
       const request = { op, args };
       const proposal = await account.propose(request);
       const change = changes.find(c => c.right.id === op);
@@ -127,6 +136,10 @@ for (const named of [false, true]) {
         assert.match(html, /Solo esta instancia de la serie Series=|シリーズ Series= のこの回のみ/);
         assert.match(html, /Outlook podría ignorar|バージョン条件を無視/);
         assert.doesNotMatch(html, /Only this occurrence|Current response|Send your response|Same attendees|After approval/);
+        if (action === "cancel") {
+          assert.ok(html.includes(current.id) && html.includes(current.originalStart));
+          assert.ok(!html.includes(args.occurrenceId) && !html.includes(eventId));
+        }
         const targets = Array.from(html.matchAll(/(?:Notificar a|通知先)<\/strong><\/dt><dd><pre><bdi>([^<]+)</g), m => m[1]);
         assert.deepEqual(targets, response ? ["host@example.org"] : appointment ? [] : ["pat@example.org", "team@example.org"]);
         if (lang === "ja") {
@@ -135,6 +148,10 @@ for (const named of [false, true]) {
           if (response || action === "cancel") {
             assert.match(result, /Accepted.*Completion is unconfirmed.*Outlook/);
             assert.equal((await account.status(proposal.intentId)).status, "Accepted");
+            if (action === "cancel") {
+              const write = calls.find(request => request.method === "POST");
+              assert.ok(write.url.endsWith("/events/Event%3D/cancel"));
+            }
             assert.deepEqual(calls.filter(c => c.method === "POST").map(c => c.headers.get("If-Match")), ['W/"v1"']);
           } else {
             assert.match(result, /Not sent/);

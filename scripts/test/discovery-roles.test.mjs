@@ -7,6 +7,32 @@ import { compileSelection } from "../../apps/m365/src/registration.ts";
 // Independently worded requests. Each pair changes either the role of a
 // resource, the requested property or whether to inspect or alter its state.
 const pairs = [
+  ["tasks.todo.task", "Check the completion date of this To Do task", "Comprueba cuándo se terminó esta tarea de To Do", "このTo Doタスクの完了日を調べて"],
+  ["tasks.planner.task", "Check whether the Planner task has been finished", "Comprueba si ya se completó la tarea de Planner", "Plannerのタスクはもう終わった？"],
+  ["tasks.todo.step", "Check whether this To Do step is ticked", "Verifica si este paso de To Do está marcado", "To Doのこのステップはチェック済み？"],
+  ["tasks.todo.checkStep", "Put a checkmark next to this step in To Do", "Pon una marca de verificación junto al paso de To Do", "To Doのこのステップにチェックを付けて"],
+  ["tasks.todo.completeTask", "Set the status of this To Do task to done", "Pon la tarea de To Do en estado completado", "To Doのタスクを完了状態にして"],
+  ["tasks.planner.completeTask", "Finish off this Planner card", "Termina esta tarjeta de Planner", "Plannerのタスクを終わらせて"],
+  ["mail.rules.get", "Check if this inbox rule has been disabled", "Comprueba si se desactivó esta regla de correo", "受信ルールが無効になったか調べて"],
+  ["mail.messages.status", "Check whether this email has an unsubscribe option", "Verifica si este correo permite darse de baja", "このメールで配信停止できるか調べて"],
+  ["mail.messages.status", "Find out if the message has already been read", "Averigua si el correo ya está leído", "このメールが既読か調べて"],
+  ["mail.messages.targets", "Check the follow-up flag on this message", "Comprueba la marca de seguimiento del mensaje", "メールのフラグの状態を教えて"],
+  ["mail.messages.organize", "Clear the flag on this message", "Quita la marca de seguimiento del correo", "このメールからフラグを外したい"],
+  ["mail.editDraft", "Make my existing draft more concise", "Haz más breve el borrador que guardé", "保存した下書きを簡潔にして"],
+  ["mail.createDraft", "Compose an email for Lee but keep it unsent", "Redacta un correo y déjalo sin enviar", "メールの草稿を書いて送らずに残して"],
+  ["mail.createReply", "Write back to that email and keep the response as a draft", "Redacta una contestación al correo y guárdala como borrador", "このメールに返す文を下書きにして"],
+
+  ["tasks.planner.renameBucket", "Name this Planner bucket Alpha", "Llama a este depósito de Planner Alfa", "Plannerのバケットをアルファと名付けて"],
+  ["tasks.planner.buckets", "Which buckets belong to this Planner plan?", "¿Qué depósitos contiene este plan de Planner?", "このPlannerのプラン内のバケットを挙げて"],
+  ["tasks.planner.bucketTasks", "List the tasks under that Planner bucket", "¿Cuáles son las tareas dentro de ese depósito de Planner?", "Plannerのそのバケット配下にあるタスクは？"],
+  ["tasks.todo.list", "What is the current name of this To Do list?", "¿Cómo se llama esta lista de To Do?", "そのTo Doリストの名前を教えて"],
+  ["tasks.todo.renameStep", "Call that To Do checklist step Dispatch", "Ponle el nombre Enviar al paso de To Do", "To Doのステップを発送と名付けて"],
+  ["mail.folders.rename", "Name this Outlook folder Autumn", "Dale el nombre Otoño a esta carpeta de correo", "受信トレイのフォルダーを秋という名前にしたい"],
+  ["mail.notes.get", "Remind me what this Outlook note is called", "Dime cómo se llama esta nota de Outlook", "このOutlookのメモに付けたタイトルは何？"],
+  ["sharepoint.types.list", "Which content types can I pick for that SharePoint library?", "¿Qué tipos de contenido hay en esa biblioteca de SharePoint?", "SharePointのそのライブラリ内のコンテンツタイプを教えて"],
+  ["onenote.groupSections", "List all the sections stored within that OneNote section group", "Enumera las secciones que pertenecen a mi grupo de secciones de OneNote", "OneNoteのグループ配下にあるセクションを列挙して"],
+  ["onenote.childGroups", "List the groups inside this OneNote section group", "¿Qué grupos hay dentro del grupo de secciones de OneNote?", "このOneNoteセクショングループ内の子グループを表示"],
+
   ["teams.chatMessages", "List messages in this chat", "Enumera los mensajes de este chat", "このチャットのメッセージ一覧を表示"],
   ["teams.chatMessage", "Read the text of the selected message in the chat", "Lee el texto de este mensaje en el chat", "チャットのこのメッセージの本文を読んで"],
   ["teams.posts", "Browse recent channel posts", "Enséñame las publicaciones del canal", "チャネルの最近の投稿を一覧で"],

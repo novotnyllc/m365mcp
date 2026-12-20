@@ -3,7 +3,7 @@ import test from "node:test";
 import { classify, review, type Source } from "../families.ts";
 import { reads } from "../../../packages/graph/src/reads/sharepoint.ts";
 import { trustedReads } from "../resolution.ts";
-import { area, resolutions } from "./sharepoint.ts";
+import { area, assertEvidence, resolutions } from "./sharepoint.ts";
 
 function operation(method: string, path: string, documentation: readonly string[] = [], version = "v1.0"): Source {
   return {
@@ -122,7 +122,9 @@ test("each SharePoint read has a distinct right, an exact source and a complete 
     assert.equal(transport.scope, transport.path.includes("/termStore") ? "TermStore.Read.All" : "Sites.Read.All");
     const { path, version, operationId } = transport;
     const sourceId = operationId.startsWith(version + ":api/") ? operationId : version + ":" + operationId;
-    const selected = resolutions.find(r => r.sourceId === sourceId);
+    const primary = resolutions.find(r => r.sourceId === sourceId);
+    assert(primary && primary.kind !== "excluded");
+    const selected = [primary, ...primary.siblings ?? []].find(r => r.transportId === transport.id);
     assert(selected && (selected.kind === "selected" || selected.kind === "omission"));
     assert.equal(selected.transportId, transport.id);
     assert.equal(selected.path, selected.kind === "omission" ? path.replace(/\{[\w-]+\}/g, "{}") : path);
@@ -159,6 +161,70 @@ test("stable and beta SharePoint pairs preserve selector, scope, authority, proj
     const sourceId = alias.sourceId.replace(/^beta:/, "v1.0:");
     const primary = resolutions.find(r => r.sourceId === sourceId);
     assert(primary && (primary.kind === "selected" || primary.kind === "omission"));
-    assert.deepEqual(alias, { ...primary, kind: "alternate", version: "beta", sourceId: alias.sourceId, reason: alias.reason });
+    const { siblings, ...stable } = primary;
+    if (siblings) {
+      assert.equal(primary.transportId, "sharepoint.items.get");
+      assert.deepEqual(siblings.map(s => s.transportId), ["sharepoint.items.title"]);
+    }
+    assert.deepEqual(alias, { ...stable, kind: "alternate", version: "beta", sourceId: alias.sourceId, reason: alias.reason });
   }
+});
+
+test("only identified term set and pin or reuse definition mutations leave the productivity catalog", () => {
+  function source(method: string, version: string, path: string, operationId: string): Source {
+    const row = operation(method, path, [], version);
+    assert(row.kind === "operation");
+    return { ...row, operationId, id: version + ":" + operationId, body: method === "POST" || method === "PATCH" };
+  }
+  const store = site + "/termStore";
+  const set = store + "/sets/{set-id}";
+  const relations = set + "/terms/{term-id}/relations";
+  const nested = groupSite + "/termStores/{store-id}/sets/{set-id}/parentGroup/sets/{set-id1}/children/{term-id}/relations/{relation-id}";
+  const changes = [
+    source("POST", "v1.0", store + "/groups/{group-id}/sets", "sites.termStore.groups.CreateSets"),
+    source("PATCH", "beta", "/termStore/sets/{set-id}", "termStore.UpdateSets"),
+    source("DELETE", "v1.0", nested, "groups.sites.termStores.sets.parentGroup.sets.children.DeleteRelations"),
+    source("POST", "beta", relations, "sites.termStore.sets.terms.CreateRelations"),
+  ];
+  for (const row of changes) {
+    const result = decide(row);
+    assert(result.status === "excluded");
+    assert.match(result.evidence, /resources\/termstore-(set|relation)\?view=graph-rest-/);
+    assert.equal(result.evidence.endsWith("beta"), row.version === "beta");
+    assert.notEqual(decide({ ...row, id: "unrelated" }).status, "excluded");
+    assert(row.kind === "operation");
+    assert.notEqual(decide({ ...row, body: !row.body }).status, "excluded");
+  }
+  for (const row of [
+    source("GET", "beta", relations, "sites.termStore.sets.terms.ListRelations"),
+    source("PATCH", "v1.0", set + "/terms/{term-id}", "sites.termStore.sets.UpdateTerms"),
+    source("POST", "v1.0", set + "/children", "sites.termStore.sets.CreateChildren"),
+    source("POST", "v1.0", store + "/groups", "sites.termStore.CreateGroups"),
+    source("POST", "v1.0", site + "/lists/{list-id}/columns", "sites.lists.CreateColumns"),
+    source("PATCH", "v1.0", site + "/lists/{list-id}/items/{listItem-id}/fields", "sites.lists.items.UpdateFields"),
+    source("DELETE", "v1.0", site + "/contentTypes/{contentType-id}", "sites.DeleteContentTypes"),
+    source("DELETE", "beta", nested, "groups.sites.termStores.sets.parentGroup.sets.children.DeleteRelations"),
+    reference("POST", "/sites/{}/termStore/sets/{}/relations", "termstore-relation-post"),
+  ]) assert.notEqual(decide(row).status, "excluded", row.id);
+});
+
+test("taxonomy decisions require the pinned resource and the exact request, response, target and parent", () => {
+  const path = site + "/termStore/groups/{group-id}/sets";
+  const operationId = "sites.termStore.groups.CreateSets";
+  const source = { ...operation("POST", path), operationId, id: "v1.0:" + operationId };
+  const set = "microsoft.graph.termStore.set";
+  const model = { request: set, response: set, target: set + "CollectionResponse", parent: "microsoft.graph.termStore.group" };
+  const page = "Namespace: microsoft.graph.termStore\nThe set contains a collection of hierarchical terms.";
+  const evidence = {
+    sources: [source], pageScopes: new Map(), models: new Map([[source.id, model]]),
+    resourcePages: new Map([["v1.0:resources/termstore-set.md", page]]),
+  };
+  assertEvidence(evidence);
+  for (const key of Object.keys(model)) {
+    const models = new Map([[source.id, { ...model, [key]: "microsoft.graph.termStore.term" }]]);
+    assert.throws(() => assertEvidence({ ...evidence, models }), /taxonomy model/);
+  }
+  assert.throws(() => assertEvidence({ ...evidence, models: new Map() }), /taxonomy model/);
+  assert.throws(() => assertEvidence({ ...evidence,
+    resourcePages: new Map([["beta:resources/termstore-set.md", page]]) }), /taxonomy definition/);
 });

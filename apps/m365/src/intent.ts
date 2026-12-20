@@ -105,7 +105,7 @@ const objects = {
   chat: 'chats conversation conversación チャット',
   post: 'posts publication publications publicación publicaciones 投稿',
   reaction: 'reactions emoji emojis reacción reacciones リアクション 絵文字',
-  reply: '返答案 返信案 answers answering replying responding replying_to respuesta contestación 返事 replies response responses respuesta respuestas contestaciones 返信 返答',
+  reply: '返す文 返答案 返信案 answers answering replying responding replying_to respuesta contestación 返事 replies response responses respuesta respuestas contestaciones 返信 返答',
   all: 'through_another_team via_another_team a_través_de otro_equipo inherited indirect heredado indirectos indirecto 経由 継承 間接',
   incoming: 'external other_teams externos entrantes 他チーム 外部',
   presence: 'online away status available busy estado conectado disponible ocupado ausente オンライン プレゼンス 退席 連絡可能',
@@ -260,6 +260,9 @@ export function intent(text: string, tokens: string[]) {
   }
   // Adding text to an existing draft edits the draft. Saving a message
   // as a draft describes a new unsent object.
+  // Tone and length modifiers apply to an existing draft.
+  if (keys.has('draft') && /\b(?:more|less|mas|menos)\s+(?:formal|concise|polite|friendly|direct|breve|corto|amable|directo|conciso)\b|(?:簡潔|丁寧|自然|短め)に(?:し|直)/u.test(normalized))
+    acts.add('edit');
   if (keys.has('draft') && /\b(?:existing|current|already|started|previous|anterior|existente|ya|actual|agrega|anade|append|add|insert|remove)\b|作成済|既存|書きかけ|追記|書き足|一文|加筆/u.test(normalized) &&
       (acts.has('create') || /追加|書き足|追記/.test(normalized))) acts.add('edit');
   if (keys.has('draft') && /\b(turn|convert|convertir|convierte)\b|下書き(?:に|保存|として保存)|保存して/.test(normalized)) acts.add('create');
@@ -282,8 +285,11 @@ export function intent(text: string, tokens: string[]) {
   if (acts.has('react') && /\btake\b.*\boff\b/.test(normalized)) acts.add('unreact');
   if (acts.has('react') && (acts.has('delete') || /\b(undo|deshacer|retirar)\b/.test(normalized) || acts.has('recall') || /解除|外し|外す/.test(text))) acts.add('unreact');
 
-  if (keys.has('task') && /\b(?:call|name|llama|llamar) (?:the|this|my|esta|mi)\b|\bponle\b.*\b(?:nombre|titulo)\b|(?:タスク名|タイトル|名前)を.+にして/.test(normalized))
-    acts.add('rename');
+  // Naming has a direct object and a result value. "Call" on its
+  // own can instead refer to a meeting or a phone call.
+  const nameable = ['task', 'bucket', 'plan', 'step', 'folder', 'note', 'list', 'item', 'category'].some(k => keys.has(k));
+  const nameResult = /^(?:call|name|title|llama(?:r)?(?: a)?|nombra) (?:the|this|that|my|our|esta|este|esa|ese|mi|la|el)\b|\b(?:ponle|dale|asigna|give)\b.*\b(?:nombre|titulo|name|title)\b|(?:名|名称|タイトル|名前)を.+(?:にし|に変更|とし)|(?:という|の)(?:名称|名前|タイトル)にし|と名付け/u.test(normalized);
+  if (nameable && nameResult && !acts.has('create')) acts.add('rename');
   if (keys.has('task') && /\bcross\b.*\boff\b|\b(?:tachar|tacha|terminar|termina)\b|完了に|済みに/u.test(normalized)) acts.add('complete');
   if (keys.has('comment') && /コメントを(?:入れ|付け|残)/.test(normalized)) acts.add('post');
   if (keys.has('comment') && (acts.has('create') || /^(?:comment|comenta)\b/.test(normalized))) acts.add('post');
@@ -306,14 +312,21 @@ export function intent(text: string, tokens: string[]) {
   const transition = /\b(?:apply|give|set|mark|put|make|turn|switch|change|leave|raise|asigna|pon|coloca|deja|marca|sube|ajusta|establece|cambia)\b|設定|変え|変更|にして|にする|付けて|立てて/u.test(normalized);
   if (transition) {
     if (keys.has('task') && /\b100\s*(?:%|percent|por ciento)|(?:進捗|完了).*100%/.test(normalized)) acts.add('complete');
-    if (keys.has('step') && /\b(?:checked|unchecked|marcad[oa]|desmarcad[oa])\b|チェック/.test(normalized)) acts.add('check');
+    if (keys.has('step') && /\b(?:checked|unchecked|check ?mark|tick|marca de verificacion|marcad[oa]|desmarcad[oa])\b|チェック(?!リスト)/.test(normalized)) {
+      acts.add('check');
+      acts.delete('create');
+    }
     if (keys.has('chat') && /\b(?:invisible|hidden|ocult[oa])\b|非表示/.test(normalized)) acts.add('hide');
     if (keys.has('category') && /\b(?:colou?r|red|blue|green|yellow|purple|rojo|azul|verde|amarillo|morado)\b|色/.test(normalized)) acts.add('recolor');
     if (keys.has('flag')) acts.add('organize');
-    if (/\b(?:nombre|titulo|como se llama)\b/.test(normalized)) acts.add('rename');
+    if (/\b(?:nombre|titulo|como se llama|name|title)\b/.test(normalized) && !acts.has('create')) acts.add('rename');
     if (/\b(?:preparad[oa]|list[oa]|guardad[oa])\b/.test(normalized) && keys.has('mail')) acts.add('create');
   }
-  const inspection = /^(?:check|see|find out|verify|determine|confirm|comprueba|averigua|consulta|verifica|revisa)\s+(?:whether|if|that|si|que|el estado)\b|か(?:どうか|知りたい|確認|調べ)/u.test(normalized);
+  // Inspection governs the embedded verb ("verify ... disabled").
+  // Ticking a checklist step has a distinct imperative sense of "check".
+  const inspectObject = /^(?:find out|verify|inspect|look at|comprueba|averigua|verifica|consulta|mira)\b/u.test(normalized) ||
+    /^check\b/.test(normalized) && !keys.has('step') && !(keys.has('task') && /\boff\b/.test(normalized));
+  const inspection = inspectObject || /^(?:check|see|determine|confirm|revisa)\s+(?:whether|if|that|si|que|el estado)\b|か(?:どうか|知りたい|確認|調べ)/u.test(normalized);
   const stateTime = /(?:作成|変更|チェック|更新|削除|追加|完了)(?:した|された)?(?:日|日時|時間|時刻)|(?:はいつ|いつ.*(?:した|された))/u.test(normalized);
   const inquiry = stateTime || stateQuestion || inspection || /^(?:[¿]?(?:can i|may i|could i|am i|are we|is|does|has|was|were|puedo|puede|se puede|es posible|esta permitido|como puedo)\b)|\b(?:possible|supported|supports|ability|permission|permissions|allowed|permitido|permite|posible)\b|可能|でき(?:ますか|るか|る？)|対応して|可否|権限|許可/u.test(normalized);
   const polarity = normalized

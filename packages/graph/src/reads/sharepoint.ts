@@ -69,7 +69,20 @@ const page = site + "/pages/{page-id}/microsoft.graph.sitePage";
 
 const columns = { ...base, topic: "sharepoint.columns" };
 const columnFields = { id: "guid", name: "string", displayName: text, required: flag, readOnly: flag } as const;
-const columnDetails = { ...columnFields, indexed: flag, enforceUniqueValues: flag };
+const columnDetails = {
+  ...columnFields, indexed: flag, enforceUniqueValues: flag,
+  choice: { optional: { nullable: {
+    allowTextEntry: flag, choices: { optional: ["string"] }, displayAs: text,
+  } } },
+  text: { optional: { nullable: {
+    allowMultipleLines: flag, appendChangesToExistingText: flag, maxLength: { optional: { nullable: "number" } },
+  } } },
+} as const;
+// The columnDefinition reference omits term on site and list columns.
+// Content type columns can describe tag settings without expanding their term set.
+const typeColumnDetails = {
+  ...columnDetails, term: { optional: { nullable: { allowMultipleValues: flag, showFullyQualifiedName: flag } } },
+} as const;
 const types = { ...base, topic: "sharepoint.types" };
 const typeFields = { id: "id", name: "string", readOnly: flag, sealed: flag } as const;
 const inSiteType = child(inSite, "contentType-id", "typeId", "id", "0x01", "sharepoint.types.site");
@@ -80,8 +93,17 @@ const listType = list + "/contentTypes/{contentType-id}";
 const layout = page + "/canvasLayout";
 const section = layout + "/horizontalSections/{section-id}";
 const inSection = child(inPage, "section-id", "sectionId", "id", "1", "sharepoint.pages.sections");
+const inColumn = child(inSection, "column-id", "columnId", "id", "1", "sharepoint.pages.columns");
 const sectionFields = { id: "id", layout: "string", emphasis: text } as const;
 const width = { id: "id", width: "number" } as const;
+// A text web part has no standard data. Keep its place in page order without
+// exposing HTML, audience settings, links, properties or processed content.
+const partFields = { id: "guid", data: { optional: { nullable: { title: text, dataVersion: text } } } } as const;
+const parts = { ...pages, ...inPage, documentation: "webpart-list", fields: partFields,
+  skipSelect: true, skipTop: true } as const;
+const inPart = child(inPage, "webpart-id", "partId", "guid", guid, "sharepoint.pages.parts");
+const part = page + "/webParts/{webpart-id}";
+const coordinate = { optional: { nullable: "number" } } as const;
 const progress = {
   status: "string", type: text, percentageComplete: { optional: { nullable: "number" } },
   createdDateTime: text, lastActionDateTime: text,
@@ -111,6 +133,14 @@ export const reads: readonly ReadContract[] = [
     terms: "followed sites following sitios seguidos フォロー サイト",
   }),
   defineRead({
+    ...sites, op: "sharepoint.sites.search", path: "/sites", siteSearch: true,
+    operationId: "sites.site.ListSite", documentation: "site-search",
+    args: { query: "text" }, example: { query: "Project updates", limit: 5 },
+    label: { en: "Search for SharePoint sites", es: "Buscar sitios de SharePoint", ja: "SharePoint サイトを検索" },
+    description: "Find sites by keyword in your organization. Check a result before opening its lists or pages.",
+    terms: "search sites keywords buscar sitios palabras clave サイト 検索 キーワード",
+  }),
+  defineRead({
     ...sites, op: "sharepoint.sites.root", paging: "single", path: "/sites/root",
     operationId: "v1.0:api/site-get.md#GET /sites/root", documentation: "site-get", example: {},
     label: { en: "Find the root site", es: "Ver el sitio raíz", ja: "ルートサイトを確認" },
@@ -120,12 +150,12 @@ export const reads: readonly ReadContract[] = [
   defineRead({
     ...sites, ...inSite, op: "sharepoint.sites.get", paging: "single", path: site,
     operationId: "sites.site.GetSite", documentation: "site-get",
-    // A complete site ID includes host, collection and web. Revalidate a subsite
+    // A complete site ID includes host, collection and web. Revalidate a search result or subsite
     // as a standalone site before any reads that bind another resource beneath it.
-    consumes: { siteId: { kind: siteKind, from: [...entrySites, "sharepoint.sites.children"], global: true } },
+    consumes: { siteId: { kind: siteKind, from: [...entrySites, "sharepoint.sites.children", "sharepoint.sites.search"], global: true } },
     fields: { ...sites.fields, createdDateTime: text, isPersonalSite: flag },
     label: { en: "Check a SharePoint site", es: "Consultar un sitio de SharePoint", ja: "SharePoint サイトの確認" },
-    description: "Verify one followed, root or child site and read its name, dates and personal site flag.",
+    description: "Check a search result, followed site, root site or subsite and read its name, dates and personal site flag.",
     terms: "site details verify sitio detalles verificar サイト 詳細 確認",
   }),
   defineRead({
@@ -173,6 +203,14 @@ export const reads: readonly ReadContract[] = [
     label: { en: "Check one list item", es: "Consultar un elemento de lista", ja: "リスト項目の確認" },
     description: "Check the dates and content type name of one item from the selected list.",
     terms: "item metadata content type elemento metadatos tipo de contenido 項目 メタデータ コンテンツタイプ",
+  }),
+  defineRead({
+    ...items, ...inItem, op: "sharepoint.items.title", path: item, paging: "single", listTitle: true,
+    operationId: "sites.lists.GetItems", documentation: "listitem-get",
+    fields: { id: "listItemId", fields: { Title: { nullable: "string" } } },
+    label: { en: "Read a list item title", es: "Leer el título de un elemento", ja: "リスト項目のタイトルを確認" },
+    description: "Read the Title field of one selected list item without other field values or attachments.",
+    terms: "item title field título campo elemento 項目 タイトル フィールド",
   }),
   defineRead({
     ...versions, op: "sharepoint.versions.list", path: item + "/versions", operationId: "sites.lists.items.ListVersions",
@@ -282,10 +320,10 @@ export const reads: readonly ReadContract[] = [
   defineRead({
     ...columns, ...child(inSite, "columnDefinition-id", "columnId", "guid", guid, "sharepoint.columns.site"),
     op: "sharepoint.columns.siteColumn", path: site + "/columns/{columnDefinition-id}", paging: "single",
-    operationId: "sites.GetColumns", documentation: "columndefinition-get", fields: columnDetails,
+    operationId: "sites.GetColumns", documentation: "columndefinition-get", revision: "2", fields: columnDetails,
     label: { en: "Check a site column", es: "Consultar una columna del sitio", ja: "サイト列を確認" },
-    description: "Check the selected site column’s names, constraints and indexing flags.",
-    terms: "site column index unique columna sitio índice única サイト列 インデックス 一意",
+    description: "Check a site column’s configured choices, text limits, indexing and uniqueness.",
+    terms: "site column index choices text columna sitio opciones texto サイト列 インデックス 選択肢 テキスト",
   }),
   defineRead({
     ...columns, ...inList, op: "sharepoint.columns.list", path: list + "/columns",
@@ -298,10 +336,10 @@ export const reads: readonly ReadContract[] = [
   defineRead({
     ...columns, ...child(inList, "columnDefinition-id", "columnId", "guid", guid, "sharepoint.columns.list"),
     op: "sharepoint.columns.listColumn", path: list + "/columns/{columnDefinition-id}", paging: "single",
-    operationId: "sites.lists.GetColumns", documentation: "columndefinition-get", fields: columnDetails,
+    operationId: "sites.lists.GetColumns", documentation: "columndefinition-get", revision: "2", fields: columnDetails,
     label: { en: "Check a list field", es: "Consultar un campo de lista", ja: "リストのフィールドを確認" },
-    description: "Read one list field’s names, constraints and indexing flags without values or defaults.",
-    terms: "list field column index campo columna lista índice リスト 列 フィールド インデックス",
+    description: "Check a list field’s configured choices, text limits and indexing without reading item values or defaults.",
+    terms: "list field column index choices text campo lista índice opciones texto リスト 列 フィールド 選択肢 テキスト",
   }),
   defineRead({
     ...types, ...inSite, op: "sharepoint.types.site", path: site + "/contentTypes",
@@ -344,10 +382,10 @@ export const reads: readonly ReadContract[] = [
   defineRead({
     ...columns, ...child(inSiteType, "columnDefinition-id", "columnId", "guid", guid, "sharepoint.columns.siteType"),
     op: "sharepoint.columns.siteTypeColumn", path: siteType + "/columns/{columnDefinition-id}", paging: "single",
-    operationId: "sites.contentTypes.GetColumns", documentation: "columndefinition-get", fields: columnDetails,
+    operationId: "sites.contentTypes.GetColumns", documentation: "columndefinition-get", revision: "2", fields: typeColumnDetails,
     label: { en: "Check a site content type field", es: "Consultar un campo del tipo de sitio", ja: "サイトのコンテンツタイプ列を確認" },
-    description: "Check constraints and indexing for one field in a site content type.",
-    terms: "site type field constraints campo tipo sitio restricciones サイト タイプ 列 制限",
+    description: "Check choices, text limits and tag settings on a site content type field, including whether multiple terms are allowed.",
+    terms: "site type field choices tags multiple terms campo tipo sitio opciones etiquetas términos サイト タイプ 列 選択肢 タグ 複数用語",
   }),
   defineRead({
     ...columns, ...inListType, op: "sharepoint.columns.listType", path: listType + "/columns",
@@ -360,10 +398,10 @@ export const reads: readonly ReadContract[] = [
   defineRead({
     ...columns, ...child(inListType, "columnDefinition-id", "columnId", "guid", guid, "sharepoint.columns.listType"),
     op: "sharepoint.columns.listTypeColumn", path: listType + "/columns/{columnDefinition-id}", paging: "single",
-    operationId: "sites.lists.contentTypes.GetColumns", documentation: "columndefinition-get", fields: columnDetails,
+    operationId: "sites.lists.contentTypes.GetColumns", documentation: "columndefinition-get", revision: "2", fields: typeColumnDetails,
     label: { en: "Check a list content type field", es: "Consultar un campo del tipo de lista", ja: "リストのコンテンツタイプ列を確認" },
-    description: "Check constraints and indexing for one field in a list content type.",
-    terms: "list type field constraints campo tipo lista restricciones リスト タイプ 列 制限",
+    description: "Check a list content type field’s choices, text limits and tag settings without opening its term set.",
+    terms: "list type field choices tags multiple terms campo tipo lista opciones etiquetas términos リスト タイプ 列 選択肢 タグ 複数用語",
   }),
   defineRead({
     ...pages, ...inPage, op: "sharepoint.pages.sections", path: layout + "/horizontalSections",
@@ -390,7 +428,7 @@ export const reads: readonly ReadContract[] = [
     terms: "page section columns widths columnas anchos sección página ページ セクション 列幅",
   }),
   defineRead({
-    ...pages, ...child(inSection, "column-id", "columnId", "id", "1", "sharepoint.pages.columns"),
+    ...pages, ...inColumn,
     op: "sharepoint.pages.column", path: section + "/columns/{column-id}", paging: "single",
     operationId: "v1.0:api/horizontalsectioncolumn-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}/columns/{}",
     documentation: "horizontalsectioncolumn-get", fields: width,
@@ -405,6 +443,47 @@ export const reads: readonly ReadContract[] = [
     label: { en: "Check a page side section", es: "Consultar la sección vertical", ja: "ページの垂直セクションを確認" },
     description: "Check the emphasis setting of the selected page’s vertical section.",
     terms: "vertical section emphasis sección vertical énfasis 垂直 セクション 強調",
+  }),
+  defineRead({
+    ...parts, op: "sharepoint.pages.parts", path: page + "/webparts",
+    operationId: "v1.0:api/webpart-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webparts",
+    produces: produces("sharepoint.pages.parts"),
+    label: { en: "List page web parts", es: "Ver elementos web de la página", ja: "ページの Web パーツ一覧" },
+    description: "Read web parts in page order, with titles and data versions where available. Page text and settings are omitted.",
+    terms: "page web parts order title elementos web orden título ページ Web パーツ 順序 タイトル",
+  }),
+  defineRead({
+    ...parts, op: "sharepoint.pages.verticalParts", path: layout + "/verticalSection/webparts",
+    operationId: "v1.0:api/webpart-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/verticalSection/webparts",
+    produces: produces("sharepoint.pages.verticalParts"),
+    label: { en: "List web parts in a page sidebar", es: "Ver elementos web de la sección vertical", ja: "垂直セクションの Web パーツ一覧" },
+    description: "Read the order and available titles of web parts in the selected page’s vertical section.",
+    terms: "vertical section web parts sidebar sección vertical elementos web 垂直 セクション Web パーツ",
+  }),
+  defineRead({
+    ...parts, ...inColumn, op: "sharepoint.pages.columnParts", path: section + "/columns/{column-id}/webparts",
+    operationId: "v1.0:api/webpart-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}/columns/{}/webparts",
+    produces: produces("sharepoint.pages.columnParts"),
+    label: { en: "List web parts in a page column", es: "Ver elementos web de una columna", ja: "ページ列の Web パーツ一覧" },
+    description: "Read the order and available titles of web parts in one column of the selected page section.",
+    terms: "column web parts section columna elementos web sección 列 Web パーツ セクション",
+  }),
+  defineRead({
+    ...pages, ...inPart, op: "sharepoint.pages.part", path: part,
+    operationId: "v1.0:api/webpart-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webParts/{}",
+    documentation: "webpart-get", paging: "single", fields: partFields, skipSelect: true,
+    label: { en: "Check a page web part", es: "Consultar un elemento web de página", ja: "ページの Web パーツを確認" },
+    description: "Check one web part’s title and data version where available, without its contents or settings.",
+    terms: "web part title version elemento web título versión Web パーツ タイトル バージョン",
+  }),
+  defineRead({
+    ...pages, ...inPart, op: "sharepoint.pages.position", path: part + "/getPositionOfWebPart",
+    operationId: "v1.0:api/webpart-getposition.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webParts/{}/getPositionOfWebPart",
+    documentation: "webpart-getposition", paging: "single", skipSelect: true,
+    fields: { isInVerticalSection: "boolean", horizontalSectionId: coordinate, columnId: coordinate },
+    label: { en: "Locate a web part on a page", es: "Localizar un elemento web en la página", ja: "ページの Web パーツの位置を確認" },
+    description: "Check whether a selected web part is in the sidebar and read its section and column numbers when available.",
+    terms: "web part position section column ubicación elemento web sección columna Web パーツ 位置 セクション 列",
   }),
   defineRead({
     ...base, ...inSite, topic: "sharepoint.sites", op: "sharepoint.sites.progress", path: site + "/operations",

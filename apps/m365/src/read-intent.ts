@@ -2,6 +2,17 @@
 // checking intent. Never resolve a reference, infer access or return a result here.
 type Keys = ReadonlySet<string>;
 
+// Selection on the parent does not imply selection on every descendant.
+// In Japanese the parent commonly precedes the target without whitespace.
+function childCollection(text: string, parent: RegExp, child: RegExp) {
+  const owner = parent.exec(text);
+  if (!owner) return false;
+  const tail = text.slice(owner.index + owner[0].length);
+  const target = child.exec(tail);
+  return !!target && /^(?:の|に|で|内|配下|直下|から|にある|に含まれる)/.test(tail) &&
+    !/(?:この|その|選んだ|特定の|選択した|指定した)/.test(tail.slice(0, target.index));
+}
+
 function task(text: string, keys: Keys) {
   const planner = keys.has('planner');
   const todo = keys.has('todo');
@@ -25,6 +36,8 @@ function task(text: string, keys: Keys) {
     if (keys.has('plan') && /\b(recent|recently|recientes|ultimos)\b|最近/.test(text)) return 'tasks.planner.recentPlans';
     if (/\b(descriptions?|checklists?|references?|descripcion|referencias?|lista de comprobacion)\b|説明|チェックリスト|参照/.test(text) && !keys.has('count'))
       return 'tasks.planner.details';
+    if (keys.has('bucket') && childCollection(text, /バケット/, /タスク/)) return 'tasks.planner.bucketTasks';
+    if (keys.has('bucket') && childCollection(text, /プラン|プロジェクト|ボード/, /バケット/)) return 'tasks.planner.buckets';
     if (keys.has('bucket') && /\b(what(?:['’]s| is) (?:in|inside)|contents of|que hay (?:en|dentro de)|contenido del)\b|バケット(?:の中身|内に何)/.test(text))
       return 'tasks.planner.bucketTasks';
     if (keys.has('task')) {
@@ -48,6 +61,7 @@ function task(text: string, keys: Keys) {
   }
   if (keys.has('link') || /\b(references?|referencias?)\b|参照/.test(text))
     return item && !/\b(links|references|enlaces|referencias)\b|一覧/.test(text) ? 'tasks.todo.reference' : 'tasks.todo.references';
+  if (keys.has('list') && !keys.has('task') && item && !/\b(lists|listas)\b|一覧/.test(text)) return 'tasks.todo.list';
   if (/\b(task lists?|listas? de tareas|list owner|lists? shared)\b|タスクリスト|リストの所有者/.test(text))
     return item && !/\b(lists|listas)\b|一覧/.test(text) ? 'tasks.todo.list' : 'tasks.todo.lists';
   if (keys.has('task')) {
@@ -70,6 +84,11 @@ function notes(text: string, keys: Keys) {
     // notebook is a container, distinct from its member sections.
     if (/\b(?:groups?|grupos?)\b.*\b(?:inside|in|under|within|dentro|de|en)\b.*\b(?:groups?|grupos?)\b|グループ.*グループ/.test(text))
       return pick('childGroups');
+    // Remove the compound parent noun before testing for an
+    // independent section noun, even with intervening modifiers.
+    const members = text.replace(/\b(?:section groups?|grupos? de secciones)\b/g, '');
+    if (/\b(sections|secciones)\b/.test(members) || childCollection(text, /グループ/, /セクション(?!グループ)/))
+      return pick('groupSections');
     if (/\b(?:section groups?|grupos? de secciones)\b/.test(text) && keys.has('notebook') &&
         !/\b(?:nested|subgroups?|anidados?)\b/.test(text) || /ノートブック.*セクショングループ/.test(text)) return pick('notebookGroups');
     if (keys.has('child') || /\b(subgroups?|subgrupos?)\b|入れ子|サブグループ/.test(text)) return pick('childGroups');
@@ -123,13 +142,14 @@ function site(text: string, keys: Keys) {
     return;
   }
   const type = /\b(content types?|tipos? de contenido)\b|コンテンツタイプ/.test(text);
+  const selectedParent = childCollection(text, /サイト|リスト|ライブラリ/, /コンテンツタイプ|列|項目|フィールド/);
   if (column) {
-    const single = specific && !/\b(columns|fields|columnas|campos)\b|一覧/.test(text);
+    const single = !selectedParent && specific && !/\b(columns|fields|columnas|campos)\b|一覧/.test(text);
     const scope = (list ? 'list' : 'site') + (type ? 'Type' : '');
     return 'sharepoint.columns.' + scope + (single ? 'Column' : '');
   }
-  if (type) return 'sharepoint.types.' + (list ? 'list' : 'site') + (specific && !/\b(types|tipos)\b/.test(text) ? 'Type' : '');
-  if (keys.has('item')) return specific && !/\b(items|rows|elementos|filas)\b/.test(text) ? 'sharepoint.items.get' : 'sharepoint.items.list';
+  if (type) return 'sharepoint.types.' + (list ? 'list' : 'site') + (!selectedParent && specific && !/\b(types|tipos)\b/.test(text) ? 'Type' : '');
+  if (keys.has('item')) return !selectedParent && specific && !/\b(items|rows|elementos|filas)\b/.test(text) ? 'sharepoint.items.get' : 'sharepoint.items.list';
   if (list) return specific && !/\b(lists|libraries|listas|bibliotecas)\b/.test(text) ? 'sharepoint.lists.get' : 'sharepoint.lists.list';
 }
 
@@ -238,7 +258,7 @@ function mail(text: string, keys: Keys) {
   if (keys.has('locale') || /\b(date format|formato de fecha)\b|日付形式/.test(text)) return 'mail.settings.locale';
   if (keys.has('hours') && /\b(working|workday|laboral|laborales|trabajo)\b|勤務|稼働|就業/.test(text)) return 'mail.settings.hours';
   if (/\b(focused|prioritarios|prioritaria)\b|優先受信/.test(text)) return 'mail.focused.overrides';
-  if (keys.has('rule')) return single || /\b(errors?|restrictions|enabled|habilitada|errores)\b|エラー|有効/.test(text)
+  if (keys.has('rule')) return single || /\b(errors?|restrictions|enabled|disabled|habilitada|desactivada|errores)\b|エラー|有効|無効/.test(text)
     ? 'mail.rules.get' : 'mail.rules.list';
   if (keys.has('note')) {
     if (keys.has('attachment')) return 'mail.notes.attachments';
@@ -262,9 +282,10 @@ function mail(text: string, keys: Keys) {
     if (keys.has('child')) return 'mail.children';
     if (keys.has('message')) return 'mail.folderMessages';
   }
+  if (keys.has('flag')) return 'mail.messages.targets';
   if (keys.has('subscription') || keys.has('draft') && (single || keys.has('status') || /\b(still|sigue|es|si|whether)\b|かどうか/.test(text)) || keys.has('message') && (keys.has('status') || keys.has('attachment')))
     return 'mail.messages.status';
-  if (keys.has('flag') || keys.has('category')) return 'mail.messages.targets';
+  if (keys.has('category')) return 'mail.messages.targets';
   if (keys.has('thread')) return 'mail.thread';
   if (keys.has('unread')) return 'mail.unread';
 }

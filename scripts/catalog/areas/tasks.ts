@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { assertReadOnlyNavigation } from "../eligibility-readonly.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
 import { reads } from "../../../packages/graph/src/reads/tasks.ts";
 import type { Resolution } from "../resolution.ts";
-import type { Area, Family, Rule } from "../families.ts";
+import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
 
 type Routes = Map<string, Family>;
 type Writes = { create?: string; update?: string; remove?: string };
@@ -230,16 +234,77 @@ const named = branch(scenario, "/solutions/businessScenarios(uniqueName='{}')/pl
 named.add("PATCH", "/planConfiguration", "update plan configuration", "update");
 named.add("GET", "/planConfiguration/localizations", "list plan localizations", "read");
 
+// A read-only navigation alone does not rule out a supported mutation on its
+// target. Each exclusion also needs the target's complete method table, a
+// matching parent model and no contradictory API, parameter or permission pin.
+const formats = new Map([
+  ["assignedToTaskBoardFormat", "plannerAssignedToTaskBoardTaskFormat"],
+  ["bucketTaskBoardFormat", "plannerBucketTaskBoardTaskFormat"],
+  ["progressTaskBoardFormat", "plannerProgressTaskBoardTaskFormat"],
+  ["details", "plannerTaskDetails"],
+]);
+
+function generatedNavigation(row: Source, key: string) {
+  if (row.kind !== "operation" || row.topic !== "Tasks" || row.documentation.length || row.scopes.length ||
+      row.id !== row.version + ":" + row.operationId || !planner.has(key)) return;
+  if (row.version === "beta" &&
+      (row.method === "POST" && key.endsWith("/plans/{}/historyItems") && row.operationId.endsWith(".CreateHistoryItems") ||
+       row.method === "PATCH" && key.endsWith("/plans/{}/historyItems/{}") && row.operationId.endsWith(".UpdateHistoryItems") ||
+       row.method === "DELETE" && key.endsWith("/plans/{}/historyItems/{}") && row.operationId.endsWith(".DeleteHistoryItems"))) {
+    return { parent: "plannerPlan", property: "historyItems", resource: "plannerHistoryItem", methods: ["plannerplan-list-historyitems"] };
+  }
+  if (row.method !== "DELETE" || !["v1.0", "beta"].includes(row.version)) return;
+  const property = key.split("/").at(-1);
+  if (!property || !row.operationId.endsWith(".Delete" + property[0]?.toUpperCase() + property.slice(1))) return;
+  const plan = key.endsWith("/plans/{}/details");
+  const resource = plan ? "plannerPlanDetails" : key.endsWith("/tasks/{}/" + property) && formats.get(property);
+  if (!resource) return;
+  const slug = resource.toLowerCase();
+  return { parent: plan ? "plannerPlan" : "plannerTask", property, resource, methods: [slug + "-get", slug + "-update"] };
+}
+
+function routeKey(row: Source) {
+  return row.method + " " + row.path?.replace(/\{[\w-]*\}/g, "{}");
+}
+
+export function assertEvidence(evidence: Evidence) {
+  const pins = JSON.parse(readFileSync(join(import.meta.dirname, "../../../packages/graph/openapi.lock"), "utf8"));
+  assert.equal(pins.docs.sha256, "5f9947f3960628796f9ca54fb3b0f84f9e4bd89fe1e78f0d4a5536f078eb0f96",
+    "review Planner relationship and method evidence for the new documentation archive");
+  assert.equal(pins.metadata.commit, "3b4f454d217534ce29fe01d4132dd17a3ce3f415",
+    "review Planner generated routes for the new metadata revision");
+  const reviewed: string[] = [];
+  for (const row of evidence.sources) {
+    if (row.kind !== "operation" || row.topic !== "Tasks") continue;
+    const expected = generatedNavigation(row, routeKey(row));
+    if (!expected) continue;
+    assertReadOnlyNavigation(evidence, row, expected);
+    reviewed.push(JSON.stringify([row.id, row.version, row.operationId, row.method, row.path, row.parameters, row.documentation, row.scopes]));
+  }
+  assert.equal(reviewed.length, 188, "Planner generated navigation count changed");
+  assert.equal(createHash("sha256").update(JSON.stringify(reviewed.sort())).digest("hex"),
+    "d25c900d1509d97784bacc857275209280c41a23c67130f7060b53850716245f", "Planner navigation evidence changed");
+}
+
 function rule(id: string, routes: Routes): Rule {
   return { id, classify(row) {
     if (!row.method || !row.path) return;
-    const key = row.method + " " + row.path.replace(/\{[\w-]*\}/g, "{}");
+    const key = routeKey(row);
     const family = routes.get(key);
     if (!family) return;
     if (routes === retired) {
       if (row.version !== "beta" || row.kind !== "documentation") return;
       return { ...family, status: "excluded", reason: "The retired baseTask API stopped returning data.",
         evidence: "https://learn.microsoft.com/en-us/graph/api/resources/tasks-overview?view=graph-rest-beta&preserve-view=true" };
+    }
+    const navigation = routes === planner && generatedNavigation(row, key);
+    if (navigation) {
+      const { parent, property, resource, methods } = navigation;
+      return { ...family, status: "excluded",
+        reason: parent + "." + property + " is read-only. The " + resource + " method table lists only " +
+          methods.join(" and ") + ". No delegated " + row.method + " is documented for this relationship.",
+        evidence: "https://learn.microsoft.com/en-us/graph/api/resources/" + resource.toLowerCase() +
+          "?view=graph-rest-" + row.version + (row.version === "beta" ? "&preserve-view=true" : "") + "#methods" };
     }
     if (family.reason) return family;
     if (routes === planner && row.version === "v1.0") {
