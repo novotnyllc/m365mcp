@@ -19,7 +19,8 @@ type Stamp = z.infer<typeof stamp>;
 const record = z.strictObject({
   type: z.literal("graph-reference-v1"), binding: z.string(), expiresAt: z.int(),
   producer: stamp, ancestors: z.array(stamp).max(16), kind: z.string(), parents: z.string(),
-  items: z.array(z.strictObject({ key: z.string().regex(/^[A-Za-z0-9_-]{22}$/), value: z.string().max(514) })).min(1).max(10),
+  items: z.array(z.strictObject({ workbook: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
+    key: z.string().regex(/^[A-Za-z0-9_-]{22}$/), value: z.string().max(514) })).min(1).max(10),
 });
 
 function digest(value: unknown) {
@@ -70,6 +71,7 @@ export async function resolveReferences(grant: GraphGrant, store: CursorStore, c
   grant.recheck();
   const account = binding(grant);
   const resolved = { ...args };
+  const workbooks = new Map<string, string>();
   const ancestors = new Map<string, Stamp>();
   let expiresAt = Infinity;
   const checks: (() => void)[] = [];
@@ -86,6 +88,7 @@ export async function resolveReferences(grant: GraphGrant, store: CursorStore, c
     const item = saved.items.find(candidate => key === candidate.key);
     if (!item) invalid();
     resolved[arg] = item.value;
+    if (item.workbook) workbooks.set(arg, item.workbook);
     expiresAt = Math.min(expiresAt, saved.expiresAt);
     for (const issuer of [saved.producer, ...saved.ancestors]) {
       const prior = ancestors.get(issuer.id);
@@ -104,19 +107,19 @@ export async function resolveReferences(grant: GraphGrant, store: CursorStore, c
     for (const issuer of ancestors.values()) if (!active(issuer)) throw new GraphError("unavailable");
   }
   recheck();
-  return { args: resolved, expiresAt, ancestors: [...ancestors.values()], recheck };
+  return { args: resolved, expiresAt, workbooks, ancestors: [...ancestors.values()], recheck };
 }
 
 // All IDs in a page share one bounded sealed record. An independent random suffix
 // lets the caller present just one reference without selecting siblings by ordinal.
 export async function issueReferences(grant: GraphGrant, store: CursorStore, right: Stamp,
   produces: Producer, keys: readonly string[], args: Record<string, unknown>, items: Record<string, unknown>[],
-  proof?: Awaited<ReturnType<typeof resolveReferences>>) {
+  proof?: Awaited<ReturnType<typeof resolveReferences>>, workbooks?: (string | undefined)[]) {
   if (!items.length) return;
-  const refs = items.map(row => {
+  const refs = items.map((row, index) => {
     const value = row[produces.field];
     if (typeof value !== "string") throw new GraphError("provider_error");
-    return { key: randomBytes(16).toString("base64url"), value };
+    return { key: randomBytes(16).toString("base64url"), value, workbook: workbooks?.[index] };
   });
   const expiresAt = Math.min(Date.now() + ttl, proof?.expiresAt ?? Infinity);
   const { id, revision, limits } = right;

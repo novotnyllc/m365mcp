@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GraphError, object, type Operation } from "./mail.ts";
 import { fieldName, identifier, identifiers, projection, type Fields } from "./projection.ts";
+import { workbookFields } from "./workbook.ts";
 import { referenceExample, referencePattern, validateConsumers, type ReferenceRules } from "./references.ts";
 
 const inputs = {
@@ -20,7 +21,8 @@ export type ReadSpec = ReferenceRules & {
   fields: Fields; paging: "single" | "page"; args?: Readonly<Record<string, Arg>>; ids?: Bindings;
 } & (
   { method: "GET"; skipSelect?: true; skipTop?: true; pagingKey?: "$skip" | "$skiptoken" | "$skipToken";
-    channelToken?: true; ownDrive?: true; localItem?: true; matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
+    channelToken?: true; ownDrive?: true; localItem?: true; workbookEvidence?: true;
+    matchArgs?: Bindings; filter?: { field: string; op: "eq" | "ge" | "le"; arg: string } } |
   { method: "POST"; sideEffectFree: string; body: Bindings }
 );
 
@@ -93,6 +95,12 @@ function parameters(spec: ReadSpec) {
     if (spec.ownDrive !== undefined) {
       requireSpec(spec.ownDrive === true && spec.path === "/me/drives" && spec.fields.id === "driveId" &&
         spec.produces?.field === "id" && !spec.fields.owner);
+    }
+    if (spec.workbookEvidence !== undefined) {
+      requireSpec(spec.workbookEvidence === true && spec.localItem && !spec.skipSelect &&
+        spec.produces?.kind === "files.driveItem" && spec.produces.field === "id" && spec.fields.id === "driveItemId" &&
+        !spec.fields.eTag && !spec.fields.file && spec.consumes?.driveId?.kind === "files.drive" &&
+        spec.matchArgs?.["parentReference.driveId"] === "driveId");
     }
     if (spec.localItem !== undefined) {
       const drive = spec.matchArgs?.["parentReference.driveId"];
@@ -171,6 +179,7 @@ export function defineRead(descriptor: ReadSpec) {
       spec.args?.[folder] === "driveItemId" && produces.field === "id" && spec.fields.id === "driveItemId");
   }
   const references = produces || consumes ? Object.freeze({
+    workbookEvidence: spec.method === "GET" && spec.workbookEvidence,
     produces, consumes, itemKey, parents: Object.freeze(keys.filter(key => key !== itemKey && key !== folder)),
     parse(value: unknown) {
       const result = external.safeParse(value);
@@ -186,6 +195,7 @@ export function defineRead(descriptor: ReadSpec) {
     select.add("driveType");
   }
   if (spec.method === "GET" && spec.localItem) select.add("remoteItem");
+  if (spec.method === "GET" && spec.workbookEvidence) for (const key of workbookFields) select.add(key);
   const continuation = !single && method === "GET";
   const result = `{items:${fields.type}[],complete:boolean${continuation ? ",cursor?:string" : ""}}`;
   const operation: Operation & { terms: string; example: Record<string, unknown> } = {
@@ -199,7 +209,7 @@ export function defineRead(descriptor: ReadSpec) {
     ...(spec.method === "POST" && { sideEffectFree: spec.sideEffectFree }),
     preconditions: JSON.stringify({ args: spec.args, ids: spec.ids, produces, consumes,
       ...(spec.method === "GET" ? { filter: spec.filter, skipSelect: spec.skipSelect,
-        ownDrive: spec.ownDrive, localItem: spec.localItem, channelToken: spec.channelToken,
+        ownDrive: spec.ownDrive, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
         skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body }) }),
   };
   const limits = createHash("sha256").update(JSON.stringify(transport)).digest("base64url");
