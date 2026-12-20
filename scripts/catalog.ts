@@ -8,6 +8,7 @@ import { documentationSource, families, type Area, type Evidence, type Source } 
 import { extraReads } from "../packages/graph/src/registry.ts";
 import { extraChanges } from "../packages/graph/src/effect-registry.ts";
 import { resolveSources, trustedChanges, trustedReads, verifyCoverage, type Resolution } from "./catalog/resolution.ts";
+import { resourceEvidence } from "./catalog/provenance-resources.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
 import { reference, reconcile, template, verbs, type Omission } from "./catalog/docs.ts";
@@ -234,13 +235,15 @@ export function sourceDigest(sources: readonly Source[]) {
   return sha256(JSON.stringify(sources.map(source => JSON.stringify(source, canonical)).sort()));
 }
 
-async function familyReport(evidence: Evidence, mode: string) {
+async function familyReport(evidence: Evidence, mode: string, overviews: readonly string[]) {
   const { sources, pageScopes } = evidence;
   assert.equal(sources.length, 27_246, "family source count changed");
   const digest = sourceDigest(sources);
   assert.equal(digest, "901aefaa71ac765b6c8dba8302ccc931ef6ecf46ad7493e7733483db32d3c424",
     "pending sources changed, review family membership");
-  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest };
+  const resources = versions.map((version, index) => resourceEvidence(version, overviews[index] ?? "", evidence));
+  const resourceSources = resources.map(row => row.source);
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources };
   if (mode === "--provenance") return {
     ...pins, candidates: provenance(evidence),
     locked: lock.selected.map(s => ({
@@ -258,17 +261,20 @@ async function familyReport(evidence: Evidence, mode: string) {
     areas.push(area);
     proofs.set(area.topic, resolutions);
   }
-  const groups = families(areas, sources);
-  if (mode === "--families") return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: groups };
+  if (mode === "--families") return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: families(areas, sources) };
+  const groups = families(areas, [...sources, ...resourceSources]);
 
   const reads = trustedReads(extraReads);
   const transports = [...reads, ...trustedChanges(extraChanges, reads)];
   const all = resolveSources(groups, pageScopes, transports, proofs, evidence.auxiliary);
-  const decisions = all.filter(d => d.kind !== "reuse");
+  const resourceIds = new Set(resourceSources.map(s => s.id));
+  const resourceDecisions = all.filter(d => resourceIds.has(d.sourceId));
+  assert.equal(resourceDecisions.length, resourceSources.length, "incomplete resource accounting");
+  const decisions = all.filter(d => d.kind !== "reuse" && !resourceIds.has(d.sourceId));
   const reuses = all.filter(d => d.kind === "reuse");
   assert.equal(decisions.length, sources.length, "incomplete source accounting");
-  if (mode === "--coverage") verifyCoverage(decisions);
-  return { ...pins, decisions, reuses };
+  if (mode === "--coverage") verifyCoverage([...decisions, ...resourceDecisions]);
+  return { ...pins, decisions, resourceDecisions, reuses };
 }
 
 async function check(stable: string, beta: string, archive: string, mode?: string) {
@@ -277,8 +283,9 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const root = "microsoft-graph-docs-contrib-" + lock.docs.commit;
     const api = (v: string) => root + "/api-reference/" + v + "/api";
     const tables = (v: string) => root + "/api-reference/" + v + "/includes/permissions";
+    const overviews = versions.map(v => root + "/api-reference/" + v + "/resources/onedrive.md");
     const permissions = root + "/" + lock.docs.permissions;
-    execFileSync("tar", ["-xzf", "-", "-C", dir, permissions, ...versions.map(api), ...versions.map(tables)], {
+    execFileSync("tar", ["-xzf", "-", "-C", dir, permissions, ...versions.map(api), ...versions.map(tables), ...overviews], {
       input: verify(readFileSync(archive), lock.docs),
     });
     assert.equal(blob(readFileSync(join(dir, permissions))), lock.docs.permissionsBlob);
@@ -310,7 +317,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     assert.deepEqual(summary, lock.inventory, "catalog drift requires review");
     for (const row of listing) console.log(JSON.stringify(row));
     if (evidence && mode) {
-      const report = await familyReport(evidence, mode);
+      const report = await familyReport(evidence, mode, overviews.map(file => readFileSync(join(dir, file), "utf8")));
       if (mode !== "--coverage") console.log(JSON.stringify(report));
     }
     if (mode === "--summary") console.log(JSON.stringify(report(rows, gaps), null, 2));
