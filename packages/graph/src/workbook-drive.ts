@@ -9,6 +9,22 @@ const table = root + "tables/{workbookTable-id}";
 const action = "drives.drive.items.driveItem.workbook.";
 const resource = "drives.items.workbook.";
 
+// The drive and item bindings every reviewed read here shares. The item handle comes from a listing of the
+// drive named by the drive handle, and both IDs travel in the request path.
+export const drivePlace = {
+  example: { driveId: exampleDriveId, driveItemId: "01ABCDEF" },
+  args: { driveId: "driveId", driveItemId: "driveItemId" },
+  ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
+  consumes: { driveId: { kind: "files.drive", from: ["files.drives.list"] },
+    driveItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.item.children.list"],
+      parents: ["driveId"] } },
+} as const;
+
+// The closing sentences of every calculator description on this route.
+export const driveDisclosure = " This requires Files.ReadWrite, which also permits file changes. The workbook is opened in" +
+  " a temporary session that never saves. It is closed afterwards or left to expire.";
+const calculatorOp = "excel.drive.functions.";
+
 export function driveHelpers(consumer: string, authority: string) {
   const base = { consumer, authority, scope: "Files.ReadWrite", version: "v1.0" };
   return [
@@ -29,12 +45,7 @@ export function driveWorkbookSpecs(): ReadSpec[] {
     terms: "excel workbook worksheets tables libro ブック",
     description: "Read an Excel workbook on your own business drive in a temporary session without saving. " +
       "This requires Files.ReadWrite, which also permits file changes.",
-    example: { driveId: exampleDriveId, driveItemId: "01ABCDEF" },
-    args: { driveId: "driveId", driveItemId: "driveItemId" },
-    ids: { "drive-id": "driveId", "driveItem-id": "driveItemId" },
-    consumes: { driveId: { kind: "files.drive", from: ["files.drives.list"] },
-      driveItemId: { kind: "files.driveItem", from: ["files.drive.root.children.list", "files.drive.item.children.list"],
-        parents: ["driveId"] } },
+    ...drivePlace,
   } as const;
   const sheetFields = { id: "bracedGuid", name: "string", position: "number", visibility: "string" } as const;
   const tableFields = { id: "id", name: "string", showHeaders: "boolean", showTotals: "boolean", style: "string" } as const;
@@ -70,6 +81,20 @@ export function driveWorkbookSpecs(): ReadSpec[] {
 }
 
 export function driveWorkbookPolicy(spec: ReadSpec, bound: Set<string>) {
+  // A calculator names the function in its last path segment and nothing else under the workbook. The function
+  // name, arguments, body and result are pinned by the calculation check that every workbook POST passes. This
+  // branch pins the route, the right and the file bindings, so no other POST can reach a workbook by drive.
+  if (spec.op.startsWith(calculatorOp)) {
+    const name = spec.op.slice(calculatorOp.length);
+    const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+    if (spec.method !== "POST" || spec.target !== "drives" || spec.version !== "v1.0" || spec.scope !== "Files.ReadWrite" ||
+        spec.source !== "Excel" || spec.effect !== "read" || spec.revision !== "1" || spec.paging !== "single" ||
+        spec.path !== root + "functions/" + name || spec.operationId !== action + "functions." + name ||
+        !/^excel\.functions(?:\.dates|\.text)?$/.test(spec.topic) || !spec.description.endsWith(driveDisclosure) ||
+        !same(spec.ids, drivePlace.ids) || !same(spec.consumes, drivePlace.consumes) ||
+        spec.produces) throw new Error("Unreviewed drive workbook");
+    return;
+  }
   const match = driveWorkbookSpecs().find(entry => entry.op === spec.op);
   if (!match || JSON.stringify(match) !== JSON.stringify(spec)) throw new Error("Unreviewed drive workbook");
   if (match.op === "excel.drive.range") {
