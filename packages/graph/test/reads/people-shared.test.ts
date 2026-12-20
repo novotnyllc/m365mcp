@@ -161,14 +161,55 @@ test("colleague reads select one current member and omit hidden and unrequested 
     ["awards", "profile/awards", issued, false],
     ["patents", "profile/patents", { ...name, isPending: false, issuedDate: null }, false],
   ] as const) {
-    const data = { ...row, description: "PRIVATE", id: "PRIVATE", accountEnabled: true, notes: "PRIVATE" };
+    const data = { ...row, allowedAudiences: "organization", description: "PRIVATE", id: "PRIVATE", accountEnabled: true, notes: "PRIVATE" };
     replies.push(member, single ? data : { value: [data] }, member);
     const result = await reader.read(grant, "people.colleague." + op, args);
     assert.deepEqual(result.items, [row]);
     const version = path.startsWith("profile/") ? "beta" : "v1.0";
     assert.equal(requests.at(-2)?.pathname, "/" + version + "/users/" + member.id + "/" + path);
-    assert.equal(requests.at(-2)?.searchParams.get("$select"), Object.keys(row).join(","));
+    assert.equal(requests.at(-2)?.searchParams.get("$select"), Object.keys(row).join(",") + (version === "beta" ? ",allowedAudiences" : ""));
   }
   replies.push(member, { ...name, mail: null }, other);
   await assert.rejects(reader.read(grant, "people.colleague.manager", args));
+});
+
+test("a colleague profile requires explicit organizational visibility on every returned item", async t => {
+  const { reader, grant, replies, select } = setup(t);
+  const peer = await select();
+  const item = { displayName: "Example", allowedAudiences: "everyone" };
+  const op = "people.colleague.projects";
+  replies.push(member, { value: [item] }, member);
+  assert.deepEqual((await reader.read(grant, op, peer)).items, [{ displayName: "Example" }]);
+  for (const allowedAudiences of [undefined, null, "me", "family", "contacts", "groupMembers", "unknownFutureValue"]) {
+    replies.push(member, { value: [item, { displayName: "PRIVATE", allowedAudiences }] }, member);
+    await assert.rejects(reader.read(grant, op, peer), { code: "unavailable" });
+  }
+});
+
+test("contact pagination rechecks the same member, current folder access and exact delegated scope", async t => {
+  const { reader, grant, requests, replies, stored, verify } = setup(t);
+  const target = { ...await verify(), limit: 1 };
+  const next = new URL("https://graph.microsoft.com/v1.0/users/" + member.id + "/contactFolders/KnownFolder%3D/contacts");
+  next.searchParams.set("$select", "id,displayName,companyName,parentFolderId");
+  next.searchParams.set("$top", "1");
+  next.searchParams.set("$skip", "1");
+  replies.push(member, folder, { value: [contact], "@odata.nextLink": next.href }, folder, member);
+  const { cursor } = await reader.read(grant, list, target);
+  assert(cursor);
+  const count = requests.length;
+  const size = stored.size;
+  for (const scope of ["Contacts.Read", "Contacts.ReadWrite", "Mail.Read.Shared"]) {
+    const rights = grant.rights.map(right => right.id === list ? { ...right, scopes: [scope] } : right);
+    await assert.rejects(reader.read({ ...grant, rights }, list, target, cursor), { code: "unavailable" });
+  }
+  assert.equal(requests.length, count);
+  replies.push(member, new Response(null, { status: 403 }));
+  await assert.rejects(reader.read(grant, list, target, cursor), { code: "provider_error" });
+  assert.equal(requests.length, count + 2);
+  assert.equal(stored.size, size);
+  replies.push(member, folder, { value: [{ ...contact, id: "NextContact" }] }, folder, member);
+  const result = await reader.read(grant, list, target, cursor);
+  assert(result.complete);
+  ref(result);
+  assert.equal(requests.at(-3)?.href, next.href);
 });

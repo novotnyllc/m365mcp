@@ -128,6 +128,25 @@ Record `scopeFingerprint` for comparison across builds. It is SHA-256 of the JSO
 | Serving build reverted | Verify wider consent using the expanded installer and test renewal on the rollback build | Keep the wider reviewed ceiling and restore the prior local restrictions. No automatic directory downgrade. |
 | Missing or clipped grant, changed identity or unexpected permission | Stop and reconcile the verified directory state | Remove affected local access. Do not generate a replacement fingerprint from drift. |
 
+## Verify registration and grants before deployment
+
+Keep invitations closed until you have **both** current checks for the same client, broker origin, home tenant and reviewed build. Repeat after changes to the registration, federation, consent or deployment. Keep the output private.
+
+1. In the application’s **home tenant**, use the pinned finalization arguments with `--verify-registration` and the exact **registered** manifest. Use `mail-read`, `mail`, `catalog` or `release` as appropriate for Microsoft 365. Ferry uses `catalog` even for an individual read grant. These read-only commands cannot apply changes or generate consent links.
+
+   ```sh
+   setup_m365 --client-id "$M365_ID" --issuer "$M365_CF_ISSUER" --subject "$M365_CF_SUBJECT" --verify-registration --manifest mail-read
+   setup_ferry --client-id "$FERRY_ID" --issuer "$FERRY_CF_ISSUER" --subject "$FERRY_CF_SUBJECT" --verify-registration --manifest catalog
+   ```
+
+   Require `verification: home-registration-only`, `homeRegistrationVerified: true` and `changes: []`. Check the application manifest, callback, home service principal and exact federated issuer, Worker subject and audience against the inventory. This result can succeed before anyone grants consent.
+
+2. In **each consuming tenant**, including the home tenant when it uses the app, run `--verify-consent` for the intended [tenant grant](#obtain-tenant-approval-separately) or [individual grant](individual-consent.md). Require `verification: delegated-grants-only`, `verifiedConsent: true`, the intended consent mode and exact grants. Match `homeTenant` to the registration’s tenant. Check the local `servicePrincipalId` against that tenant’s inventory. It can differ from the home service principal.
+
+   The grant check reads the local service principal, its reply URLs and delegated permissions. It deliberately reports `homeRegistrationVerified: false` because it skips the home application and its federation. Existing grants can survive changes to either. A successful grant check or a matching manifest fingerprint alone cannot qualify a deployment.
+
+If either result is missing, stale or inconsistent, stop and reconcile before opening access. For a narrower individual grant, compare it with the approved member permissions within the registered manifest.
+
 ## Obtain tenant approval separately
 
 Prepare each Web client separately in its home tenant with the pinned setup operator. The fixture API needs no separate approval as a client. Keep other directory writers paused. Choose the manifest deliberately. Use `mail-read` for startup, `mail` for a fixed mail-only registration, `catalog` for the active build or `release` for the exact reviewed expanded build. Replace `mail-read` in both examples below with that selection. Ferry always uses `catalog`.
@@ -148,7 +167,7 @@ Review the whole union in a single administrator decision per tenant for this cl
 
 On delegated grant readback the installer accepts leading and trailing ASCII spaces. It requires one space between scopes and rejects duplicates. Never repair grant text by hand to pass verification.
 
-These read-only checks require the exact registered permissions, callback, Worker trust, service principal and resource IDs. They reject application roles, unrecognized scopes and inconsistent grants. Keep the output private.
+Only the pinned home preparation checks the registered permissions, callback and Worker trust. The separate grant command checks consent in the selected tenant. Complete [both deployment checks](#verify-registration-and-grants-before-deployment) after approval.
 
 - `already-approved` with `verifiedConsent: true` means Graph returned the exact tenant grants. Skip the prompt.
 - `approval-required` means the administrator needs to approve this application. `upgrade-required` means the registered permissions have expanded beyond a verified mail or expanded grant.
@@ -160,7 +179,7 @@ The administrator opens the link and confirms the intended directory, publisher,
 
 For a portal fallback use [Microsoft Entra admin center](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/grant-admin-consent#grant-tenant-wide-admin-consent-in-enterprise-apps-pane). Choose the intended directory, then **Enterprise apps → All applications**. Match the client ID and enterprise application object ID (`servicePrincipalId`). Under **Security → Permissions**, review the same union and select **Grant admin consent**. Use this path for another tenant after provisioning its enterprise applications and independently matching the home registration. The service principal object IDs differ by tenant.
 
-Immediately repeat the pinned preparation in the home tenant. Require `already-approved`, `verifiedConsent: true`, an empty diff and matching IDs. For another tenant repeat the operator checks there, then verify the requested manifest in that tenant.
+Immediately repeat the pinned preparation in the home tenant. For home tenant consent require `already-approved`, `homeRegistrationVerified: true`, `verifiedConsent: true`, an empty diff and matching IDs. For a customer tenant, verify the registration at home and repeat the operator and grant checks in the customer tenant. Home tenant consent is independent of customer approval.
 
 ```sh
 setup_entra --kind m365 --origin "$M365_ORIGIN" --client-id "$M365_ID" --verify-consent --consent tenant --manifest mail-read

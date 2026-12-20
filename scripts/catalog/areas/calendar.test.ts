@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classify, documentationSource } from "../families.ts";
+import { classify, documentationSource, families, type Source } from "../families.ts";
 import { reads } from "../../../packages/graph/src/reads/calendar.ts";
-import { trustedReads } from "../resolution.ts";
+import { calendarMemberLookup, sharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
+import { resolveSources, trustedReads, verifyPrerequisites } from "../resolution.ts";
 import { area, resolutions } from "./calendar.ts";
 
 function lookup(request: string, slug = "example") {
@@ -86,7 +87,7 @@ test("calendar proofs preserve user selectors, delegated scope and independent a
 });
 
 test("only the work plan reads have a signed-in-user alias and the wire remains fixed to me", () => {
-  const aliases = resolutions.filter(row => row.kind === "alias");
+  const aliases = resolutions.filter(row => row.kind === "alias" && row.target === "users");
   assert.equal(aliases.length, 6);
   for (const row of aliases) {
     assert.ok(row.kind === "alias");
@@ -100,5 +101,73 @@ test("only the work plan reads have a signed-in-user alias and the wire remains 
     assert.equal(anchor.target, "me");
     for (const key of ["method", "scope", "documentation", "authority", "projection", "paging", "effect", "preconditions"] as const)
       assert.equal(row[key], anchor[key]);
+  }
+});
+
+test("delegated primary calendar operations require the independent member lookup and both protected parents", () => {
+  const delegated = trustedReads(sharedCalendarReads);
+  assert.equal(delegated.length, 3);
+  verifyPrerequisites(trustedReads([calendarMemberLookup, ...sharedCalendarReads]));
+  assert.throws(() => verifyPrerequisites(delegated));
+  for (const read of delegated) {
+    assert.equal(read.version, "v1.0");
+    assert.equal(read.authority, read.id);
+    assert.equal(read.scope, "Calendars.Read.Shared");
+    assert.equal(read.target, "users");
+    assert.equal(read.method, "GET");
+    assert.equal(lookup("GET " + read.path)?.effect, "read");
+    const proof = resolutions.find(p => p.sourceId === "v1.0:" + read.operationId);
+    assert.ok(proof?.kind === "selected");
+    assert.equal(proof.transportId, read.id);
+    assert.equal(proof.path, read.path);
+    assert.equal(proof.preconditions, read.preconditions);
+    const p = JSON.parse(read.preconditions);
+    assert.equal(p.sharedResource, "calendar");
+    assert.equal(p.sharedHelpers[0].authority, calendarMemberLookup.right.id);
+    assert.deepEqual(p.consumes.userId.from, [calendarMemberLookup.right.id]);
+    if (read.id !== "calendar.shared.primary") {
+      assert.deepEqual(p.consumes.calendarId.parents, ["userId"]);
+      assert.equal(p.sharedHelpers[1].authority, "calendar.shared.primary");
+      assert.equal(p.sharedHelpers[1].consumer, read.operationId);
+    }
+    if (read.id === "calendar.shared.event") {
+      assert.deepEqual(p.consumes.eventId.parents, ["userId", "calendarId"]);
+      assert.deepEqual(p.consumes.eventId.from, ["calendar.shared.events"]);
+    }
+  }
+});
+
+test("only the two documented member GETs with default-only issuers can share a default calendar transport", () => {
+  const aliases = resolutions.filter(row => row.kind === "alias" && row.target === "me");
+  assert.equal(aliases.length, 2);
+  for (const alias of aliases) {
+    assert.ok(alias.kind === "alias");
+    assert.match(alias.path, /^\/me\/events\/\{event-id\}\/(instances|attachments)$/);
+    const read = reads.find(entry => entry.right.id === alias.transportId)?.transport;
+    assert.ok(read && read.path === alias.path.replace("/me/", "/me/calendar/"));
+    assert.deepEqual(JSON.parse(alias.preconditions).consumes, {
+      eventId: { kind: "calendar.defaultEvent", from: ["calendar.personal.events", "calendar.personal.view"] },
+    });
+    const source: Source = {
+      topic: "Calendar", subgroup: "calendar", version: "v1.0", id: alias.sourceId, kind: "operation",
+      operationId: alias.sourceId.slice("v1.0:".length), method: "GET", path: alias.path, scopes: [read.scope],
+      documentation: [read.documentation], selector: "me", grouped: [read.path], body: false, unusual: false,
+      parameters: ["event-id", "$select", "#/components/parameters/top", ...(alias.path.endsWith("/instances") ? ["startDateTime", "endDateTime"] : [])],
+    };
+    const anchor = { ...source, id: "v1.0:" + read.operationId, path: read.path, operationId: read.operationId, grouped: [source.path] };
+    const selected = resolutions.find(row => row.sourceId === anchor.id);
+    assert.ok(selected?.kind === "selected");
+    const pages = new Map([["v1.0:api/" + read.documentation + ".md", [read.scope]]]);
+    const review = (row: Source) => resolveSources(families([area], [
+      row, source, documentationSource("v1.0", "place-list", [], { topic: "Calendar", subgroup: "places", request: "GET /places/{}" }),
+    ]), pages, [read], new Map([["Calendar", [selected, alias]]]));
+    assert.equal(review(anchor).find(r => r.sourceId === source.id)?.kind, "alias");
+    assert.throws(() => review({ ...anchor, grouped: [] }), /invalid navigation alias/);
+    assert.throws(() => review({ ...anchor, parameters: ["event-id", "other"] }), /different navigation parameters/);
+    const target = lookup("GET " + read.path)?.target;
+    assert.equal(classify(area, source)?.target, target);
+    for (const changes of [{ scopes: [] }, { grouped: [] }, { parameters: [] }, { documentation: [] }, { version: "beta" }, { selector: "users" },
+      { operationId: "me.GetEvents" }, { path: alias.path.replace("/me/", "/me/calendars/{calendar-id}/") }])
+      assert.notEqual(classify(area, { ...source, ...changes })?.target, target);
   }
 });

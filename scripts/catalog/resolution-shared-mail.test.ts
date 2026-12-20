@@ -55,8 +55,9 @@ test("a delegated Inbox requires a separate grant, a protected member and curren
 
 test("the member-only lookup stays separate from the basic directory lookup and its alternate", () => {
   const first = resolutions.find(row => row.sourceId === directory);
-  assert(first?.kind === "selected" && first.siblings?.length === 1);
-  const second = first.siblings[0]!;
+  assert(first?.kind === "selected" && first.siblings);
+  const second = first.siblings.find(row => row.transportId === issuer);
+  assert(second);
   directoryPair(first, second);
   assert.throws(() => directoryPair({ ...first, scope: second.scope }, second));
   assert.throws(() => directoryPair({ ...first, preconditions: second.preconditions }, second));

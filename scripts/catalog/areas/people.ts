@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/people.ts";
+import { sharedPeopleReads } from "../../../packages/graph/src/reads/people-shared.ts";
 import { reads } from "../../../packages/graph/src/reads/people.ts";
 import type { Resolution } from "../resolution.ts";
-import type { Area, Family, Source } from "../families.ts";
+import type { Area, Evidence, Family, Source } from "../families.ts";
 
 function path(row: Source) {
   return row.path?.replace(/\{[^/{}]*\}/g, "{}").toLowerCase() ?? "";
@@ -118,11 +119,31 @@ const directoryQueries = new Map([
   ["/{}/getmemberobjects", "get directory memberships"],
 ]);
 
+// Generated directory methods do not all have an operation page. The
+// orgContact resource defines the collection and explicitly makes it read-only.
+const organizationOnly = new Map([
+  ["contacts.GetCount-60f9 GET /contacts/$count", family("organization directory", "count contacts")],
+  ["contacts.delta GET /contacts/delta()", family("organization directory", "track contact changes")],
+  ["contacts.orgContact.UpdateOrgContact PATCH /contacts/{orgContact-id}", family("organization directory", "edit contacts", "update")],
+  ["contacts.orgContact.DeleteOrgContact DELETE /contacts/{orgContact-id}", family("organization directory", "delete contacts", "delete")],
+  ["contacts.orgContact.restore POST /contacts/{orgContact-id}/restore", family("organizational contact", "restore contact", "restore")],
+]);
+
 function directory(row: Source) {
   const target = "organizational contact";
   const match = /^\/contacts(\/.*|)$/.exec(path(row));
   if (!match) return;
   const suffix = match[1] ?? "";
+  if (row.kind === "operation" && (row.version === "v1.0" || row.version === "beta")) {
+    const decision = organizationOnly.get([row.operationId, row.method, row.path].join(" "));
+    if (decision) return {
+      ...decision, status: "excluded" as const,
+      evidence: "https://learn.microsoft.com/en-us/graph/api/resources/orgcontact?view=graph-rest-" + row.version,
+      reason: row.method === "GET"
+        ? "This request counts or tracks the entire organizational contact directory without a selected contact."
+        : "Graph defines organizational contacts as administrator-managed and read-only. This method would change a directory record.",
+    };
+  }
   if (row.method === "GET" && ["", "/delta", "/delta()"].includes(suffix)) {
     return outside(row, family("organization directory", suffix ? "track contact changes" : "list contacts"),
       suffix ? "orgcontact-delta" : "orgcontact-list", "Organization-wide contact inventory is outside user lookups.");
@@ -147,6 +168,147 @@ function directory(row: Source) {
     (suffix.startsWith("/{}/") ? reporting(row, target, suffix.slice(3)) : undefined);
 }
 
+// User.ReadWrite covers one's own profile. Altering these properties for
+// another member manages that person's directory profile under User.ReadWrite.All.
+// Keep /me, annotations, mailbox contacts and all targeted GETs separate.
+const managedProfile = new Map<string, string>([
+  ["users.DeleteProfile DELETE /users/{user-id}/profile", "profile-delete"],
+]);
+for (const [collection, item, slug] of [
+  ["account", "userAccountInformation", "useraccountinformation"],
+  ["addresses", "itemAddress", "itemaddress"],
+  ["anniversaries", "personAnnualEvent", "personanniversary"],
+  ["awards", "personAward", "personaward"],
+  ["certifications", "personCertification", "personcertification"],
+  ["educationalActivities", "educationalActivity", "educationalactivity"],
+  ["emails", "itemEmail", "itememail"],
+  ["interests", "personInterest", "personinterest"],
+  ["languages", "languageProficiency", "languageproficiency"],
+  ["names", "personName", "personname"],
+  ["patents", "itemPatent", "itempatent"],
+  ["phones", "itemPhone", "itemphone"],
+  ["positions", "workPosition", "workposition"],
+  ["projects", "projectParticipation", "projectparticipation"],
+  ["publications", "itemPublication", "itempublication"],
+  ["skills", "skillProficiency", "skillproficiency"],
+  ["webAccounts", "webAccount", "webaccount"],
+  ["websites", "personWebsite", "personwebsite"],
+] as const) {
+  const segment = collection.charAt(0).toUpperCase() + collection.slice(1);
+  const root = "/users/{user-id}/profile/" + collection;
+  const path = root + "/{" + item + "-id}";
+  const create = collection === "account" ? "accounts" : collection.toLowerCase();
+  managedProfile.set("users.profile.Create" + segment + " POST " + root, "profile-post-" + create);
+  managedProfile.set("users.profile.Update" + segment + " PATCH " + path, slug + "-update");
+  managedProfile.set("users.profile.Delete" + segment + " DELETE " + path, slug + "-delete");
+}
+
+function administered(row: Source, decision: Family | undefined) {
+  if (!decision || row.kind !== "operation" || !row.scopes.includes("User.ReadWrite.All")) return decision;
+  const key = [row.operationId, row.method, row.path].join(" ");
+  const slug = row.version === "beta" ? managedProfile.get(key) : undefined;
+  if (slug && row.scopes.includes("User.ReadWrite")) return outside(row, decision, slug,
+    "This action manages another member’s profile under User.ReadWrite.All. The signed-in user’s own profile stays separate.");
+  if ((row.version === "v1.0" || row.version === "beta") && row.scopes.includes("ProfilePhoto.ReadWrite.All") &&
+      (key === "users.UpdatePhotoContent PUT /users/{user-id}/photo/$value" ||
+       key === "users.DeletePhotoContent DELETE /users/{user-id}/photo/$value")) {
+    return outside(row, decision, row.method === "DELETE" ? "profilephoto-delete" : "profilephoto-update",
+      "Changing a different member’s profile photo is an administrator action. This does not cover personal, contact or group photos.");
+  }
+  return decision;
+}
+
+const unsupportedPhotoDeletes = new Set<string>();
+for (const [op, owner] of [["users", "/users/{user-id}"], ["me", "/me"]] as const) {
+  for (const [suffix, folder] of [
+    ["", ""],
+    [".contactFolders", "/contactFolders/{contactFolder-id}"],
+    [".contactFolders.childFolders", "/contactFolders/{contactFolder-id}/childFolders/{contactFolder-id1}"],
+  ] as const) {
+    unsupportedPhotoDeletes.add(op + suffix + ".contacts.DeletePhotoContent DELETE " + owner + folder + "/contacts/{contact-id}/photo/$value");
+  }
+}
+const managerChanges = new Set(["me.UpdateRefManager PUT /me/manager/$ref", "me.DeleteRefManager DELETE /me/manager/$ref"]);
+const settings = new Map<string, string>();
+for (const [method, action] of [["GET", "Get"], ["PATCH", "Update"], ["DELETE", "Delete"]] as const) {
+  settings.set("copilot.settings." + action + "People " + method + " /copilot/settings/people", "copilotPeopleAdminSetting");
+  settings.set("copilot.settings.people." + action + "EnhancedPersonalization " + method +
+    " /copilot/settings/people/enhancedPersonalization", "enhancedPersonalizationSetting");
+}
+
+function resourceExclusion(row: Source, decision: Family | undefined): Family | undefined {
+  if (!decision || row.kind !== "operation" || row.documentation.length || row.scopes.length ||
+      (row.version !== "v1.0" && row.version !== "beta")) return decision;
+  const key = [row.operationId, row.method, row.path].join(" ");
+  function excluded(resource: string, reason: string): Family {
+    assert(decision);
+    return { ...decision, status: "excluded", reason,
+      evidence: "https://learn.microsoft.com/en-us/graph/api/resources/" + resource + "?view=graph-rest-" + row.version };
+  }
+  if (unsupportedPhotoDeletes.has(key)) return excluded("profilephoto",
+    "Graph explicitly rules out deleting an Outlook contact photo, including in a selected folder.");
+  if (managerChanges.has(key)) return excluded("user",
+    "Assigning or removing the signed-in user’s manager changes the directory reporting hierarchy.");
+  if (row.version === "beta" && settings.has(key)) return excluded("enhancedpersonalizationsetting",
+    "This Copilot administrator setting controls personalization across the organization and its group exceptions.");
+  return decision;
+}
+
+export function assertEvidence(input: Evidence) {
+  for (const slug of ["skillproficiency", "languageproficiency", "workposition", "projectparticipation",
+    "personcertification", "educationalactivity", "itempublication", "personaward", "itempatent"]) {
+    const resource = input.resourcePages?.get("beta:resources/" + slug + ".md");
+    assert(resource && /^\|allowedAudiences\|String\|.*`organization`.*`everyone`/m.test(resource),
+      "review colleague profile audience " + slug);
+  }
+  for (const version of ["v1.0", "beta"]) {
+    const page = input.resourcePages?.get(version + ":resources/orgcontact.md");
+    assert(page?.includes("Organizational contacts are managed by an organization's administrators") &&
+      page.includes("read-only in Microsoft Graph") && page.includes("../api/orgcontact-list.md") &&
+      page.includes("../api/orgcontact-delta.md"), "review organizational contact ownership and inventory methods");
+  }
+  const inventory = new Set<string>();
+  const actions = new Set<string>();
+  const resources = new Set<string>();
+  for (const row of input.sources) {
+    if (row.topic !== "People" || row.kind !== "operation") continue;
+    const key = [row.operationId, row.method, row.path].join(" ");
+    if (organizationOnly.has(key)) {
+      assert(!row.documentation.length && !row.scopes.length, "review new directory evidence " + row.id);
+      inventory.add(row.id);
+    }
+    const special = resourceExclusion(row, family("selected user", "profile"));
+    if (special?.status === "excluded") {
+      const page = (name: string) => input.resourcePages?.get(row.version + ":resources/" + name + ".md");
+      const model = settings.get(key);
+      if (model) {
+        const policy = page("enhancedpersonalizationsetting");
+        assert(input.models?.get(row.id)?.target === "microsoft.graph." + model &&
+          policy?.includes("|isEnabledInOrganization|Boolean|") && policy.includes("|disabledForGroup|String|"),
+        "review Copilot setting ownership " + row.id);
+      } else if (managerChanges.has(key)) {
+        const slug = row.method === "DELETE" ? "user-delete-manager" : "user-post-manager";
+        assert(page("user")?.includes("../api/" + slug + ".md"), "review directory manager changes");
+      } else {
+        assert(page("profilephoto")?.includes("The delete operation supports only user or group photos, but _not Outlook contact nor Teams photos_"),
+          "review deleted photo target " + row.id);
+      }
+      resources.add(row.id);
+    }
+    const decision = administered(row, family("selected user", "profile"));
+    if (decision?.status !== "excluded") continue;
+    const page = row.version + ":api/" + decision.evidence + ".md";
+    const requests = input.apiRequests?.get(page);
+    const request = row.method + " " + row.path.replace(/\{[^/{}]+\}/g, "{}");
+    assert(requests?.has(request) && requests.has(request.replace("/users/{}", "/me")) &&
+      input.pageScopes.get(page)?.includes("User.ReadWrite.All"), "review selected member administration " + row.id);
+    actions.add(row.id);
+  }
+  assert.equal(inventory.size, 2 * organizationOnly.size, "changed organization contact inventory");
+  assert.equal(resources.size, 2 * (unsupportedPhotoDeletes.size + managerChanges.size) + settings.size, "changed People resource methods");
+  assert.equal(actions.size, managedProfile.size + 4, "changed selected member profile actions");
+}
+
 function person(row: Source) {
   const match = /^\/(me|users\/{})(\/.*)$/.exec(path(row));
   if (!match) return;
@@ -154,9 +316,9 @@ function person(row: Source) {
   const target = self ? "signed-in user" : "selected user";
   const owner = self ? "own mailbox" : "selected user's mailbox";
   const tail = match[2] ?? "";
-  if (tail === "/profile") return singleton(row, target, "profile");
+  if (tail === "/profile") return administered(row, singleton(row, target, "profile"));
   const detail = /^\/profile\/(account|addresses|anniversaries|awards|certifications|educationalactivities|emails|interests|languages|names|notes|patents|phones|positions|projects|publications|skills|webaccounts|websites)(\/.*|)$/.exec(tail);
-  if (detail) return resource(row, target, "profile " + detail[1], detail[2] ?? "");
+  if (detail) return administered(row, resource(row, target, "profile " + detail[1], detail[2] ?? ""));
   if (tail.startsWith("/people")) return resource(row, target, "relevant people", tail.slice("/people".length), false);
   if (tail.startsWith("/distributionlists")) {
     const suffix = tail.slice("/distributionlists".length);
@@ -185,7 +347,7 @@ function person(row: Source) {
       };
     }
   }
-  return contacts ?? reporting(row, target, tail) ?? photo(row, target, tail);
+  return resourceExclusion(row, contacts ?? reporting(row, target, tail) ?? administered(row, photo(row, target, tail)));
 }
 
 export const area: Area = {
@@ -199,9 +361,10 @@ export const area: Area = {
     } },
     { id: "people-settings", classify(row) {
       const route = path(row);
-      if (route === "/copilot/settings/people") return singleton(row, "tenant", "people settings");
+      if (route === "/copilot/settings/people") return resourceExclusion(row, singleton(row, "tenant", "people settings"));
       if (route === "/copilot/settings/people/enhancedpersonalization") {
-        const decision = singleton(row, "tenant", "enhanced personalization settings");
+        const decision = resourceExclusion(row, singleton(row, "tenant", "enhanced personalization settings"));
+        if (decision?.status === "excluded") return decision;
         if (decision) return outside(row, decision,
           row.method === "GET" ? "enhancedpersonalizationsetting-get" : "enhancedpersonalizationsetting-update",
           "Organization personalization policy is tenant administration.");
@@ -210,8 +373,8 @@ export const area: Area = {
   ],
 };
 
-const selections = new Map(reads.map(({ transport }) => [
-  transport.operationId.includes(":api/") ? transport.operationId : transport.version + ":" + transport.operationId,
+const selections = new Map([...reads, ...sharedPeopleReads].map(({ transport }) => [
+  transport.operationId.includes(":") ? transport.operationId : transport.version + ":" + transport.operationId,
   transport,
 ]));
 
@@ -219,7 +382,7 @@ function primary(sourceId: string, reason: string): Resolution {
   const route = selections.get(sourceId);
   assert(route, "missing People selection " + sourceId);
   const proof = { ...route, sourceId, reason, transportId: route.id };
-  return sourceId.includes(":api/")
+  return /:(?:api|concepts)\//.test(sourceId)
     ? { ...proof, kind: "omission", path: route.path.replace(/\{[\w-]+\}/g, "{}") }
     : { ...proof, kind: "selected" };
 }
@@ -243,7 +406,27 @@ function change(sourceId: string, op: string, familyEffect: string, reason: stri
   return { ...action.transport, transportId: op, kind: "selected", preflights, sourceId, familyEffect, reason };
 }
 
+const delegated = "v1.0:concepts/outlook-get-shared-contacts-folders.md#GET /users/{}/contactFolders/{}";
+
 export const resolutions: readonly Resolution[] = [
+  primary(delegated, "Verify a single known folder under an active member with Contacts.Read.Shared. Release only a protected reference."),
+  primary(delegated + "/contacts", "Recheck the member and delegated folder, then verify parentFolderId on every shared contact."),
+  primary(delegated + "/contacts/{}", "Bind the selected shared contact to the same member and folder, checking both before and after."),
+  primary("v1.0:users.GetManager", "Read one selected member’s immediate manager name and mail with User.Read.All."),
+  primary("v1.0:users.ListDirectReports", "Use User.Read and User.ReadBasic.All for the selected member’s immediate reports only."),
+  primary("v1.0:users.GetPhoto", "ProfilePhoto.Read.All applies to the selected member’s photo dimensions, without any image content."),
+  primary("beta:users.profile.ListSkills", "Limit the selected member’s skills to their names and proficiency levels."),
+  primary("beta:users.profile.ListLanguages", "Read the selected member’s languages and tags without private notes."),
+  primary("beta:users.profile.ListPositions", "Use the selected profile’s current position flag, job title and employer only."),
+  primary("beta:users.profile.ListEducationalActivities", "Project the selected member’s school and program names only."),
+  primary("beta:users.profile.ListProjects", "Limit projects to titles without clients, participants, links or descriptions."),
+  primary("beta:users.profile.ListCertifications", "Read certificate names, dates and issuers without credential identifiers."),
+  primary("beta:users.profile.ListAwards", "Read only award names, dates and issuers for the current selected member."),
+  primary("beta:users.profile.ListPatents", "Restrict patents to titles, issue dates and pending status."),
+  primary("beta:users.profile.ListPublications", "Return the selected member’s publication titles, dates and publishers only."),
+  alternate("beta:users.GetManager", "Same member reference, rechecks, User.Read.All and single manager name and mail."),
+  alternate("beta:users.ListDirectReports", "Same member, User.Read with User.ReadBasic.All and bounded direct report names and mail."),
+  alternate("beta:users.GetPhoto", "Same member, ProfilePhoto.Read.All and single profile image dimensions."),
   change("v1.0:me.CreateContactFolders", "people.contacts.createFolder", "create",
     "Create only a named personal contact folder. The request cannot grant access."),
   change("v1.0:me.CreateContacts", "people.contacts.create", "create",

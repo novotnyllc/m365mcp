@@ -117,10 +117,36 @@ const cases = [
 const changeCases = [
   ["move", "Move this message", "Mover este mensaje", "このメールを移動"],
   ["createDraft", "Compose an email", "Redactar un correo", "メールの下書きを作成"],
-  ["createReply", "Reply to this", "Responder al mensaje", "メールに返信したい"],
+  ["createReply", "Reply to this email", "Responder al correo", "メールに返信したい"],
   ["editDraft", "Update my draft", "Editar mi borrador", "下書きを修正"],
-  ["send", "Send a message", "Enviar un mensaje", "新しいメールを送信"],
+  ["send", "Send an email", "Enviar un correo", "新しいメールを送信"],
 ];
+
+// Keep the earlier underspecified prompts as negative controls. Measure
+// them separately from their explicit mail counterparts on the same grants.
+async function specificity(grant) {
+  const { call, frames, reads } = session(grant);
+  const results = [];
+  for (const [op, ...ambiguous] of [
+    ["createReply", "Reply to this", "Responder al mensaje", "これに返信して"],
+    ["send", "Send a message", "Enviar un mensaje", "メッセージを送って"],
+    ["send", "Send a new message", "Enviar un mensaje nuevo", "新しいメッセージを送信"],
+  ]) {
+    const positive = changeCases.find(row => row[0] === op);
+    for (const [index, locale] of ["en", "es", "ja"].entries()) {
+      const quiet = await call(discover, { task: ambiguous[index], locale });
+      assert.doesNotMatch(quiet, /\(|intentId| off\n|admin-pending|reconnect/);
+      const explicit = await call(discover, { task: positive[index + 1], locale });
+      const target = "mail." + op;
+      const enabled = permitted(grant).some(a => a.op === target);
+      assert.ok(explicit.split("\n")[1]?.startsWith(target + (enabled ? "(" : " ")), explicit);
+      if (!enabled) assert.doesNotMatch(explicit, /intentId|\(/);
+      results.push({ tenant: grant.identity.tid, op, locale, enabled, ambiguous: frames.at(-2), explicit: frames.at(-1) });
+    }
+  }
+  assert.deepEqual(reads, []);
+  return results;
+}
 
 async function score(grant, state, locale, prompts) {
   const { rpc, call, reads } = session(grant);
@@ -202,7 +228,7 @@ async function proposal() {
     const changes = effects(sql, keys, {});
     const writer = session(full, changes);
     const reader = session(read, changes);
-    const task = "Send a new message";
+    const task = "Send a new email";
     const off = await reader.call(discover, { task });
     assert.match(off, /Send new message off/);
     assert.doesNotMatch(off, /intentId|mail\.send\(|approvalUrl/);
@@ -330,7 +356,8 @@ export async function measure() {
     scope: "Scripted mail reads and local proposal only. No approval or dispatch. Fresh intent IDs and synthetic tickets vary in token count. Cold loads both grants. Warm omits cached setup. Raw JSON-RPC plus prompt and scripted answer, no HTTP headers or host framing.",
     unmeasured: ["host and competing connector selection", "ambiguous sender resolution", "live Graph", "full catalog", "JS and latency (see weekly-unread.mjs)"],
     encoding: "o200k_base", definitions: size(JSON.stringify(descriptors)), accounts, startup, profiles,
-    metric: "First and top-three hits (first, hits) for the expected operation in discovery. Separate scripted prompts and exact catalog labels. Account and execution are preselected. No model or host choice is scored.",
+    specificity: (await Promise.all(grants.map(specificity))).flat(),
+    metric: "Reply and send positives explicitly specify mail. Ambiguous requests are separate negative controls. First and top-three hits (first, hits) for the expected operation in discovery. Separate scripted prompts and exact catalog labels. Account and execution are preselected. No model or host choice is scored.",
     optionalProfiles, retrieval, exactLabels, journeys, refusal: await refusals(grants[1]), proposal: await proposal(),
     crossRevision: await crossRevision(grants[0], grants[1]),
     unscoredHostCases: [

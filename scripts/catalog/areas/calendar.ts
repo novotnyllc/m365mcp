@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { sharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
 import { reads } from "../../../packages/graph/src/reads/calendar.ts";
 import { changes } from "../../../packages/graph/src/changes/calendar.ts";
 import type { Resolution, SiblingProof } from "../resolution.ts";
@@ -56,6 +57,23 @@ function events(key: string, target: string) {
     return collection(key.replace("/events/{}/attachments", ""), target, "event attachment", undefined, "POST DELETE");
   if (/^[A-Z]+\/events\/\{\}\/extensions(?:\/|$)/.test(key))
     return collection(key.replace("/events/{}/extensions", ""), target, "event extension");
+}
+
+// resources/event.md defines id as the unique case-sensitive identifier.
+// These two APIs explicitly document both forms for a given event ID. Limit
+// this equivalence to the reviewed default-calendar issuer and GET projection.
+const defaultChildren = [
+  { operation: "ListInstances", suffix: "instances", page: "event-list-instances", scope: "Calendars.ReadBasic" },
+  { operation: "ListAttachments", suffix: "attachments", page: "event-list-attachments", scope: "Calendars.Read" },
+] as const;
+function boundDefaultChild(row: Source) {
+  if (row.kind !== "operation" || row.version !== "v1.0" || row.method !== "GET" || row.selector !== "me" || row.body) return;
+  return defaultChildren.some(({ operation, suffix, page, scope }) =>
+    row.operationId === "me.events." + operation && row.id === "v1.0:" + row.operationId &&
+    row.path === "/me/events/{event-id}/" + suffix && row.grouped.includes("/me/calendar/events/{event-id}/" + suffix) &&
+    row.documentation.includes(page) && row.scopes.includes(scope) &&
+    ["event-id", "$select", "#/components/parameters/top", ...(suffix === "instances" ? ["startDateTime", "endDateTime"] : [])]
+      .every(key => row.parameters.includes(key)));
 }
 
 function mailbox(row: Source) {
@@ -129,7 +147,7 @@ function mailbox(row: Source) {
     }
     return events(sub, target);
   }
-  return events(key, owner);
+  return events(key, boundDefaultChild(row) ? owner + " default calendar" : owner);
 }
 
 function places(row: Source) {
@@ -189,7 +207,7 @@ export const area: Area = {
   rules: [{ id: "mailbox", classify: mailbox }, { id: "places", classify: places }],
 };
 
-const transports = new Map(reads.map(({ transport }) => [transport.version + ":" + transport.operationId, transport]));
+const transports = new Map([...reads, ...sharedCalendarReads].map(({ transport }) => [transport.version + ":" + transport.operationId, transport]));
 
 function selected(sourceId: string, reason: string): Resolution {
   const transport = transports.get(sourceId);
@@ -211,6 +229,18 @@ function ownWorkPlan(version: "v1.0" | "beta", source: string, op: string): Reso
   return { ...read, kind: "alias", version, sourceId: version + ":" + source, target: "users",
     path: read.path.replace("/me/", "/users/{user-id}/"), transportId: read.id,
     reason: "Delegated requests require the signed-in user's ID. The matching /me work plan read fixes that identity and keeps the same fields and scope." };
+}
+
+function defaultChildProof({ operation, suffix, page, scope }: typeof defaultChildren[number]): Resolution {
+  const read = transports.get("v1.0:me.calendar.events." + operation);
+  assert(read && read.method === "GET" && read.path === "/me/calendar/events/{event-id}/" + suffix &&
+    read.scope === scope && read.documentation === page && read.paging === "page");
+  assert.deepEqual(JSON.parse(read.preconditions).consumes, {
+    eventId: { kind: "calendar.defaultEvent", from: ["calendar.personal.events", "calendar.personal.view"] },
+  });
+  return { ...read, kind: "alias", sourceId: "v1.0:me.events." + operation, path: "/me/events/{event-id}/" + suffix,
+    transportId: read.id, reason: page + " lists both paths for one unique event ID. Only a protected default calendar event can select this " +
+      (suffix === "instances" ? "bounded series window." : "attachment metadata page.") };
 }
 
 function action(name: string, familyEffect: string, reason: string): SiblingProof {
@@ -264,8 +294,12 @@ export const resolutions: readonly Resolution[] = [
   ownWorkPlan("beta", "users.settings.workHoursAndLocations.ListRecurrences", "recurrences"),
   ownWorkPlan("v1.0", "users.user.settings.workHoursAndLocations.occurrencesView", "occurrences"),
   ownWorkPlan("beta", "users.user.settings.workHoursAndLocations.occurrencesView", "occurrences"),
+  ...defaultChildren.map(defaultChildProof),
   ...calendarActions(false),
   ...calendarActions(true),
+  selected("v1.0:users.GetCalendar", "Read the directly delegated primary calendar for one verified member. Check its owner and report private item permission separately."),
+  selected("v1.0:users.calendar.ListEvents", "Recheck the member and primary calendar on each page. Return only normal-sensitivity summaries and protected event references."),
+  selected("v1.0:users.calendar.GetEvents", "Match one listed event under the same member and primary calendar. Recheck sensitivity before returning details."),
   selected("v1.0:me.ListCalendarGroups", "Return group names and protected references in the signed-in mailbox."),
   selected("v1.0:me.GetCalendarGroups", "Check a listed group by ID under the same mailbox."),
   selected("v1.0:me.calendarGroups.ListCalendars", "Issue group-bound references for non-default calendars with creator rights, excluding shared copies."),
