@@ -101,7 +101,7 @@ for (const shared of [false, true]) {
 
   test("an invalid or changed " + (shared ? "shared" : "owner") + " page blocks release", async t => {
     const { calls, replies, run, page, notebook } = await fixture(t, shared);
-    for (const bad of [{ id: "other" }, { parentSection: { id: "other" } }, { parentNotebook: { ...notebook, id: "other" } },
+    for (const bad of [{ "@removed": {} }, { id: "other" }, { parentSection: { id: "other" } }, { parentNotebook: { ...notebook, id: "other" } },
       { parentNotebook: { ...notebook, userRole: shared ? "Owner" : "Reader" } },
       { parentNotebook: { ...notebook, isShared: shared ? false : null } }, { lastModifiedDateTime: null }]) {
       replies.push(Response.json({ ...page, ...bad }));
@@ -122,8 +122,11 @@ test("links and markup cannot introduce another Graph selector, host, query, hid
   const urls = [ref + "?token=hidden", ref.replace("/me/", "/users/other/"), ref.replace("/me/", "/sites/site/"),
     ref.replace("/me/", "/groups/group/"), ref.replace("graph.microsoft.com", "graph.microsoft.com.invalid"),
     ref.replace("v1.0", "beta"), ref.replace("0-abc", "%2F"), ref.replace("0-abc", ".."), ref.replace("0-abc", "x/y"),
+    ref.replace("/$value", "/content"), ref.replace("g", "&#103;"), ref.replace("!", "&#33;"),
     ref.replace("https", "http"), ref.replace("/$value", "/preview"), "name:part"];
   for (const body of [...urls.map(url => attachment.replace(ref, url)), image, attachment.replace("Plan.txt", "Plan.exe.txt"),
+    "<textarea />" + attachment, "<noscript />" + attachment, "<title />" + attachment,
+    attachment.replace("<object", '<object data-render-src="other"'), attachment.replace("/>", ">fallback</object>"),
     attachment.replace("text/plain", "text/html"), "<script>" + attachment + "</script>", '<div hidden="true">' + attachment + "</div>",
     '<div style="display:none">' + attachment + "</div>", "<a href='" + ref + "'>link</a>", "<object>", "x".repeat(65_536)]) {
     replies.push(Response.json(page), document(body));
@@ -135,6 +138,12 @@ test("links and markup cannot introduce another Graph selector, host, query, hid
 test("JPEG validation, byte bounds, media type, UTF-8, redirects and text exclusions apply before release", async t => {
   const { run, calls, page, replies } = await fixture(t);
   const sample = photoBytes();
+  for (const body of [image.replace("data-fullres-src=", "data-src="), image.replace('src=', 'srcset="other" src='),
+    image.replace("jpeg", "svg"), image.replace("<img", '<img width="0"'), image.replaceAll("/$value", "/content")]) {
+    replies.push(Response.json(page), document(body));
+    await assert.rejects(run({ image: true }));
+    assert.equal(calls.splice(0).length, 2);
+  }
   const optimized = image.replace(ref, ref.replace("0-abc", "thumbnail"));
   replies.push(Response.json(page), document(optimized), photo(sample), Response.json(page));
   assert.deepEqual((await run({ image: true })).items, [{ mediaType: "image/jpeg", base64: Buffer.from(sample).toString("base64"), text: "" }]);
