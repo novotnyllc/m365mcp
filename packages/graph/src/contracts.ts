@@ -9,7 +9,7 @@ import { accessSegment, checkHostedType, checkTeamsView, customSection, teamsMes
 import { checkTaskSelf, projectTaskSelf } from "./task-self.ts";
 import { checkPlannerParent, plannerPredicate, plannerQuery, checkTaskContainer, isTaskDelta, taskContainerPolicy, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
 import { branch, checkSiteBranch, siteBranchPolicy } from "./site-term-branches.ts";
-import { checkGeneralTerm, generalTermPolicy } from "./general-terms.ts";
+import { checkGeneralTerm, generalGroupEvidence, generalTermPolicy } from "./general-terms.ts";
 import { checkLibrarySite, libraryItem, pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
 import { validateSelfCalendar } from "./calendar-self.ts";
 import { calendarDeltaRow, validateCalendarDelta } from "./calendar-delta.ts";
@@ -562,6 +562,8 @@ export function defineRead(descriptor: ReadSpec) {
   if (spec.method === "GET" && spec.calendarShared !== undefined) for (const key of calendarChecks) select.add(key);
   const expandParent = spec.method === "GET" ? (termSet ? "parentGroup" : spec.expandParent) : undefined;
   if (expandParent) select.delete(expandParent);
+  const groupEvidence = generalGroupEvidence(op);
+  if (groupEvidence?.select) select.add(groupEvidence.select);
   for (const key of notes?.expand ?? []) select.delete(key);
   if (notes && !notes.recent && !notes.expand.length) select.add("userRole");
   if (spec.method === "GET" && spec.listTitle) select.delete("fields");
@@ -615,7 +617,7 @@ export function defineRead(descriptor: ReadSpec) {
         workbookHelpers: workbook && target === "drives" ? driveHelpers(operationId, op) :
           workbook ? workbookHelpers(operationId, op, version) : undefined,
         siteSearch: spec.siteSearch, listTitle: spec.listTitle,
-        expandParent, tenantSite: spec.tenantSite, termSet: spec.termSet, ownNotebook: spec.ownNotebook,
+        expandParent, groupEvidence, tenantSite: spec.tenantSite, termSet: spec.termSet, ownNotebook: spec.ownNotebook,
         customContactFolder: spec.customContactFolder, sharedNotebook: spec.sharedNotebook,
         rootEvidence: spec.rootEvidence, ownDrive: spec.ownDrive, driveSearch: spec.driveSearch, fileEvidence: spec.fileEvidence, workbookEvidence: spec.workbookEvidence, localItem: spec.localItem, channelToken: spec.channelToken,
         skipTop: spec.skipTop, pagingKey: spec.pagingKey, matchArgs: spec.matchArgs } : { body: spec.body,
@@ -677,7 +679,7 @@ export function defineRead(descriptor: ReadSpec) {
       if (planner) url.searchParams.set("$filter", plannerPredicate(planner, args));
       if (!spec.skipSelect && !binary) url.searchParams.set("$select", [...select].join(","));
       if (!single && !skipTop) url.searchParams.set("$top", String(size));
-      if (expandParent) url.searchParams.set("$expand", expandParent);
+      if (expandParent) url.searchParams.set("$expand", groupEvidence?.expand ?? expandParent);
       if (notes?.query) url.searchParams.set("$expand", notes.query);
       if (spec.listTitle) url.searchParams.set("$expand", "fields(select=Title)");
       if (spec.sharedNotebook && !single) url.searchParams.set("$filter", "userRole eq 'Reader' or userRole eq 'Contributor'");
