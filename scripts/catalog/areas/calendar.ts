@@ -136,7 +136,7 @@ function places(row: Source) {
   const path = shape(row);
   if (!path || !row.method || !/^\/places(\/|$)/.test(path)) return;
   const target = "organization places";
-  const sub = path.slice("/places".length).replace("/microsoft.graph.", "/graph.").replace("/graph.roomlist/", "/graph.roomList/");
+  const sub = path.slice("/places".length).replace("/microsoft.graph.", "/graph.").replace(/^((?:\/\{\})?\/graph\.)roomlist(?=\/|$)/, "$1roomList");
   switch (row.method + sub) {
     case "GET/{}": return row.kind === "documentation" && row.documentation === "place-list"
       ? task(target, "list places by type") : task(target, "get place");
