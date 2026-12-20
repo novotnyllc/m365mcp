@@ -22,3 +22,5 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: node scripts/test/qualification-artifacts.mjs shape
+      - name: Replay pinned catalog evidence (pending sources allowed)
+        run: node scripts/catalog/audit.ts --download
