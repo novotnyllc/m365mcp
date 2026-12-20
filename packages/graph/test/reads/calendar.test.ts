@@ -409,6 +409,29 @@ test("signed-in schedule binds the account and can never return event details", 
     endTime: { dateTime: "2030-02-04T10:00:00.000", timeZone: "UTC" } });
 });
 
+test("availability takes one to five supplied addresses across domains, without a directory lookup", async t => {
+  const { grant, reader, calls, reply } = fixture(t);
+  const signed = { ...grant, identity: account };
+  const supplied = ["alex@example.org", "guest@outside.example", "room@venue.example", "a@example.org", "x@example.org"];
+  for (const name of ["schedule", "selfSchedule", "suggestions", "selfSuggestions"]) {
+    const op = "calendar.availability." + name;
+    const suggestions = /suggestions/i.test(name);
+    const args = (values: string[]) => ({ ...interval, [suggestions ? "attendees" : "schedules"]: values });
+    const count = calls.length;
+    await assert.rejects(reader.read(signed, op, args([...supplied, "sixth@example.org"])), { code: "invalid_arguments" });
+    assert.equal(calls.length, count);
+    reply(suggestions ? { meetingTimeSuggestions: [] } :
+      { value: supplied.map(scheduleId => ({ scheduleId, availabilityView: "0001" })) });
+    await reader.read(signed, op, args(supplied));
+    assert.equal(calls.length, count + 1);
+    const request = calls.at(-1)!;
+    const actor = name.startsWith("self") ? "users/" + account.oid : "me";
+    assert.equal(request.url, "https://graph.microsoft.com/v1.0/" + actor + (suggestions ? "/findMeetingTimes" : "/calendar/getSchedule"));
+    const serialized = await request.text();
+    for (const address of supplied) assert.ok(serialized.includes(JSON.stringify(address)));
+  }
+});
+
 test("the availability query compiler rejects a replaced path, grant, body, policy or projection", () => {
   for (const spec of availabilitySpecs()) {
     const read = availabilityReads.find(r => r.transport.id === spec.op);

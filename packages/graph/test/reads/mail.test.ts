@@ -314,6 +314,34 @@ test("an attachment lookup cannot switch messages or substitute another attachme
   assert.equal(calls.length, 0);
 });
 
+test("every selected folder attachment page checks the same parent before and after reading", async t => {
+  const { reader, grant, argumentsFor, overrides, calls, store } = fixture(t);
+  const op = "mail.attachments.inFolder";
+  const args = await argumentsFor(op);
+  const selected = reads.find(read => read.right.id === op);
+  assert.ok(selected && extraReads.includes(selected));
+  const url = selected.plan({ folderId, messageId }).url.href;
+  const probe = "https://graph.microsoft.com/v1.0/me/mailFolders/F%3D/messages/M%3D?%24select=id%2CparentFolderId";
+  const next = url + "&$skip=1";
+  const verified = { id: messageId, parentFolderId: folderId };
+  const moved = { ...verified, parentFolderId: "Elsewhere=" };
+  calls.length = 0;
+  overrides.push(verified, { value: [attachment], "@odata.nextLink": next }, verified);
+  const page = await reader.read(grant, op, args);
+  assert.ok(page.cursor);
+  assert.deepEqual(calls.map(c => c.url), [probe, url, probe]);
+  const count = store.size;
+  calls.length = 0;
+  overrides.push(moved);
+  await assert.rejects(reader.read(grant, op, args, page.cursor), { code: "provider_error" });
+  assert.deepEqual(calls.map(c => c.url), [probe]);
+  calls.length = 0;
+  overrides.push(verified, { value: [{ ...attachment, id: "Second=" }] }, moved);
+  await assert.rejects(reader.read(grant, op, args, page.cursor), { code: "provider_error" });
+  assert.deepEqual(calls.map(c => c.url), [probe, next, probe]);
+  assert.equal(store.size, count);
+});
+
 test("attachment detail verifies the list issuer, message and location again before disclosing metadata", async t => {
   assert.ok(evidenceReads.includes(folderAttachmentDetail) && extraReads.includes(folderAttachmentDetail));
   const { reader, grant, argumentsFor, overrides, calls, store } = fixture(t);

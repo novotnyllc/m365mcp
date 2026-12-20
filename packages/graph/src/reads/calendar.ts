@@ -275,7 +275,7 @@ export const reads: readonly ReadContract[] = [
     args: { schedules: "smtpList", ...dates }, body: { schedules: "schedules", startTime: "startDateTime", endTime: "endDateTime" },
     fields: { scheduleId: "string", availabilityView: "string" }, example: { schedules: ["room@example.org"], ...day },
     label: { en: "Check free and busy times", es: "Consultar disponibilidad", ja: "空き時間を確認" },
-    description: "Check half-hour availability for up to five addresses over up to 31 days. No event details are returned.",
+    description: "Check half-hour availability for up to five supplied addresses over up to 31 days. Exchange sharing rules apply, including for external addresses. No event details are returned.",
     terms: "schedule availability free busy disponibilidad horarios libre ocupado 空き時間 予定あり",
   }),
   defineRead({

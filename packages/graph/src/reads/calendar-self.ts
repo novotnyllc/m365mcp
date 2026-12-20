@@ -2,15 +2,21 @@ import { selfCalendarSpecs } from "../calendar-self.ts";
 import { defineRead, type ReadContract } from "../contracts.ts";
 
 type Labels = readonly [string, string, string, string];
+// v1.0 resources/calendarpermission.md limits list/get to the owner and
+// specifies an empty list for recipients and delegates. The event reference
+// establishes mailbox selection, not ownership or organizer status.
+const ownership = " Microsoft returns permissions only to the calendar owner. Display names may include email addresses.";
+const list = "List recipient and delegate display names, roles and organization status";
+const detail = "Check one listed display name, current and available roles, organization status and whether access can be removed";
 const labels: Record<string, Labels> = {
   eventPermissions: ["List access to the calendar containing my event", "Ver el acceso al calendario de mi evento", "自分の予定がある予定表の共有先を一覧表示",
-    "List display names and roles on the calendar containing a selected event. Display names can include addresses. Only owners can see permissions."],
+    list + " on the calendar containing the selected event." + ownership],
   eventPermission: ["Check access to my event’s calendar", "Consultar un permiso del calendario de mi evento", "自分の予定がある予定表の共有権限を確認",
-    "Check one listed recipient’s role and available roles on the calendar containing the same selected event. Only owners can see permissions."],
+    detail + " on the calendar containing the same event." + ownership],
   permissions: ["List access to my default calendar", "Ver quién tiene acceso a mi calendario predeterminado", "自分の既定の予定表の共有先を一覧表示",
-    "List recipient and delegate display names, roles and organization status on your default calendar. A display name can be an email address."],
+    list + " on your default calendar." + ownership],
   permission: ["Check a default calendar sharing role", "Consultar un permiso de mi calendario predeterminado", "既定の予定表の共有権限を確認",
-    "Check one listed recipient’s current and available roles, organization status and whether access can be removed. No changes are made."],
+    detail + " on your default calendar." + ownership],
   reminders: ["View my reminder times", "Consultar las horas de mis recordatorios", "自分の通知時刻を確認",
     "Read event subjects, times and reminder times for up to 31 days. Supply UTC dates ending in Z. No action references are issued."],
   groups: ["List my calendar groups", "Ver mis grupos de calendarios", "自分の予定表グループを一覧表示", "List the names of your calendar groups."],

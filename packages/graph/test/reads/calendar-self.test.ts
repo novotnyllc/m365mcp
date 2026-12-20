@@ -71,7 +71,8 @@ function setup(t: TestContext, contracts = selfCalendarReads) {
     calls.push(new URL(request.url));
     assert.equal(request.method, "GET");
     assert.ok(replies.length);
-    return Response.json(replies.shift());
+    const row = replies.shift();
+    return row instanceof Response ? row : Response.json(row);
   });
   return { reader, grant, calls, replies, rights };
 }
@@ -252,6 +253,50 @@ test("an event calendar role stays bound to the exact mailbox event and cannot s
   assert.equal(calls.at(-1)?.pathname, base + "/Role%3D");
   assert.deepEqual(item.items[0], { ...entry, id: permissionId, emailAddress: { name: "Jordan" } });
   assert.doesNotMatch(JSON.stringify(item), /PRIVATE|Role=|Event=/);
+});
+
+test("only Graph can establish permission visibility for the signed-in calendar owner", async t => {
+  const { reader, grant, replies, calls } = setup(t);
+  // The event organizer may be different from the owner of the calendar.
+  // A mailbox reference cannot establish ownership or override a denial.
+  replies.push({ value: [{ ...master, isOrganizer: true }] });
+  const events = await reader.read(grant, "calendar.self.mailbox.events", {});
+  const eventId = events.items[0]?.id;
+  const selected = { eventId };
+  for (const [op, args, path] of [
+    ["calendar.self.permissions", {}, "/calendar/calendarPermissions"],
+    ["calendar.self.eventPermissions", selected, "/events/Event%3D/calendar/calendarPermissions"],
+  ] as const) {
+    const count = calls.length;
+    for (const extra of [{ userId: identity.oid }, { calendarId: calendar.id }, { owner: true }]) {
+      await assert.rejects(reader.read(grant, op, { ...args, ...extra }));
+    }
+    if ("eventId" in args) {
+      const other = { ...identity, oid: "33333333-3333-4333-8333-333333333333" };
+      await assert.rejects(reader.read({ ...grant, identity: other }, op, args));
+    }
+    assert.equal(calls.length, count);
+    // v1.0 resources/calendarpermission.md specifies an empty list for
+    // recipients and delegates. Do not infer ownership or try another route.
+    replies.push({ value: [] });
+    const empty = await reader.read(grant, op, args);
+    assert.deepEqual(empty, { complete: true, items: [] });
+    const target = "/v1.0/users/" + identity.oid + path;
+    assert.equal(calls.at(-1)?.pathname, target);
+    assert.equal(calls.length, count + 1);
+    const detail = op.slice(0, -1);
+    await assert.rejects(reader.read(grant, detail, { ...args, permissionId: "Raw=" }));
+    assert.equal(calls.length, count + 1);
+
+    // A previously visible entry remains subject to Microsoft's current check.
+    replies.push({ value: [{ id: "Role=", emailAddress: { name: "Alex" }, role: "read", isInsideOrganization: false }] });
+    const entry = (await reader.read(grant, op, args)).items[0]?.id;
+    replies.push(Response.json({ id: "Role=", emailAddress: { name: "PRIVATE" }, role: "read",
+      isInsideOrganization: false, isRemovable: true, allowedRoles: ["read"] }, { status: 403 }));
+    await assert.rejects(reader.read(grant, detail, { ...args, permissionId: entry }), { code: "provider_error" });
+    assert.equal(calls.at(-1)?.pathname, target + "/Role%3D");
+    assert.equal(calls.length, count + 3);
+  }
 });
 
 test("each owned calendar detail revalidates the current selection without disclosing ownership markers", () => {

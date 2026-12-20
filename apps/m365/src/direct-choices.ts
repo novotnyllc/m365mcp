@@ -6,6 +6,17 @@ function join(a: Copy, b: Copy): Copy {
   return [a[0] + " " + b[0], a[1] + " " + b[1], a[2] + b[2]];
 }
 
+const exchange: Copy = [
+  "Send 1–5 supplied email addresses to Microsoft. Exchange sharing rules determine availability, including for addresses outside your organization.",
+  "Enviar de 1 a 5 direcciones de correo indicadas a Microsoft. Las reglas de uso compartido de Exchange determinan qué disponibilidad se muestra, incluso para direcciones externas.",
+  "指定した 1～5 件のメールアドレスを Microsoft に送ります。組織外のアドレスも含め、空き時間の公開範囲は Exchange の共有設定に従います。",
+];
+export const scheduleImpact = join(exchange, [
+  "See each address and its half-hour availability for up to 31 days. No event details or invitations.",
+  "Ver cada dirección y su disponibilidad cada media hora durante un máximo de 31 días. Sin detalles de eventos ni invitaciones.",
+  "各アドレスと最大 31 日間の 30 分ごとの空き状況を確認します。予定の詳細は返さず、招待もしません。",
+]);
+
 // A shared section is only a heading. A separate right is required for each
 // selector, detail request, content read and change feed.
 export function registerDirectChoices(section: Section) {
@@ -49,14 +60,14 @@ export function registerDirectChoices(section: Section) {
   ], siteAccess), ["fields.Title"]);
   const parts = section("sharepoint.partPlacement", ["Page layout and web parts", "Diseño de página y elementos web", "ページのレイアウトと Web パーツ"]);
   parts("Sites.Read.All", ["sharepoint.pages.verticalPartsAt", "sharepoint.pages.columnPartsAt"], join([
-    "See web part types, titles and data versions at the selected position. Page text and settings are omitted.",
-    "Ver tipos, títulos y versiones de datos de elementos web en la posición elegida. Se omiten texto y configuración de la página.",
-    "選択した位置にある Web パーツの種類、タイトル、データのバージョンを確認します。ページ本文と設定は除外します。",
+    "See web part types at the selected position, plus titles and data versions when available. Page text and settings are omitted.",
+    "Ver tipos de elementos web en la posición elegida y, si están disponibles, títulos y versiones de datos. Se omiten texto y configuración de la página.",
+    "選択した位置にある Web パーツの種類と、取得できる場合はタイトルとデータのバージョンを確認します。ページ本文と設定は除外します。",
   ], siteAccess), ["data.title", "data.dataVersion"]);
   parts("Sites.Read.All", ["sharepoint.pages.verticalPartAtIndex", "sharepoint.pages.columnPartAtIndex"], join([
-    "Verify one listed web part at its SharePoint index (0–9). See its index, type, title and data version.",
-    "Verificar un elemento web de la lista por su índice de SharePoint (0–9). Ver índice, tipo, título y versión de datos.",
-    "一覧から選んだ Web パーツを SharePoint の位置番号（0～9）で照合し、位置番号、種類、タイトル、データのバージョンを確認します。",
+    "Verify one listed web part at its SharePoint index (0–9). See its index and type, plus the title and data version when available.",
+    "Verificar un elemento web de la lista por su índice de SharePoint (0–9). Ver índice y tipo y, si están disponibles, título y versión de datos.",
+    "一覧から選んだ Web パーツを SharePoint の位置番号（0～9）で照合し、位置番号と種類、取得できる場合はタイトルとデータのバージョンを確認します。",
   ], siteAccess), ["data.title", "data.dataVersion"]);
   parts("Sites.Read.All", ["sharepoint.pages.verticalPositionAtIndex", "sharepoint.pages.columnPositionAtIndex"], join([
     "Confirm the selected part’s index and placement. No page text or settings are returned.",
@@ -226,21 +237,17 @@ export function registerDirectChoices(section: Section) {
     ["website name and last update", "nombre del sitio web y última actualización", "ウェブサイト名と最終更新日時"], ["displayName"], ["displayName"]);
 
   const availability = section("calendar.freeTime", ["Find free time", "Buscar tiempo libre", "空き時間の検索"]);
-  availability("Calendars.Read.Shared", ["calendar.availability.suggestions", "calendar.availability.selfSuggestions"], [
-    "Send 1–5 addresses to Microsoft to find up to five 30-minute work slots when everyone is free within 31 days. Microsoft grants broader access to shared calendars. No event or invitation is created.",
-    "Enviar de 1 a 5 direcciones a Microsoft para buscar hasta cinco franjas laborales de 30 minutos libres para todos en un máximo de 31 días. Microsoft permite leer calendarios compartidos. No se crean eventos ni invitaciones.",
-    "1～5 件のアドレスを Microsoft に送り、最大 31 日間で全員が空いている勤務時間内の 30 分枠を最大 5 件探します。Microsoft の権限では共有予定表も読み取れます。予定の作成や招待は行いません。",
-  ]);
-  availability("Calendars.ReadBasic", ["calendar.availability.selfSchedule"], [
-    "Send up to five addresses to Microsoft. See each address and its availability in half-hour slots over up to 31 days. No event details or invitations.",
-    "Enviar hasta cinco direcciones a Microsoft. Ver cada dirección y su disponibilidad cada media hora durante un máximo de 31 días. Sin detalles de eventos ni invitaciones.",
-    "最大 5 件のアドレスを Microsoft に送り、各アドレスと最大 31 日間の 30 分ごとの空き状況を確認します。予定の詳細は返さず、招待もしません。",
-  ]);
+  availability("Calendars.Read.Shared", ["calendar.availability.suggestions", "calendar.availability.selfSuggestions"], join(exchange, [
+    "Find up to five 30-minute work slots when everyone is free within 31 days. Microsoft grants broader shared calendar access. No events or invitations are created.",
+    "Buscar hasta cinco franjas laborales de 30 minutos libres para todos en un máximo de 31 días. Microsoft permite leer calendarios compartidos. Sin crear eventos ni invitaciones.",
+    "最大 31 日間で全員が空いている勤務時間内の 30 分枠を最大 5 件探します。Microsoft の権限では共有予定表も読み取れます。予定の作成や招待は行いません。",
+  ]));
+  availability("Calendars.ReadBasic", ["calendar.availability.selfSchedule"], scheduleImpact);
   const permissions = section("calendar.readRoles", ["Who can access my calendars", "Quién tiene acceso a mis calendarios", "自分の予定表にアクセスできる人"]);
   const ownerOnly: Copy = [
-    "Only for a calendar you own. Display names can include email addresses. Access is never changed.",
-    "Solo para calendarios de tu propiedad. Los nombres visibles pueden incluir direcciones de correo. No se modifica el acceso.",
-    "自分が所有する予定表だけが対象です。表示名にメールアドレスが含まれる場合があります。アクセス権は変更しません。",
+    "Microsoft checks calendar ownership and returns permissions only to the owner. Display names may include email addresses. Access is never changed.",
+    "Microsoft comprueba la titularidad del calendario y solo muestra los permisos a su propietario. Los nombres pueden contener direcciones de correo. No se cambia el acceso.",
+    "予定表の所有者かどうかは Microsoft が確認し、所有者にだけ権限を表示します。表示名にメールアドレスが含まれる場合があります。アクセス権は変更しません。",
   ];
   permissions("Calendars.ReadBasic", ["calendar.self.permissions", "calendar.self.eventPermissions"], join([
     "List recipients’ and delegates’ display names, roles and whether they are in your organization.",

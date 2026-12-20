@@ -55,7 +55,8 @@ export function compileSelection(selection: Selection) {
       impact: { en: change.guidance.consequence, es: translations.es.consequence, ja: translations.ja.consequence },
     },
   }));
-  const rights: readonly Right[] = Object.freeze([...mailRights, ...readChoices(reads),
+  const readRights = readChoices(reads);
+  const rights: readonly Right[] = Object.freeze([...mailRights, ...readRights,
     ...(removal ? [removalRight] : []), ...changeChoices]);
   const programReads = Object.freeze([...(selection.programReads ?? [])]);
   const allowedPrograms = programAccess(programReads, reads);
@@ -71,7 +72,20 @@ export function compileSelection(selection: Selection) {
   }
 
   const delegatedScopes = Object.freeze([...new Set([...baseScopes, ...rights.flatMap(r => r.scopes)])]);
-  const options = [...reads, ...selected].map(contract => discoveryOption(contract));
+  // Reuse the consent text on operation details. The signature alone does
+  // not explain provider ownership checks or what sharing policies allow.
+  const disclosures = new Map(readRights.filter(({ readChoice: choice }) =>
+    choice.topic === "calendar.availability" || choice.topic === "calendar.permissions" ||
+    choice.section === "sharepoint.partPlacement").map(right => [right.id, right]));
+  const options = [...reads, ...selected].map(contract => {
+    const option = discoveryOption(contract);
+    const right = disclosures.get(contract.right.id);
+    if (right) {
+      const description = (locale: string) => describeChoice(right, locale).description;
+      option.disclosure = { en: description("en"), es: description("es"), ja: description("ja") };
+    }
+    return option;
+  });
   if (removal) {
     const label = (locale: string) => describeChoice(removalRight, locale).label;
     options.push({ right: removalRight, labels: { en: label("en"), es: label("es"), ja: label("ja") },

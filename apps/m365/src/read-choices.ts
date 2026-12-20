@@ -1,3 +1,4 @@
+import { scheduleImpact } from "./direct-choices.ts";
 import { scopedRead } from "./scoped-choices.ts";
 import type { Right } from "@m365mcp/broker/src/oauth.ts";
 import { isReadContract, type ReadContract } from "@m365mcp/graph/src/contracts.ts";
@@ -65,7 +66,7 @@ const topics = new Map<string, Topic>([
   }],
   ["calendar.availability", {
     title: { en: "Check availability", es: "Consultar disponibilidad", ja: "空き時間を確認" },
-    impact: { es: "Consultar la disponibilidad de hasta cinco direcciones durante 31 días como máximo, sin detalles de los eventos.", ja: "最大 5 件のアドレスについて最長 31 日間の空き時間を確認します。予定の詳細は取得しません。" },
+    impact: { en: scheduleImpact[0], es: scheduleImpact[1], ja: scheduleImpact[2] },
   }],
   ["calendar.work", {
     title: { en: "Check work schedules", es: "Consultar horarios de trabajo", ja: "勤務予定を確認" },
