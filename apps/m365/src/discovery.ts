@@ -484,7 +484,8 @@ export function createDiscovery(additions: readonly Option[], search?: Search, p
     if (query.task !== undefined) return finish(rank(query.task, choices, locale, room));
     if (query.op !== undefined) {
       const active = choices.some(c => c.right.id === programRight.id && c.status === 'on');
-      const proposals = choices.some(c => c.status === 'on' && c.actions.some(a => a.effect !== 'read'));
+      const proposals = choices.flatMap(c => c.status === 'on' && changes.some(option => option.right === c.right)
+        ? c.actions.map(a => a.op) : []);
       for (const choice of choices) {
         const action = choice.actions.find(a => a.op === query.op);
         if (!action) continue;
@@ -501,7 +502,9 @@ export function createDiscovery(additions: readonly Option[], search?: Search, p
             'JavaScript {rev,reads,code} — declare 1–8 distinct read op IDs. Async body ≤8192 UTF-8 bytes, no import or export keywords.',
             'read(op:' + action.js.replace('"(args:', '",args:'),
             'Up to 8 reads, 2 in parallel, 5 seconds. Return JSON {data} ≤12288 bytes. Check coverage.complete for partial pages.',
-            ...(mailProgram && proposals ? ['Optional proposal {op,args,intentId} beside data. Use change op details. Separate approval required.'] : []),
+            ...(mailProgram && proposals.length ? [
+              `Optional proposal {op,args,intentId} beside data with mail-only reads. Separate approval required. Allowed: ${proposals.join(', ')}.`,
+            ] : []),
           ] : []),
           `example ${JSON.stringify({ rev: grant.rev, op: action.op, args: action.example,
             ...(action.effect !== 'read' && { intentId: newIntentId() }) })}`,
