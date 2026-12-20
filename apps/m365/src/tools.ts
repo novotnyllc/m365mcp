@@ -117,8 +117,9 @@ export function message(text: string, isError = false) {
 export async function call(
   grant: Grant, mail: Pick<MailReader, "read">, store: CursorStore,
   name: string, input: Record<string, unknown>,
-  { changes, programs, signal, readOnly, selected }: {
-    changes?: Changes; programs?: Pick<Programs, "enabled" | "run">; signal: AbortSignal; readOnly?: boolean; selected?: Registration;
+  { changes, programs, signal, readOnly, selected, searchStore }: {
+    changes?: Changes; programs?: Pick<Programs, "enabled" | "run">; signal: AbortSignal; readOnly?: boolean;
+    selected?: Registration; searchStore?: CursorStore;
   },
 ) {
   function propose(data: z.infer<typeof proposal>) {
@@ -175,6 +176,11 @@ export async function call(
         return message(JSON.stringify({ ...output, proposal: receipt }));
       }
       if ("intentId" in data) return message(JSON.stringify(await propose(data)));
+      if (data.op === "search.permitted") {
+        if (!selected?.search || !searchStore) throw new GraphError("unavailable");
+        if (data.cursor) throw new GraphError("invalid_arguments");
+        return message(JSON.stringify(await selected.search(grant, mail, searchStore, data.args, signal)));
+      }
       if (!operations.some(a => a.op === data.op && a.effect === "read") && !selected?.canRead(grant, data.op)) {
         throw new GraphError("unavailable");
       }

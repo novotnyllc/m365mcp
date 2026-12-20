@@ -3,7 +3,7 @@ import { isReadContract, type ReadContract } from "@m365mcp/graph/src/contracts.
 import { workload } from "./discovery.ts";
 
 type Text = ReadContract["operation"]["label"];
-type Topic = { title: Text; separate?: true; impact: Pick<Text, "es" | "ja"> };
+type Topic = { title: Text; separate?: true; impact: Pick<Text, "es" | "ja"> & { en?: string } };
 export type ReadChoice = Right & { readChoice: Topic & { topic: string; label: Text } };
 
 // Titles and impact are reviewed by topic. Every action retains its own grant and localized label.
@@ -82,6 +82,11 @@ const topics = new Map<string, Topic>([
     title: { en: "Check content types", es: "Consultar tipos de contenido", ja: "コンテンツタイプを確認" },
     impact: { es: "Ver información de los tipos de contenido seleccionados.", ja: "選択したコンテンツタイプの情報を表示します。" },
   }],
+  ["excel.functions", {
+    separate: true,
+    title: { en: "Calculate with Excel functions", es: "Calcular con funciones de Excel", ja: "Excel 関数で計算" },
+    impact: { en: "Microsoft requires Files.ReadWrite, which can modify files. A workbook in your work or school OneDrive hosts the calculation in a temporary session without saving changes. Only the numbers you provide are used. No cells, ranges or formulas are requested.", es: "Microsoft exige Files.ReadWrite, que permite modificar archivos. Un libro de tu OneDrive del trabajo o centro educativo solo aloja el cálculo en una sesión temporal que se cierra o caduca sin guardar cambios. La solicitud solo lleva los números indicados, sin celdas, rangos ni fórmulas.", ja: "Microsoft はファイルを変更できる Files.ReadWrite を要求します。職場または学校の OneDrive のブックは一時セッションで計算を実行するだけで、保存せずに閉じるか期限切れを待ちます。リクエストには指定した数値だけを含め、セル、範囲、数式は指定しません。" },
+  }],
   ["excel.workbook", {
     separate: true,
     title: { en: "Inspect workbook structure", es: "Consultar la estructura de un libro", ja: "ブックの構成を確認" },
@@ -148,6 +153,26 @@ const topics = new Map<string, Topic>([
     title: { en: "Find transcripts", es: "Buscar transcripciones", ja: "文字起こしを探す" },
     impact: { es: "Ver información de las transcripciones sin leer el texto.", ja: "文字起こしの情報を確認します。本文は取得しません。" },
   }],
+  ["onenote.sharedNotebooks", {
+    separate: true,
+    title: { en: "Find shared notebooks", es: "Buscar blocs compartidos", ja: "共有ノートブックを探す" },
+    impact: { es: "Ver nombres, fechas y estado de blocs de notas compartidos contigo como lector o colaborador.", ja: "閲覧者または共同作成者として共有されたノートブックの名前、日付、状態を確認します。" },
+  }],
+  ["onenote.sharedGroups", {
+    separate: true,
+    title: { en: "Browse shared section groups", es: "Ver grupos de secciones compartidos", ja: "共有セクショングループを確認" },
+    impact: { es: "Ver nombres y fechas de grupos de secciones de un bloc compartido contigo.", ja: "共有されたノートブックのセクショングループ名や日付を確認します。" },
+  }],
+  ["onenote.sharedSections", {
+    separate: true,
+    title: { en: "Browse shared sections", es: "Ver secciones compartidas", ja: "共有セクションを確認" },
+    impact: { es: "Ver nombres, fechas y estado de secciones de un bloc compartido contigo.", ja: "共有されたノートブックのセクション名、日付、状態を確認します。" },
+  }],
+  ["onenote.sharedPages", {
+    separate: true,
+    title: { en: "Browse shared pages", es: "Ver páginas compartidas", ja: "共有ページを確認" },
+    impact: { es: "Ver títulos y fechas de las páginas compartidas sin leer su contenido.", ja: "共有ページのタイトルと日付を確認します。本文は取得しません。" },
+  }],
   ["onenote.notebooks", {
     title: { en: "Find notebooks", es: "Buscar blocs de notas", ja: "ノートブックを探す" },
     impact: { es: "Consultar información sobre tus propios blocs de notas.", ja: "所有するノートブックの情報を確認します。" },
@@ -192,6 +217,11 @@ const topics = new Map<string, Topic>([
 
 // Content is a separate decision even where the provider scope and topic also cover metadata.
 const content = new Map<string, Topic>([
+  ["onenote.text", {
+    separate: true,
+    title: { en: "Read page text", es: "Leer texto de página", ja: "ページ本文を読む" },
+    impact: { es: "Leer el texto de una página seleccionada sin enlaces, imágenes, adjuntos ni formato complejo.", ja: "選択した 1 ページの本文を読み取ります。リンク、画像、添付ファイル、複雑な書式は含みません。" },
+  }],
   ["meetings.transcripts.content", {
     separate: true,
     title: { en: "Read transcript text", es: "Leer transcripciones", ja: "文字起こしを読む" },

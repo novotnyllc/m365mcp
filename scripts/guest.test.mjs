@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { PROGRAM_ENTRY_SHA256 } from "../apps/m365/src/program-version.ts";
 import { buildWorker } from "./guest.mjs";
 
 test("the host passes only the bundled entrypoint and a precompiled module to the guest", async t => {
   const { modules } = await buildWorker({ stdin: {
     resolveDir: import.meta.dirname,
     contents: `import { guestModules } from "../apps/m365/src/guest-modules.ts";
-      export default { fetch() {
+      export default { async fetch() {
         const files = guestModules();
-        return Response.json([Object.keys(files), typeof files["main.js"],
+        const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(files["main.js"]));
+        return Response.json([new Uint8Array(hash).toHex(), Object.keys(files), typeof files["main.js"],
           files["quickjs.wasm"] instanceof WebAssembly.Module]);
       } };`,
   } });
@@ -22,5 +24,5 @@ test("the host passes only the bundled entrypoint and a precompiled module to th
   }));
   t.after(() => runtime.dispose());
   const response = await runtime.dispatchFetch("https://fixture.invalid/");
-  assert.deepEqual(await response.json(), [["main.js", "quickjs.wasm"], "string", true]);
+  assert.deepEqual(await response.json(), [PROGRAM_ENTRY_SHA256, ["main.js", "quickjs.wasm"], "string", true]);
 });

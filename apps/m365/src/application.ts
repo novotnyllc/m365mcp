@@ -46,6 +46,7 @@ export function createApplication(storage: DurableObjectStorage, env: Env,
       pages.invalidate(lineage);
       changes.invalidate(lineage, retire);
     },
-    handle: (request, grant) => mcp(request, grant, mail, pages.store(grant, "discovery"), changes, runtime, selected),
+    handle: (request, grant) => mcp(request, grant, mail, pages.store(grant, "discovery"), changes, runtime,
+      selected && { selected, searchStore: pages.store(grant, "search") }),
   });
 }

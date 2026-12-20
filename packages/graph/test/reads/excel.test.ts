@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { trustedReads } from "../../../../scripts/catalog/resolution.ts";
+import { numericFunctions } from "../../src/numeric-functions.ts";
 import { MailReader, type GraphGrant } from "../../src/transport.ts";
-import { listNames, listTables, listWorksheets, reads } from "../../src/reads/excel.ts";
+import { calculations, listNames, listTables, listWorksheets, reads } from "../../src/reads/excel.ts";
 import { listDrives, rootChildren } from "../../src/reads/files.ts";
 
 const drive = "b!ISJs1WRro0y0EWgkUYcktDa0mE8zSlFEqFzqRn70Zwp1CEtDEBZgQICPkRbil_5Z";
@@ -75,29 +76,107 @@ test("projections keep sheet, table and name metadata and drop cell content, for
   assert.throws(() => listNames.plan(args).project({ ...name, visible: 1 }), { message: "provider_error" });
 });
 
+// The file references and the three private steps every workbook request carries, bound to that request alone.
+function pinned(read: (typeof reads)[number] | (typeof calculations)[number], extra: Record<string, string> = {}) {
+  const { transport } = read;
+  const bound = JSON.parse(transport.preconditions);
+  assert.deepEqual(bound.args, { driveId: "driveId", driveItemId: "driveItemId", ...extra });
+  assert.deepEqual(bound.ids, { "driveItem-id": "driveItemId" });
+  assert.deepEqual(bound.consumes, {
+    driveId: { kind: "files.drive", from: [listDrives.operation.op] },
+    driveItemId: { kind: "files.driveItem", from: [rootChildren.operation.op, "files.drive.item.children.list"], parents: ["driveId"] },
+  });
+  const root = "/me/drive/items/{driveItem-id}";
+  assert.deepEqual(bound.workbookHelpers.map((step: Record<string, unknown>) =>
+    [step.method, step.path, step.documentation, step.body, step.scope, step.version, step.consumer, step.authority]), [
+    ["GET", root, "driveitem-get", null, "Files.ReadWrite", "v1.0", transport.operationId, transport.id],
+    ["POST", root + "/workbook/createSession", "workbook-createsession", { persistChanges: false }, "Files.ReadWrite", "v1.0",
+      transport.operationId, transport.id],
+    ["POST", root + "/workbook/closeSession", "workbook-closesession", null, "Files.ReadWrite", "v1.0",
+      transport.operationId, transport.id],
+  ]);
+  return bound;
+}
+
 test("every read pins the file check and a session that cannot save around its own request", () => {
-  for (const read of reads) {
-    const { transport } = read;
-    const bound = JSON.parse(transport.preconditions);
-    assert.deepEqual(bound.args, { driveId: "driveId", driveItemId: "driveItemId" });
-    assert.deepEqual(bound.ids, { "driveItem-id": "driveItemId" });
-    assert.deepEqual(bound.consumes, {
-      driveId: { kind: "files.drive", from: [listDrives.operation.op] },
-      driveItemId: { kind: "files.driveItem", from: [rootChildren.operation.op, "files.drive.item.children.list"], parents: ["driveId"] },
-    });
-    const root = "/me/drive/items/{driveItem-id}";
-    assert.deepEqual(bound.workbookHelpers.map((step: Record<string, unknown>) =>
-      [step.method, step.path, step.documentation, step.body, step.scope, step.version, step.consumer, step.authority]), [
-      ["GET", root, "driveitem-get", null, "Files.ReadWrite", "v1.0", transport.operationId, transport.id],
-      ["POST", root + "/workbook/createSession", "workbook-createsession", { persistChanges: false }, "Files.ReadWrite", "v1.0",
-        transport.operationId, transport.id],
-      ["POST", root + "/workbook/closeSession", "workbook-closesession", null, "Files.ReadWrite", "v1.0",
-        transport.operationId, transport.id],
-    ]);
-  }
+  for (const read of reads) assert.equal(pinned(read).body, undefined);
   assert.deepEqual(JSON.parse(listWorksheets.transport.preconditions).produces, { field: "id", kind: "excel.worksheet" });
   assert.deepEqual(JSON.parse(listTables.transport.preconditions).produces, { field: "id", kind: "excel.table" });
   assert.equal(JSON.parse(listNames.transport.preconditions).produces, undefined);
+});
+
+const names = Object.keys(numericFunctions);
+
+test("116 unregistered calculators, one per listed numeric function, each a full-arity POST that discloses Files.ReadWrite", () => {
+  assert.equal(calculations.length, 116);
+  assert.equal(Object.isFrozen(calculations), true);
+  assert.deepEqual(calculations.map(read => read.operation.op), names.map(name => "excel.functions." + name));
+  assert.ok(calculations.every(read => !(reads as readonly unknown[]).includes(read)));
+  assert.equal(trustedReads([...reads, ...calculations]).length, 119);
+  for (const [index, read] of calculations.entries()) {
+    const name = names[index]!;
+    const keys = numericFunctions[name]!;
+    const { transport, operation, right } = read;
+    assert.equal(operation.topic, "excel.functions");
+    assert.deepEqual([transport.method, transport.version, transport.target, transport.effect, transport.paging, transport.scope],
+      ["POST", "v1.0", "me", "read", "single", "Files.ReadWrite"]);
+    assert.equal(transport.path, "/me/drive/items/{driveItem-id}/workbook/functions/" + name);
+    assert.equal(transport.documentation, "workbook");
+    assert.equal(transport.operationId, "v1.0:resources/workbook.md#POST /me/drive/items/{}/workbook/functions/" + name);
+    assert.equal(transport.sideEffectFree, "Evaluate only explicit scalar arguments in a non-persistent workbook session.");
+    assert.equal(transport.projection, JSON.stringify({ value: { nullable: "number" }, error: { nullable: "string" } }));
+    assert.deepEqual(right.scopes, ["Files.ReadWrite"]);
+    assert.deepEqual(right.requiresAny, [["files.drives.list"], ["files.drive.root.children.list", "files.drive.item.children.list"]]);
+    assert.ok(right.description.startsWith("Calculate the Excel worksheet function " + name + " from the numbers you give for " +
+      keys.join(", ") + ". "), name);
+    assert.match(right.description, /work or school OneDrive only hosts the calculation/);
+    assert.match(right.description, /names no cell, range or formula, so it sends no edit to the workbook\./);
+    assert.match(right.description, /Files\.ReadWrite, a permission that can also change your files/);
+    assert.match(right.description, /temporary session that never saves\. It is closed afterwards or left to expire\./);
+    assert.deepEqual(operation.label, { en: "Calculate " + name, es: "Calcular " + name, ja: name + " を計算" });
+    assert.ok(operation.terms.split(" ").includes(name));
+    assert.equal(operation.js, JSON.stringify(operation.op) + "(args:{driveId:string,driveItemId:string," +
+      keys.map(key => key + ":number").join(",") + "}):Promise<{items:{value:number|null,error:string|null}[],complete:boolean}>");
+    assert.deepEqual(operation.args.required, ["driveId", "driveItemId", ...keys]);
+    assert.equal(operation.args.additionalProperties, false);
+    const bound = pinned(read, Object.fromEntries(keys.map(key => [key, "number"])));
+    assert.deepEqual(Object.entries(bound.body), keys.map(key => [key, key]));
+    assert.equal(bound.produces, undefined);
+  }
+  assert.equal(new Set(calculations.flatMap(read => Object.values(read.operation.label))).size, 348);
+  assert.equal(new Set(calculations.map(read => read.right.limits)).size, 116);
+});
+
+test("each calculator sends its named numbers in order to its own function and refuses anything else", () => {
+  for (const [index, read] of calculations.entries()) {
+    const name = names[index]!;
+    const keys = numericFunctions[name]!;
+    const values = Object.fromEntries(keys.map((key, position) => [key, position + 0.5]));
+    const step = read.plan({ ...args, ...values });
+    assert.equal(step.url.href, "https://graph.microsoft.com" + item + "/workbook/functions/" + name);
+    assert.equal(step.method, "POST");
+    assert.equal(step.single, true);
+    assert.equal(step.body, JSON.stringify(values));
+    assert.doesNotMatch(step.url.href, /drives|root:|users|b!|session|[?]/i);
+    const first = keys[0]!;
+    const rest = Object.fromEntries(Object.entries(values).filter(([key]) => key !== first));
+    for (const bad of [
+      { ...args, ...rest }, { ...args, ...values, extra: 1 }, { ...args, ...values, limit: 1 }, { ...args, ...values, cursor: "x" },
+      { ...args, ...values, address: "A1" }, { ...args, ...values, formula: "=1+1" }, { ...args, ...values, values: [[1]] },
+      { ...args, ...values, sessionId: "cluster=A" }, { ...args, ...values, persistChanges: true },
+      { ...values, driveItemId: book }, { ...values, driveId: drive }, { ...args, ...values, driveItemId: "root:/Book.xlsx:" },
+      { ...args, ...values, driveItemId: book + "/workbook/functions/now" },
+      ...[null, true, "2", "=1+1", "A1", [1], { address: "A1" }, Infinity, -Infinity, NaN, 1e308, -1e308, undefined]
+        .map(value => ({ ...args, ...values, [first]: value })),
+    ]) assert.throws(() => read.plan(bad), { message: "invalid_arguments" }, name + " " + JSON.stringify(bad));
+    for (const edge of [1e307, -1e307, 0, -0.5]) {
+      assert.equal(read.plan({ ...args, ...values, [first]: edge }).body, JSON.stringify({ ...values, [first]: edge }));
+    }
+  }
+  assert.equal(calculations[names.indexOf("pmt")]!.plan({ ...args, type: 0, fv: 0, pv: 1000, nper: 12, rate: 0.05 }).body,
+    '{"rate":0.05,"nper":12,"pv":1000,"fv":0,"type":0}');
+  const result = calculations[0]!.plan({ ...args, number: -3.5 });
+  assert.deepEqual(result.project({ value: 3.5, error: null, "@odata.context": "hidden" }), { value: 3.5, error: null });
 });
 
 const oid = "11111111-2222-4333-8444-555555555555";
@@ -114,7 +193,7 @@ async function fixture(t: TestContext, driveType = "business", listed: Record<st
   t.after(() => db.close());
   const saved = new Map<string, string>();
   const calls: Request[] = [];
-  const all = [listDrives, rootChildren, ...reads];
+  const all = [listDrives, rootChildren, listWorksheets, listTables, listNames, ...calculations];
   const reader = new MailReader(() => ({
     async get(_, key) { return saved.get(key); },
     async put(_, value, _expires, verify) {
@@ -238,4 +317,88 @@ test("more rows than one page, a changed file, a malformed worksheet ID or a thr
   const sent = calls.length;
   await assert.rejects(run(), { code: "throttled" });
   assert.equal(calls.length, sent);
+});
+
+test("every calculator posts only its numbers inside one unsaved session on the checked file and returns one number", async t => {
+  const { reader, grant, calls, saved, around, refs } = await fixture(t);
+  for (const [index, read] of calculations.entries()) {
+    const name = names[index]!;
+    const values = Object.fromEntries(numericFunctions[name]!.map((key, position) => [key, position - 3.5]));
+    const from = calls.length;
+    around(() => Response.json({ "@odata.context": origin + "/v1.0/$metadata#workbookFunctionResult",
+      error: null, value: index + 0.25 }));
+    assert.deepEqual(await reader.read(grant, read.operation.op, { ...refs, ...values }),
+      { complete: true, items: [{ value: index + 0.25, error: null }] }, name);
+    assert.deepEqual(calls.slice(from).map(req => [req.method, req.url, req.headers.get("Workbook-Session-Id")]), [
+      ["GET", check, null], ["POST", origin + item + "/workbook/createSession", null],
+      ["POST", origin + item + "/workbook/functions/" + name, session],
+      ["POST", origin + item + "/workbook/closeSession", session], ["GET", check, null],
+    ]);
+    assert.equal(await calls[from + 1]?.text(), "{\"persistChanges\":false}");
+    assert.equal(await calls[from + 2]?.text(), JSON.stringify(values));
+    assert.equal(await calls[from + 3]?.text(), "");
+  }
+  assert.equal(calls.length, 2 + 116 * 5);
+  assert.ok(calls.every(req => !req.headers.has("Prefer") && req.redirect === "manual"));
+  assert.doesNotMatch([...saved.values()].join(), /opaque|c:\{1\}|Budget\.xlsx|01ROOT/);
+});
+
+test("a calculator needs its own right, a listed business .xlsx and typed references before any session opens", async t => {
+  const abs = calculations[names.indexOf("abs")]!;
+  const cos = calculations[names.indexOf("cos")]!;
+  const cases = [["personal", file], ["business", { ...file, name: "Budget.xlsm" }], ["business", { ...file, name: "Budget.csv",
+    file: { mimeType: "text/csv" } }]] as const;
+  for (const [type, listed] of cases) {
+    await t.test(type + " " + listed.name, async t => {
+      const { reader, grant, calls, refs } = await fixture(t, type, listed);
+      await assert.rejects(reader.read(grant, abs.operation.op, { ...refs, number: 1 }), { code: "invalid_arguments" });
+      assert.equal(calls.length, 2);
+    });
+  }
+  const { reader, grant, calls, refs } = await fixture(t);
+  const op = abs.operation.op;
+  for (const bad of [{ ...args, number: 1 }, { ...refs, driveItemId: book, number: 1 }, { ...refs, driveId: drive, number: 1 },
+    { ...refs, driveItemId: refs.driveId, number: 1 }, { ...refs }, { ...refs, number: "1" }, { ...refs, number: "=A1" },
+    { ...refs, number: 1, address: "A1" }, { ...refs, number: 1, sessionId: session }, { ...refs, number: 1e308 }]) {
+    await assert.rejects(reader.read(grant, op, bad), { code: "invalid_arguments" }, JSON.stringify(bad));
+  }
+  const files = [listDrives.right, rootChildren.right];
+  for (const rights of [files, [...files, ...reads.slice(0, 3).map(read => read.right)], [...files, cos.right], [abs.right]]) {
+    await assert.rejects(reader.read({ ...grant, rights }, op, { ...refs, number: 1 }), { code: "unavailable" });
+  }
+  await assert.rejects(reader.read(grant, op, { ...refs, number: 1 }, "x".repeat(43)), { code: "invalid_cursor" });
+  assert.equal(calls.length, 2);
+});
+
+test("a failed, oversized, continued, changed or throttled calculation returns no provider text and is never retried", async t => {
+  const { reader, grant, calls, around, refs } = await fixture(t);
+  const op = calculations[names.indexOf("abs")]!.operation.op;
+  const run = () => reader.read(grant, op, { ...refs, number: -1 });
+  const sent = (from: number, tail: string) => calls.slice(from).filter(req => req.url === origin + item + "/workbook/" + tail).length;
+  around(() => Response.json({ value: null, error: "#NUM! in Sheet1!$A$1" }));
+  assert.deepEqual(await run(), { complete: true, items: [{ value: null, error: "calculation_failed" }] });
+  let from = calls.length;
+  around(() => Response.json({ value: 1, error: null, "@odata.context": "x".repeat(4096) }));
+  await assert.rejects(run(), { code: "too_large" });
+  assert.deepEqual([sent(from, "createSession"), sent(from, "functions/abs"), sent(from, "closeSession")], [1, 1, 1]);
+  for (const fields of [{ "@odata.nextLink": origin + item + "/workbook/functions/abs?$skip=1" }, { value: "=1+1" }, { value: true },
+    { value: [[1]] }, { value: null }, { error: "failed" }, { error: {} }, { address: "Sheet1!A1" }, { formulas: [["=1"]] }]) {
+    from = calls.length;
+    around(() => Response.json({ value: 1, error: null, ...fields }));
+    await assert.rejects(run(), { code: "provider_error" }, JSON.stringify(fields));
+    assert.deepEqual([sent(from, "createSession"), sent(from, "functions/abs"), sent(from, "closeSession")], [1, 1, 1]);
+  }
+  for (const patch of [{ eTag: "\"{1},2\"" }, { cTag: "\"c:{1},2\"" }, { name: "Renamed.xlsx" }]) {
+    from = calls.length;
+    around(() => Response.json({ value: 1, error: null }), { ...meta, ...patch });
+    await assert.rejects(run(), { code: "provider_error" });
+    assert.equal(calls.length, from + 5);
+  }
+  from = calls.length;
+  around(() => new Response(null, { status: 429, headers: { "Retry-After": "1" } }));
+  await assert.rejects(run(), { code: "throttled" });
+  assert.equal(sent(from, "functions/abs"), 1);
+  const quiet = calls.length;
+  await assert.rejects(run(), { code: "throttled" });
+  assert.equal(calls.length, quiet);
 });
