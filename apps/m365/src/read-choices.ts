@@ -275,6 +275,22 @@ const individual = new Map<string, Topic>([
       ja: "チャットのトピック、種類と自分の一覧で非表示かどうかを確認します。メッセージ本文は取得しません。",
     },
   }],
+  ["sharepoint.sites.search", {
+    separate: true,
+    title: { en: "Search for sites", es: "Buscar sitios", ja: "サイトを検索" },
+    impact: {
+      es: "Buscar sitios de la organización por palabra clave. Antes de consultar listas o páginas, hay que verificar el sitio seleccionado.",
+      ja: "キーワードで組織内のサイトを検索します。リストやページを取得するには先に選択したサイトの確認が必要です。",
+    },
+  }],
+  ["sharepoint.items.title", {
+    separate: true,
+    title: { en: "Read an item title", es: "Leer título de un elemento", ja: "項目のタイトルを読む" },
+    impact: {
+      es: "Leer solo el campo de título de un elemento seleccionado de la lista, sin otros campos ni adjuntos.",
+      ja: "選択したリスト項目 1 件のタイトルだけを読み取ります。他のフィールドと添付ファイルは含みません。",
+    },
+  }],
   ["files.drive.root.search", {
     separate: true,
     title: { en: "Search drive files", es: "Buscar archivos de la unidad", ja: "ドライブ内のファイルを検索" },

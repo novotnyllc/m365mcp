@@ -43,6 +43,7 @@ const content = new Map<string, string[]>([
   ["teams.chatMessage", messageFields],
   ["teams.post", messageFields],
   ["teams.reply", messageFields],
+  ["sharepoint.items.title", ["fields.Title"]],
   ["onenote.text", ["text"]],
   ["onenote.sharedText", ["text"]],
   ["meetings.transcripts.content", ["text"]],

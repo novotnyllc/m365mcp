@@ -491,6 +491,22 @@ test("work profile browsing does not opt into personal phone numbers or email ad
   assert.throws(() => contentProjection("people.profile.names", '{"address":"string"}'), /Unreviewed/);
 });
 
+test("site search and a list item's title remain separate from structural reads", () => {
+  const [search, title] = pick("sharepoint.sites.search", "sharepoint.items.title");
+  const site = registered.filter(r => r.id.startsWith("sharepoint."));
+  const selected = site.filter(r => !r.readChoice.separate).map(r => r.id);
+  assert.ok(search.readChoice.separate && title.readChoice.separate && title.readChoice.content);
+  assert.ok(!select([search, title]).includes('value="sharepoint.items.title"'));
+  for (const language of ["en", "es", "ja"]) {
+    const html = select(site, { language, selected });
+    for (const right of [search, title]) {
+      assert.ok(html.includes(`value="${right.id}"`) && !html.includes(`value="${right.id}" checked`));
+      assert.ok(html.includes(describeChoice(right, language).description));
+    }
+    assert.match(describeChoice(title, language).description, /untrusted|confianza|信頼/);
+  }
+});
+
 test("site terminology requires both its own selection and a visible site lookup", () => {
   const terms = registered.filter(r => r.readChoice.topic === "sharepoint.taxonomy");
   assert.ok(terms.length >= 4 && terms.every(r => r.readChoice.separate && r.scopes.includes("TermStore.Read.All")));

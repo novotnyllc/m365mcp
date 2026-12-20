@@ -129,7 +129,7 @@ const reviewed = new Map([
   ["sharepoint.pages.verticalSection", "sharepoint.pages:1:oSpDtfizAd_TLd5aYxUM02ZyBZ0vUr0ZbKcO2s9gCTo"],
   ["sharepoint.sites.children", "sharepoint.sites:1:n3TWRs9xocQ5wQIw-bVsAcwCJf4jAZVvFxHobK3-GOY"],
   ["sharepoint.sites.followed", "sharepoint.sites:1:nUlATAiACDImOSEA4ejnCz1D-NowpWpyKuXBI1MAsMI"],
-  ["sharepoint.sites.get", "sharepoint.sites:1:1Td8Wah6W1jzQg9_MAxY37w09P3kho7O8y57PC0pC6s"],
+  // A site found by direct search is not a reviewed program source. Keep sites.get direct-only.
   ["sharepoint.sites.locale", "sharepoint.sites:1:-A5-2YBaU4vswyL-RJm_JFS5iYl5kUQ9ggXs2Ws4T5M"],
   ["sharepoint.sites.progress", "sharepoint.sites:1:oJQ7tB06t_UVU1WunK5119q_WpZ-r0Saf_tXD5VdPx0"],
   ["sharepoint.sites.root", "sharepoint.sites:1:r0plW6clsLUwPZM-W_pIUa0FjaeK7wXe6Vl4PVlCYYw"],

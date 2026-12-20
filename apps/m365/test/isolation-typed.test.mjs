@@ -17,8 +17,12 @@ const grant = { rights: [...direct, ...permissions] };
 const task = "tasks.todo.task";
 
 test("each topic needs its exact program opt-in, selected reads and reachable producers", () => {
-  assert.equal(selected.length, 190);
-  assert.equal(programSupported(extraReads.find(c => c.right.id === "files.drive.root.search")), false);
+  assert.equal(selected.length, 189);
+  const full = { rights: [...extraReads.map(c => c.right), ...permissions] };
+  for (const op of ["files.drive.root.search", "sharepoint.sites.search", "sharepoint.sites.get", "sharepoint.items.title"]) {
+    assert.equal(programSupported(extraReads.find(c => c.right.id === op)), false);
+    assert.equal(canProgramRead(full, op, selected, extraReads), false);
+  }
   const offline = evidenceReads.find(c => c.right.id === "files.textDownload");
   assert.ok(offline);
   assert.equal(extraReads.includes(offline), false);
