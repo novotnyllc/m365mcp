@@ -5,9 +5,9 @@ The Productivity Connector for Microsoft 365 accepts two pinned clients, Codex f
 Current evidence is limited to the following.
 
 - Codex CLI 0.179.0 passed a loopback routing check with two named entries, one URL and distinct synthetic bearer credentials.
-- On an earlier closed staging build that accepted Codex only, Codex CLI 0.179.0 signed in for one organization, returned a staging email marker and renewed its grant. In that stage a Scope Ferry grant limited to `Fixture.Read` was also renewed.
+- On an earlier closed, invitation-only build, Codex CLI 0.179.0 was used for one organization. The Productivity Connector grant was renewed, and a mail search for a randomized synthetic marker returned an empty result marked complete. No marker was returned, so this shows a completed search with no match and nothing about message content. A Scope Ferry grant limited to `Fixture.Read` was also renewed.
 
-That earlier build predates the two-client broker and the current mail contracts. Its results do not qualify the current build, Connection check, any other host or any other organization. Live OAuth on the current build and cross-tenant qualification are pending. Test each plugin, manual server, connector and host version separately. A successful login or a direct protocol test alone cannot establish which credential a host sends.
+That build is a predecessor of the current one. Its results do not qualify the current build, Connection check, any other host or any other organization. Live OAuth on the current build and cross-tenant qualification are pending. Test each plugin, manual server, connector and host version separately. A successful login or a direct protocol test alone cannot establish which credential a host sends.
 
 ## Public preflight
 
