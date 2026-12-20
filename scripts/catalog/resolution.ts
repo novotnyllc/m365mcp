@@ -1,10 +1,11 @@
+import { libraryPair, libraryRoot } from "./resolution-libraries.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isChangeContract } from "../../packages/graph/src/change.ts";
 import { isReadContract } from "../../packages/graph/src/contracts.ts";
 import { operations, rights } from "../../packages/graph/src/mail.ts";
 import { effectRights, removalRight } from "../../packages/graph/src/mail-effect-contracts.ts";
-import { workPlans } from "./provenance-self.ts";
+import { ownChats, workPlans } from "./provenance-self.ts";
 import { numericFunction } from "./provenance-functions.ts";
 import { membershipEvidence } from "./resolution-membership.ts";
 import { profilePair, profilePairs } from "./resolution-profile.ts";
@@ -306,7 +307,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     checkRoute(source, transport, workbookTemplate(transport, byId));
     const shared = sharedMailEvidence(transport, source, byId, id => members.get(id), pages);
     const membership = membershipEvidence(transport, source, byId, id => members.get(id), pages);
-    if (membership) helpers.set(source.id, membership);
+    if (membership?.length) helpers.set(source.id, [...new Set([...(helpers.get(source.id) ?? []), ...membership])]);
     const peer = peerEvidence(transport, source, byId, id => members.get(id), pages);
     if (peer) helpers.set(source.id, peer);
     if (shared) helpers.set(source.id, shared);
@@ -320,7 +321,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     }
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
-    assert(!anchors.has(source.id) || taskEdits.has(source.id) || documentSources.has(source.id) || source.id === stream ||
+    assert(!anchors.has(source.id) || source.id === libraryRoot || taskEdits.has(source.id) || documentSources.has(source.id) || source.id === stream ||
       source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id) ||
       profilePairs.has(source.id) || eventRolePairs.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
@@ -331,8 +332,10 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     assert(entry, "unregistered transport");
     validateCandidate(binding.source, proof, pages);
     if (proof.kind === "alias" && proof.target === "users" && entry.transport.target === "me") {
-      const row = workPlans.find(plan => proof.sourceId === proof.version + ":" + plan.user);
-      const canonical = byTopic.get("Calendar")?.find(candidate => candidate.sourceId === proof.version + ":" + row?.own);
+      const chats = proof.sourceId === proof.version + ":" + ownChats.user;
+      const topic = chats ? "Teams" : "Calendar";
+      const row = chats ? ownChats : workPlans.find(plan => proof.sourceId === proof.version + ":" + plan.user);
+      const canonical = byTopic.get(topic)?.find(candidate => candidate.sourceId === proof.version + ":" + row?.own);
       const { transport, anchor } = entry;
       const args = JSON.parse(transport.preconditions);
       assert(row && canonical && canonical.kind === (proof.version === "v1.0" ? "selected" : "alternate") &&
@@ -342,10 +345,16 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         proof.path === row.alias && transport.path === row.path && transport.operationId === row.own &&
         transport.version === "v1.0" && transport.method === "GET" && transport.effect === "read" &&
         !args.ids && !args.consumes && !proof.familyEffect && !proof.siblings && !proof.preflights &&
-        binding.group.topic === "Calendar" && binding.group.target === "specified user mailbox" &&
-        anchor.group.target === "signed-in mailbox" && binding.group.task === anchor.group.task &&
-        binding.group.effect === "read", "unverified signed-in work plan alias");
-      assert.deepEqual(args, row.authority === "calendar.work.occurrences"
+        binding.group.topic === topic && anchor.group.topic === topic &&
+        binding.group.target === (chats ? "selected user / chats" : "specified user mailbox") &&
+        anchor.group.target === (chats ? "signed-in user / chats" : "signed-in mailbox") && binding.group.task === anchor.group.task &&
+        binding.group.effect === "read", "unverified signed-in selector alias");
+      if (chats) {
+        assert(transport.paging === "page" && transport.scope === ownChats.scope);
+        assert.deepEqual(JSON.parse(transport.projection), { id: "teamsChatId", chatType: "string",
+          lastUpdatedDateTime: { nullable: "string" }, viewpoint: { isHidden: "boolean" } });
+        assert.deepEqual(args, { produces: { field: "id", kind: "teams.chat" }, skipSelect: true, pagingKey: "$skiptoken" });
+      } else assert.deepEqual(args, row.authority === "calendar.work.occurrences"
         ? { args: { startDateTime: "dateTime", endDateTime: "dateTime" }, calendarWindowDays: 31 } : {});
       compare(binding.source, { ...proof, target: "me" }, transport);
       return;
@@ -426,7 +435,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         if (proof.sourceId === stream) {
           assert(proof.kind === "selected" && JSON.parse(proof.preconditions).binary === "textRange",
             "expected text range primary");
-        } else if (proof.sourceId === directory) assert(proof.siblings.length <= 3);
+        } else if (proof.sourceId === directory || proof.sourceId === libraryRoot) assert(proof.siblings.length <= 3);
         else if (!document) assert(proof.siblings.length === 1, "expected exactly one sibling");
         for (const second of proof.siblings) {
           assert(second.sourceId === proof.sourceId && second.kind === proof.kind && !("siblings" in second) &&
@@ -439,6 +448,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             assert.deepEqual(JSON.parse(second.preconditions).consumes, JSON.parse(proof.preconditions).consumes,
               "different saved file producers");
             formats.add(format);
+          } else if (proof.sourceId === libraryRoot) {
+            libraryPair(proof, second);
           } else if (proof.sourceId === itemSource) {
             titlePair(proof, second);
           } else if (proof.sourceId === directory) {

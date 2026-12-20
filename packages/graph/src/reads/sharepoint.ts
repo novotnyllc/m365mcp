@@ -581,3 +581,76 @@ export const reads: readonly ReadContract[] = [
     terms: "term reuse pin relations término reutilizar anclar relaciones 用語 再利用 ピン留め 関係",
   }),
 ];
+
+// The group-scoped route accepts the set issued by the group listing. The
+// term comes from a separate, reverified set. Both references must resolve
+// to the same site and set IDs before Graph sees the four selectors.
+const inGroupTerm = {
+  args: { ...inSetGroup.args, termId: "guid" },
+  ids: { ...inSetGroup.ids, "term-id": "termId" },
+  consumes: { ...inSetGroup.consumes, termId: {
+    kind: "sharepoint.taxonomy.terms", from: ["sharepoint.taxonomy.terms"], parents: ["siteId", "setId"],
+  } },
+  example: { ...inSetGroup.example, termId: guid },
+} as const;
+const activity = {
+  documentation: "itemactivity-list", fields: { activityDateTime: "string" },
+  // Both references disallow query options. Bound the page locally.
+  skipSelect: true, skipTop: true,
+} as const;
+const siteStats = {
+  ...base, ...inSite, topic: "sharepoint.sites", paging: "single", documentation: "itemanalytics-get",
+  fields: {
+    access: { actionCount: "number", actorCount: "number" },
+    incompleteData: { optional: { nullable: { missingDataBeforeDateTime: text, wasThrottled: flag } } },
+  },
+} as const;
+
+export const pendingSiteReads: readonly ReadContract[] = [
+  defineRead({
+    ...taxonomy, ...inGroupTerm, op: "sharepoint.taxonomy.groupTerm",
+    path: group + "/sets/{set-id}/terms/{term-id}", operationId: "sites.termStore.groups.sets.GetTerms",
+    paging: "single", documentation: "termstore-term-get",
+    fields: { id: "guid", ...termSummary, createdDateTime: text },
+    label: { en: "Check a term within its group", es: "Consultar un término en su grupo", ja: "グループ内の用語を確認" },
+    description: "Check a term’s labels and dates in its original site, group and set. Use the set from the group listing.",
+    terms: "term group labels taxonomy grupo términos etiquetas taxonomía 用語 グループ ラベル 分類",
+  }),
+  defineRead({
+    ...items, ...inItem, op: "sharepoint.items.file", path: item + "/driveItem",
+    operationId: "sites.lists.items.GetDriveItem", documentation: "driveitem-get", paging: "single",
+    localItem: true, matchArgs: { "sharepointIds.listId": "listId", "sharepointIds.listItemId": "itemId" },
+    fields: { name: "string", size: "number", ...dates },
+    label: { en: "Check a library item’s file details", es: "Ver detalles del archivo de la biblioteca", ja: "ライブラリ項目のファイル情報を確認" },
+    description: "Read the name, size and dates of the selected library item without opening its contents or returning links.",
+    terms: "library file folder size dates biblioteca archivo carpeta tamaño fechas ライブラリ ファイル フォルダー サイズ 日付",
+  }),
+  defineRead({
+    ...lists, ...inList, ...activity, op: "sharepoint.lists.activity", path: list + "/activities",
+    operationId: "v1.0:api/itemactivity-list.md#GET /sites/{}/lists/{}/activities",
+    label: { en: "Check recent list activity times", es: "Ver horas de actividad reciente de la lista", ja: "リストの最近の活動時刻を確認" },
+    description: "Read recent activity times for a selected list or library without names or item contents.",
+    terms: "list library recent activity times lista biblioteca actividad reciente horas リスト ライブラリ 最近 アクティビティ 時刻",
+  }),
+  defineRead({
+    ...items, ...inItem, ...activity, op: "sharepoint.items.activity", path: item + "/activities",
+    operationId: "v1.0:api/itemactivity-list.md#GET /sites/{}/lists/{}/items/{}/activities",
+    label: { en: "Check recent item activity times", es: "Ver horas de actividad reciente del elemento", ja: "項目の最近の活動時刻を確認" },
+    description: "Read recent activity times for one item in a list or library without revealing who was involved.",
+    terms: "item recent activity times elemento actividad reciente horas 項目 最近 アクティビティ 時刻",
+  }),
+  defineRead({
+    ...siteStats, op: "sharepoint.sites.views", path: site + "/analytics/allTime",
+    operationId: "sites.analytics.GetAllTime",
+    label: { en: "Check total site views", es: "Ver visitas totales del sitio", ja: "サイトの累計閲覧数を確認" },
+    description: "Check total views, distinct viewer count and any data gaps for one site without viewer identities.",
+    terms: "site total views viewers analytics visitas totales sitio visitantes サイト 閲覧数 合計 分析",
+  }),
+  defineRead({
+    ...siteStats, op: "sharepoint.sites.weekViews", path: site + "/analytics/lastSevenDays",
+    operationId: "sites.analytics.GetLastSevenDays",
+    label: { en: "Check site views over seven days", es: "Ver visitas del sitio de los últimos siete días", ja: "サイトの過去7日間の閲覧数を確認" },
+    description: "Check views, distinct viewer count and any data gaps for the past seven days on one site.",
+    terms: "site week views analytics visitas sitio semana visitantes サイト 週間 閲覧数 分析",
+  }),
+];

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, documentationSource, families, type Source } from "../families.ts";
 import { reads } from "../../../packages/graph/src/reads/calendar.ts";
-import { calendarMemberLookup, sharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
+import { calendarMemberLookup, sharedCalendarReads, pendingSharedCalendarReads } from "../../../packages/graph/src/reads/calendar-shared.ts";
 import { resolveSources, trustedReads, verifyPrerequisites } from "../resolution.ts";
 import { area, resolutions } from "./calendar.ts";
 
@@ -107,9 +107,10 @@ test("only the work plan reads have a signed-in-user alias and the wire remains 
 });
 
 test("delegated primary calendar operations require the independent member lookup and both protected parents", () => {
-  const delegated = trustedReads(sharedCalendarReads);
-  assert.equal(delegated.length, 3);
-  verifyPrerequisites(trustedReads([calendarMemberLookup, ...sharedCalendarReads]));
+  const reviewed = [...sharedCalendarReads, ...pendingSharedCalendarReads];
+  const delegated = trustedReads(reviewed);
+  assert.equal(delegated.length, 5);
+  verifyPrerequisites(trustedReads([calendarMemberLookup, ...reviewed]));
   assert.throws(() => verifyPrerequisites(delegated));
   for (const read of delegated) {
     assert.equal(read.version, "v1.0");
@@ -132,7 +133,14 @@ test("delegated primary calendar operations require the independent member looku
       assert.equal(p.sharedHelpers[1].authority, "calendar.shared.primary");
       assert.equal(p.sharedHelpers[1].consumer, read.operationId);
     }
-    if (read.id === "calendar.shared.event") {
+    if (read.id === "calendar.shared.view" || read.id === "calendar.shared.instances") {
+      assert.equal(p.calendarWindowDays, 31);
+      assert.equal(p.args.startDateTime, "dateTime");
+      assert.equal(p.args.endDateTime, "dateTime");
+      assert.equal(p.produces, undefined);
+      assert.deepEqual(p.sharedSelect, read.id === "calendar.shared.instances" ? ["sensitivity", "seriesMasterId"] : ["sensitivity"]);
+    }
+    if (read.id === "calendar.shared.event" || read.id === "calendar.shared.instances") {
       assert.deepEqual(p.consumes.eventId.parents, ["userId", "calendarId"]);
       assert.deepEqual(p.consumes.eventId.from, ["calendar.shared.events"]);
     }

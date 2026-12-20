@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { calendarMemberLookup, sharedCalendarReads } from "../../packages/graph/src/reads/calendar-shared.ts";
+import { calendarMemberLookup, pendingSharedCalendarReads, sharedCalendarReads } from "../../packages/graph/src/reads/calendar-shared.ts";
 import { memberLookup, sharedPeopleReads } from "../../packages/graph/src/reads/people-shared.ts";
 import { directory, type sharedMailEvidence } from "./resolution-shared-mail.ts";
 
 const issuers = { people: memberLookup.transport, calendar: calendarMemberLookup.transport };
-const reviewed = new Map([memberLookup, calendarMemberLookup, ...sharedCalendarReads, ...sharedPeopleReads]
+const reviewed = new Map([memberLookup, calendarMemberLookup, ...sharedCalendarReads, ...pendingSharedCalendarReads, ...sharedPeopleReads]
   .map(({ transport }) => [transport.id, transport]));
 
 // Descriptor equality includes all protected inputs, outputs, projections, and
@@ -13,7 +13,7 @@ export const peerEvidence: typeof sharedMailEvidence = (t, source, registry, loo
   const p = JSON.parse(t.preconditions);
   const expected = reviewed.get(t.id);
   if (!expected) {
-    assert(!p.sharedMember && !p.sharedResource && !p.sharedHelpers &&
+    assert(!(t.scope === "Calendars.Read.Shared" && t.target === "users") && !p.sharedMember && !p.sharedResource && !p.sharedHelpers &&
       !source.id.startsWith("v1.0:concepts/outlook-get-shared-contacts-folders.md#"), "unexpected delegated request");
     return;
   }
@@ -33,6 +33,17 @@ export const peerEvidence: typeof sharedMailEvidence = (t, source, registry, loo
   }
   assert.deepEqual(registry.get(issuer.id), issuer, "missing delegated issuer");
   assert.deepEqual(p.consumes.userId, { kind: calendar ? "calendar.sharedPeer" : "people.member", from: [issuer.id] });
+  if (t.id === "calendar.shared.view" || t.id === "calendar.shared.instances") {
+    const instances = t.id === "calendar.shared.instances";
+    assert(t.version === "v1.0" && t.scope === "Calendars.Read.Shared" && t.paging === "page" &&
+      p.calendarWindowDays === 31 && !p.produces && !Object.hasOwn(JSON.parse(t.projection), "id"));
+    assert.deepEqual(p.sharedSelect, instances ? ["sensitivity", "seriesMasterId"] : ["sensitivity"]);
+    assert.deepEqual(p.consumes.calendarId, { kind: "calendar.sharedPrimary", from: ["calendar.shared.primary"], parents: ["userId"] });
+    if (instances) {
+      assert.deepEqual(registry.get("calendar.shared.events"), reviewed.get("calendar.shared.events"), "missing shared series issuer");
+      assert.deepEqual(p.consumes.eventId, { kind: "calendar.sharedEvent", from: ["calendar.shared.events"], parents: ["userId", "calendarId"] });
+    }
+  }
   const member = "v1.0:users.user.GetUser";
   const check = lookup(member);
   assert(check?.group.status === "review" && check.group.effect === "read" && check.source.kind === "operation" &&

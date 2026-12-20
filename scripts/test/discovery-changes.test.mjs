@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { extraChanges, extraReads } from "@m365mcp/graph/src/registry.ts";
 import { operations } from "@m365mcp/graph/src/catalog.ts";
+import { changes as meetingChanges } from "@m365mcp/graph/src/changes/meetings.ts";
+import { createWorkloadDiscovery, discoveryOption } from "../../apps/m365/src/discovery.ts";
 import { compileSelection } from "../../apps/m365/src/registration.ts";
 
 // Natural variants distinct from both catalog labels and the retrieval benchmark.
 const cases = [
+  ["excel.comments.create", "Post a comment on cell J12 in my Excel workbook", "Deja un comentario en la celda C8 de Excel", "ExcelのセルB2にコメントを付けて"],
+  ["excel.worksheets.add", "Add a blank tab to this Excel workbook", "Crea una hoja nueva en el libro de Excel", "Excelのブックに新しいシートを追加して"],
   ["files.text.createInRoot", "Make a plain text file at the top of OneDrive", "Crea un fichero de texto en la raíz de OneDrive", "OneDriveの最上位にテキストファイルを作って"],
   ["files.docx.createInRoot", "Create a Word document in my OneDrive root folder", "Prepara un documento Word en la carpeta raíz de OneDrive", "OneDriveのルートフォルダーにWord文書を作成して"],
   ["files.pptx.createInRoot", "Create one PowerPoint slide in the root of my drive", "Crea una diapositiva PowerPoint en la raíz de mi unidad", "ドライブの直下にPowerPointのスライドを作って"],
@@ -136,6 +140,13 @@ test("unsupported scopes, ambiguous targets and questions never trigger proposal
   const readOnly = { ...choices, rights: choices.rights.filter(r => r.effect === "read"),
     eligible: choices.eligible.map(r => r.effect === "read" ? r : { ...r, status: "off" }) };
   for (const task of [
+    "Create a summary of a standalone Teams meeting", "Create a reminder for my calendar appointment",
+    "Borra el recordatorio de esta cita en mi calendario", "予定表のイベントのリマインダーを削除して",
+    "Create a Teams meeting", "Invite Pat to a standalone online meeting", "Post a standalone Teams meeting link to the chat",
+    "Create a recurring standalone online meeting", "Set up a standalone Teams meeting on the shared calendar",
+    "Can I create a standalone Teams meeting?", "Delete a standalone online meeting", "Reschedule my standalone Teams meeting",
+    "Crea una reunión de Teams con invitados", "Cancela la reunión independiente de Teams",
+    "オンライン会議を作って全員を招待して", "単独のTeams会議を延期して", "Teamsの独立した会議を作成できますか？",
     "Add a comment in Excel", "Create a new workbook with a sheet in Excel", "Add a tab to Teams",
     "Comment on cells B2:B9 in Excel", "Add a chart to this worksheet in Excel", "Add a comment on Excel B2 mentioning Lee",
     "Add a button to this Excel cell with a comment", "Add a worksheet and insert a chart into the Excel workbook",
@@ -230,5 +241,43 @@ test("a missing specific read does not prompt consent to a different disabled ri
       ...current, rights: [], eligible: current.eligible.map(r => ({ ...r, status: "off" })),
     }, { task }, {}).catch(e => { assert.equal(e.code, "unavailable"); return ""; });
     assert.doesNotMatch(result, / off\n|reconnect/, task);
+  }
+});
+
+// Exercise the compiled candidate in isolation. This fixture neither adds
+// the right to the registered catalog nor assumes the right is available.
+test("standalone creation keeps its own ID and cannot become an invitation", async () => {
+  const op = "meetings.online.create";
+  const meeting = meetingChanges.find(c => c.operation.op === op);
+  const invitation = extraChanges.find(c => c.operation.op === "calendar.invite");
+  const calendar = extraReads.find(c => c.operation.op === "calendar.personal.default");
+  const { discover } = createWorkloadDiscovery([meeting, invitation, calendar].map(c => discoveryOption(c)));
+  for (const [locale, task] of [
+    ["en", "Set up a standalone Teams meeting for Thursday"],
+    ["es", "Crea una reunión independiente de Teams para el viernes"],
+    ["ja", "Teamsで単独のオンライン会議を作って"],
+  ]) {
+    for (const mode of ["on", "off", "hidden"]) {
+      const current = {
+        ...grant(),
+        rights: [calendar.right, invitation.right, ...(mode === "on" ? [meeting.right] : [])],
+        eligible: [{ ...calendar.right, status: "on" }, { ...invitation.right, status: "on" },
+          ...(mode === "hidden" ? [] : [{ ...meeting.right, status: mode }])],
+      };
+      const request = query => discover(current, { ...query, locale }, {});
+      assert.ok((await request({ op: invitation.operation.op })).includes(invitation.operation.signature));
+      const result = await request({ task }).catch(e => { assert.equal(e.code, "unavailable"); return ""; });
+      assert.doesNotMatch(result, /calendar\.invite/);
+      if (mode === "on") {
+        assert.ok(result.split("\n")[1].startsWith(op + "("));
+        assert.ok((await request({ op })).includes(meeting.operation.signature));
+        assert.ok((await request({ task: op })).includes(meeting.operation.signature));
+      } else {
+        assert.doesNotMatch(result, /intentId|approvalUrl/);
+        if (mode === "off") assert.ok(result.split("\n")[1].endsWith(" off") && result.includes(op));
+        else assert.equal(result, "");
+        await assert.rejects(request({ op }), { code: "unavailable" });
+      }
+    }
   }
 });

@@ -1,11 +1,11 @@
-import { clientName } from './clients.ts';
+import { clientName as codex, checkName, type ClientName } from './clients.ts';
 
 export function localeFor(language?: string | null) {
   const primary = language?.split(/[-,;]/)[0]?.trim().toLowerCase();
   return primary === 'es' || primary === 'ja' ? primary : 'en';
 }
 
-const en = {
+const en = (clientName: ClientName) => ({
   appearance: 'Appearance', system: 'System', light: 'Light', dark: 'Dark', step: 'Step',
   edit: 'Edit choices', cancel: 'Cancel', signin: 'Sign in with Microsoft',
   checkAccount: `Can’t verify the account? Cancel and start again in ${clientName} to choose the right one.`,
@@ -52,12 +52,12 @@ const en = {
   invalidHelp: 'The request may have expired, been used already or no longer match your account.',
   outageHelp: 'We couldn’t verify the result. Close this window and return to your client.',
   removalReminder: 'If you confirmed any removals, they still apply even if the replacement failed.',
-  recovery: `For sign-in, start again in ${clientName}. For a change, check the receipt before taking any further action.`,
-};
+  recovery: `For sign-in, start again in your client. For a change, check the receipt before taking any further action.`,
+});
 
-export type Messages = typeof en;
+export type Messages = ReturnType<typeof en>;
 
-const es: Messages = {
+const es = (clientName: ClientName): Messages => ({
   appearance: 'Apariencia', system: 'Sistema', light: 'Claro', dark: 'Oscuro', step: 'Paso',
   edit: 'Editar selección', cancel: 'Cancelar', signin: 'Iniciar sesión con Microsoft',
   checkAccount: `¿No reconoces la cuenta? Cancela y vuelve a empezar en ${clientName} para elegir la correcta.`,
@@ -103,10 +103,10 @@ const es: Messages = {
   invalidHelp: 'La solicitud puede haber caducado, haberse usado ya o no corresponder a tu cuenta.',
   outageHelp: 'No pudimos verificar el resultado. Cierra esta ventana y vuelve a tu cliente.',
   removalReminder: 'Si confirmaste la eliminación de algún permiso, seguirá eliminado aunque haya fallado la sustitución de la conexión.',
-  recovery: `Para iniciar sesión, vuelve a empezar en ${clientName}. Si solicitaste un cambio, comprueba el recibo antes de continuar.`,
-};
+  recovery: `Para iniciar sesión, vuelve a empezar en tu cliente. Si solicitaste un cambio, comprueba el recibo antes de continuar.`,
+});
 
-const ja: Messages = {
+const ja = (clientName: ClientName): Messages => ({
   appearance: '外観', system: 'システム', light: 'ライト', dark: 'ダーク', step: 'ステップ',
   edit: '選択を編集', cancel: 'キャンセル', signin: 'Microsoft でサインイン',
   checkAccount: `アカウントを確認できない場合はキャンセルし、${clientName} からやり直して正しいアカウントを選んでください。`,
@@ -152,7 +152,12 @@ const ja: Messages = {
   invalidHelp: '要求が期限切れ、使用済み、またはアカウントと一致しない可能性があります。',
   outageHelp: '結果を確認できませんでした。このウィンドウを閉じてクライアントに戻ってください。',
   removalReminder: 'アクセス権の削除を確定した場合、接続の置き換えに失敗しても、その権限は削除されたままです。',
-  recovery: `サインインは ${clientName} からやり直してください。変更を要求した場合は、次の操作に進む前に処理結果を確認してください。`,
-};
+  recovery: `サインインはクライアントからやり直してください。変更を要求した場合は、次の操作に進む前に処理結果を確認してください。`,
+});
 
-export const messages = (language?: string | null) => ({ en, es, ja })[localeFor(language)];
+function copy(name: ClientName) {
+  return { en: en(name), es: es(name), ja: ja(name) };
+}
+
+const catalogs = { [codex]: copy(codex), [checkName]: copy(checkName) };
+export const messages = (language?: string | null, name: ClientName = codex) => catalogs[name][localeFor(language)];

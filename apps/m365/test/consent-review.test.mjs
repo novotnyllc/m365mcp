@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fixture as brokerFixture } from "@m365mcp/broker/test/flow.mjs";
+import { fixture as brokerFixture, issuer } from "@m365mcp/broker/test/flow.mjs";
 import { baseScopes, delegatedScopes, rights } from "@m365mcp/graph/src/catalog.ts";
 import { release } from "../src/release-selection.ts";
 import { acceptedSummary, choiceAssets, describeChoice, groupChoice, renderChoices, review, startSummary, subtitle } from "../src/consent.ts";
@@ -180,3 +180,27 @@ for (const [locale, cue, effect] of [
     }
   });
 }
+
+test("The operator client alone is named in localized consent, even with no display email", async t => {
+  const f = fixture(t);
+  for (const [language, profile] of [
+    ["en", "Connection check can see your results and account ID"],
+    ["es", "Connection check puede ver los resultados y el identificador de tu cuenta"],
+    ["ja", "Connection check は、結果とアカウント ID"],
+  ]) {
+    const headers = { "Accept-Language": language };
+    const start = await f.start({ client_id: issuer + "/clients/connection-check.json" });
+    const login = await f.consent(start);
+    const callback = f.callback(login);
+    callback.headers.set("Accept-Language", language);
+    const picker = await f.broker.fetch(callback);
+    const review = await f.consent(picker, ["mail.read", "mail.send"], "allow", headers);
+    const edited = await f.consent(review, [], "edit", headers);
+    for (const page of [picker, review, edited]) {
+      const html = await page.clone().text();
+      assert.equal(page.status, 200);
+      assert.ok(html.includes(profile));
+      assert.doesNotMatch(html, /Codex|chatgpt\.com|its model|su modelo|そのモデル/);
+    }
+  }
+});

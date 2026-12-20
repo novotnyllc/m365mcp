@@ -5,7 +5,7 @@ import { verifyRoutes } from "./eligibility-routes.ts";
 
 // Restrict only the named relationship. Neither the containing resource nor
 // an ordinary chat or channel with the same terminal property inherits it.
-type Restriction = "targetedReplies" | "preview" | "generalTags" | "personalBundle";
+type Restriction = "targetedReplies" | "preview" | "generalTags" | "personalBundle" | "goalTask";
 const rules = new Map<string, { restriction: Restriction; parent: string; target?: string }>();
 const routes = new Map<string, string>();
 function add(restriction: Restriction, version: string, path: string, verbs: string, parent: string, target?: string) {
@@ -53,19 +53,32 @@ for (const team of ["/teams/{team-id}", "/groups/{group-id}/team",
   const tag = collection("generalTags", "beta", team + "/primaryChannel/tags", "channel", "teamworkChannelTag");
   collection("generalTags", "beta", tag + "/members", "teamworkChannelTag", "teamworkTagMember");
 }
-verifyRoutes(routes, "bada45d8444ac2dedb5e576b3370f16710ff56af9d0be49f429a0a51bf333cbb");
+// The unsupported navigation directly addresses a task. A count does not
+// return task data, so leave the separate $count request for review.
+add("goalTask", "beta", "/planner/goals/{plannerGoal-id}/tasks/{plannerTask-id}", "GET", "plannerGoal", "plannerTask");
+verifyRoutes(routes, "655255302d7fff56ba77fbf68aa1e867613bc1dcf3382c47ac8338a50f84db4f");
 
 export function restrictedNavigation(row: Source, input: Evidence, documented: ReadonlySet<string>) {
   if (row.kind !== "operation" || row.documentation.length || row.scopes.length ||
       !input.models || !input.resourcePages || !input.apiRequests) return;
   const rule = rules.get(row.version + " " + row.method + " " + row.path);
-  if (!rule || row.topic !== (rule.restriction === "personalBundle" ? "Files" : "Teams") ||
+  if (!rule) return;
+  const topic = rule.restriction === "personalBundle" ? "Files" : rule.restriction === "goalTask" ? "Tasks" : "Teams";
+  if (row.topic !== topic ||
       documented.has(requestKey(row.version, row.method + " " + row.path))) return;
   const model = input.models.get(row.id);
   assert(model?.parent === "microsoft.graph." + rule.parent &&
     model.target === (rule.target && "microsoft.graph." + rule.target), "review navigation models " + row.id);
   const { resource, api, deniedApi, exclusion } = platformEvidence(input, row);
   switch (rule.restriction) {
+    case "goalTask":
+      if (row.id !== "beta:planner.goals.GetTasks") return;
+      resource("plannergoal", "The tasks associated with the goal. This relationship doesn't support direct retrieval or `$expand`.",
+        "To identify the goals associated with a task, read the **goalIds** property of the [plannerTask]");
+      resource("plannertask", "|goalIds|String collection|Read-only. The IDs of the goals associated with the task.");
+      api("plannergoal-get", "GET /planner/goals/{}", ["Tasks.Read", "Tasks.ReadWrite"]);
+      api("plannertask-get", "GET /planner/tasks/{}", ["Group.Read.All", "Group.ReadWrite.All", "Tasks.Read", "Tasks.ReadWrite"]);
+      return exclusion("Planner prohibits direct retrieval through goal.tasks. Task goal IDs are a separate property of the task.");
     case "personalBundle":
       resource("drive", "Collection of [bundles][bundle] (albums and multi-select-shared sets of items). Only in personal OneDrive.");
       resource("bundle", "The `bundles` collection on a [drive][] is of type [driveItem][], not `bundle`.");

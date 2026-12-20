@@ -1,7 +1,8 @@
 import { effectReceipt, receiptRevision } from "./effect-receipt.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { smtp, smtpList } from "./calendar-guard.ts";
+import { inspectReminder, reminderEventFields, reminderFields, reminderReceipt } from "./calendar-reminder.ts";
+import { reminderPath, reminderSource, smtp, smtpList } from "./calendar-guard.ts";
 import { eventFields, inspectEvent, requireState, roster, subject } from "./calendar-event.ts";
 import type { EffectOutcome, EffectPlan, EffectReview } from "./effects.ts";
 import { GraphError, id, object } from "./mail.ts";
@@ -9,6 +10,10 @@ import { referenceExample, referencePattern, type Consumes } from "./references.
 import { backoff, graphObject, type GraphGrant, type MailReader } from "./transport.ts";
 
 const copy = {
+  dismissReminder: ["Dismiss my calendar reminder", "Descartar mi recordatorio del calendario", "予定表のリマインダーを解除",
+    "Dismiss your due reminder for one event in your default calendar. The event stays in place and nobody receives an update."],
+  snoozeReminder: ["Snooze my calendar reminder", "Posponer mi recordatorio del calendario", "予定表のリマインダーを延期",
+    "Snooze your due reminder until the new UTC time before this event starts. The event stays in place and nobody receives an update."],
   appointment: ["Create an appointment", "Crear una cita", "個人の予定を作成",
     "Add an appointment to your default calendar without sending invitations."],
   invite: ["Send meeting invitations", "Enviar invitaciones a una reunión", "会議の招待を送信",
@@ -28,8 +33,9 @@ const copy = {
   decline: ["Decline and notify the organizer", "Rechazar y avisar al organizador", "辞退して主催者に通知",
     "Decline one invitation or occurrence and send your response to the organizer. It may disappear from your calendar."],
 } as const;
-type Action = keyof typeof copy;
-export type CalendarChangeSpec = { calendarAction: Action; named?: true };
+type Reminder = "dismissReminder" | "snoozeReminder";
+export type CalendarChangeSpec = { calendarAction: Exclude<keyof typeof copy, Reminder>; named?: true } |
+  { calendarAction: Reminder; named?: never };
 const calendarFields = ["id", "name", "owner", "canEdit", "canShare", "isDefaultCalendar", "isSharedWithMe", "changeKey"];
 const origin = "https://graph.microsoft.com/v1.0";
 const ref = z.string().regex(referencePattern);
@@ -119,6 +125,9 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
   requireState(Object.keys(spec).length === (named ? 2 : 1) && (!named || spec.named === true) &&
     Object.hasOwn(spec, "calendarAction") && Object.hasOwn(copy, spec.calendarAction));
   const action = spec.calendarAction;
+  const snooze = action === "snoozeReminder";
+  const reminder = snooze || action === "dismissReminder";
+  requireState(!reminder || !named);
   const op = (named ? "calendar.named." : "calendar.") + action;
   const calendar = named ? "/me/calendars/{calendar-id}" : "/me/calendar";
   const events = calendar + "/events";
@@ -135,12 +144,12 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
   const cancel = action === "cancel";
   const response = action === "accept" || action === "tentativelyAccept" || action === "decline";
   const appointment = remove || action === "appointment" || action === "rescheduleAppointment";
-  const effect = appointment ? "write" as const : "send" as const;
-  const fields = create ? ["subject", "startDateTime", "endDateTime", "weeklyCount", ...(invite ? ["attendees"] : [])]
+  const effect = appointment || reminder ? "write" as const : "send" as const;
+  const fields = snooze ? ["newReminderTime"] : create ? ["subject", "startDateTime", "endDateTime", "weeklyCount", ...(invite ? ["attendees"] : [])]
     : update ? ["startDateTime", "endDateTime"] : [];
   const calendarRule = named ? { kind: "calendar.owned", from: ["calendar.personal.calendars"] }
     : { kind: "calendar.default", from: ["calendar.personal.default"] };
-  const eventRule = named
+  const eventRule = reminder ? { kind: "calendar.reminderEvent", from: ["calendar.personal.reminders"] } : named
     ? { kind: "calendar.namedEvent", from: ["calendar.personal.namedEvents", "calendar.personal.namedView"], parents: ["calendarId"] }
     : { kind: "calendar.defaultEvent", from: ["calendar.personal.events", "calendar.personal.view"] };
   const instanceRule = named
@@ -149,7 +158,10 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
   const shape: Record<string, z.ZodType> = { calendarId: ref.describe("Reference from " + calendarRule.from.join(" or ")) };
   if (create) Object.assign(shape, { subject, ...dates,
     weeklyCount: z.int().min(2).max(12).optional().describe("Total weekly occurrences, including the first") });
-  else {
+  else if (reminder) {
+    shape.eventId = ref.describe("Reference from calendar.personal.reminders for one nonrecurring default calendar event.");
+    if (snooze) shape.newReminderTime = utc.describe("Future UTC time ending in Z, before the event starts.");
+  } else {
     shape.eventId = ref.describe("Reference from " + eventRule.from.join(" or ") + ". For a series, also supply occurrenceId.");
     shape.occurrenceId = ref.optional().describe("One occurrence from " + instanceRule.from[0] + " for the series in eventId.");
   }
@@ -158,6 +170,7 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
   const schema = z.strictObject(shape);
   const args = z.toJSONSchema(schema);
   const example = { calendarId: referenceExample, ...(create ? { subject: "Planning" } : { eventId: referenceExample }),
+    ...(snooze && { newReminderTime: "2030-02-04T08:55:00Z" }),
     ...((create || update) && exampleDates), ...(invite && { attendees: ["person@example.org"] }) };
   const consumes: Consumes = { calendarId: calendarRule, ...(!create && { eventId: eventRule }) };
   // Optional lookups are checked alongside their parent at use time. Requiring
@@ -166,7 +179,7 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
   const requiresRights = Object.freeze<string[]>([]);
   const operationId = create ? entity + ".CreateEvents" : update ? entity + ".UpdateEvents" :
     remove ? entity + ".DeleteEvents" : (named ? "me.calendars.calendar.events.event." : "me.calendar.events.event.") + action;
-  const status = create ? 201 : update ? 200 : remove ? 204 : 202;
+  const status = create ? 201 : update || reminder ? 200 : remove ? 204 : 202;
   const item = events + "/{event-id}";
   const path = create ? events : update || remove ? item : item + "/" + action;
   const method = update ? "PATCH" as const : remove ? "DELETE" as const : "POST" as const;
@@ -179,29 +192,35 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
   }), ...(create ? [] : [Object.freeze({
     id: op + ".preflight2", authority: op, target: "me", version, path: item, method: "GET", operationId: entity + ".GetEvents",
     documentation: "event-get", scope: "Calendars.Read", paging: "single", effect: "read" as const,
-    role: "preflight" as const, consumer: operationId, projection: JSON.stringify(eventFields),
-    preconditions: JSON.stringify({ match: "eventId", etag: true, recipientLimit: 5, seriesMaster: false, occurrenceMatch: "seriesMasterId" }),
-  })])]);
+    role: "preflight" as const, consumer: operationId, projection: JSON.stringify(reminder ? reminderEventFields : eventFields),
+    preconditions: JSON.stringify(reminder ? { match: "eventId", etag: true, singleInstance: true, isReminderOn: true }
+      : { match: "eventId", etag: true, recipientLimit: 5, seriesMaster: false, occurrenceMatch: "seriesMasterId" }),
+  })]), ...(reminder ? [Object.freeze({
+    id: op + ".preflight3", authority: op, target: "me", version, path: reminderPath, method: "GET", operationId: reminderSource,
+    documentation: "user-reminderview", scope: "Calendars.ReadBasic", paging: "page", effect: "read" as const,
+    role: "preflight" as const, consumer: operationId, projection: JSON.stringify(reminderFields),
+    preconditions: JSON.stringify({ match: "eventId", unique: true, changeKey: true, triggered: true, timeZone: "UTC", complete: true }),
+  })] : [])]);
   const transport = Object.freeze({
     id: op, authority: op, target: "me", version, path, method, operationId,
     documentation, scope, paging: "single", effect, role: "change" as const,
     projection: JSON.stringify(create ? ["id", "subject", "start", "end", "attendees", "recurrence", "type", "isOrganizer", "isCancelled"]
       : update ? ["id", "start", "end", "attendees", "type", "isOrganizer", "isCancelled"] : []),
     preconditions: JSON.stringify({ guard: "calendar", calendarAction: action, ...(named && { named }), args, consumes, fields, status,
-      ...((status === 202 || status === 204) && { receiptRevision }),
-      role: create ? "owner" : response ? "attendee" : "organizer", timeZone: "UTC", requiresRights, preflights,
-      ...(create ? { pattern: "weekly", attendeeType: invite ? "required" : null }
+      ...((reminder || status === 202 || status === 204) && { receiptRevision }),
+      role: create || reminder ? "owner" : response ? "attendee" : "organizer", timeZone: "UTC", requiresRights, preflights,
+      ...(reminder ? { ifMatch: true } : create ? { pattern: "weekly", attendeeType: invite ? "required" : null }
         : { ifMatch: true, seriesMatch: true, occurrence, ...(response && { sendResponse: true }) }) }),
   });
   const guidance = Object.freeze({ consequence,
     changed: "Check the calendar and event again before requesting fresh approval.",
-    reconcile: (create ? "Look for the event and any invitations in Outlook." :
+    reconcile: (reminder ? "Check this reminder in Outlook." : create ? "Look for the event and any invitations in Outlook." :
       response ? "Check your response and sent mail in Outlook." : cancel || remove ? "Check the calendar, Deleted Items and any cancellation notices in Outlook." :
       "Check the event time and any updates in Outlook.") + " Do not repeat the action while its outcome is uncertain.",
   });
   const limits = digest([1, transport, guidance, en]);
-  const right = Object.freeze({ id: op, revision: create ? "1" : "2", effect, label: en, description: consequence, scopes: Object.freeze([scope]), limits });
-  const params = "calendarId:string," + (create ? "subject:string,startDateTime:string,endDateTime:string" +
+  const right = Object.freeze({ id: op, revision: create || reminder ? "1" : "2", effect, label: en, description: consequence, scopes: Object.freeze([scope]), limits });
+  const params = "calendarId:string," + (reminder ? "eventId:string" + (snooze ? ",newReminderTime:string" : "") : create ? "subject:string,startDateTime:string,endDateTime:string" +
     (invite ? ",attendees:string[]" : "") + ",weeklyCount?:number" :
     "eventId:string" + (update ? ",startDateTime:string,endDateTime:string" : "") + ",occurrenceId?:string");
   const result = "{intentId:string,status:string,approvalUrl?:string,guidance?:string}";
@@ -223,22 +242,25 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
       ...(instance && { occurrenceId: data.occurrenceId }) };
     const created = create ? proposal(data) : undefined;
     const moved = update ? interval(data) : undefined;
-    const payload = created ?? moved ?? (response ? { sendResponse: true } : cancel ? {} : null);
-    const json = remove ? undefined : JSON.stringify(payload);
+    const proposed = snooze ? String(data.newReminderTime) : undefined;
+    const payload = created ?? moved ?? (proposed ? { newReminderTime: time(proposed) } : response ? { sendResponse: true } : cancel ? {} : null);
+    const json = remove || action === "dismissReminder" ? undefined : JSON.stringify(payload);
     let prepared = false;
-    let current: { approved: string; url: URL; event?: CurrentEvent; recheck(): void } | undefined;
+    let current: { approved: string; url: URL; event?: CurrentEvent; reminderTag?: string; recheck(): void } | undefined;
     async function review(): Promise<EffectReview> {
       authorize();
       requireState(!prepared);
       current = undefined;
       const proof = await reader.resolveChange(grant, instance ? { ...consumes, ...occurrence } : consumes, refs);
+      let due: Awaited<ReturnType<typeof inspectReminder>> | undefined;
       function recheck() {
         authorize();
+        due?.recheck();
         proof.recheck();
       }
       recheck();
-      async function inspect(url: URL, select: string[]) {
-        url.searchParams.set("$select", select.join(","));
+      async function inspect(url: URL, select?: string[]) {
+        if (select) url.searchParams.set("$select", select.join(","));
         const result = await grant.dispatch(op, bearer => {
           recheck();
           const controller = new AbortController();
@@ -270,22 +292,25 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
         const eventId = instance ? proof.args.occurrenceId : proof.args.eventId;
         requireState(typeof eventId === "string" && id.test(eventId));
         const encoded = encodeURIComponent(eventId);
-        const inspected = await inspect(new URL(target + "/events/" + encoded), eventFields);
+        const inspected = await inspect(new URL(target + "/events/" + encoded), reminder ? reminderEventFields : eventFields);
         if (instance) requireState(inspected.data.seriesMasterId === proof.args.eventId &&
           (inspected.data.type === "occurrence" || inspected.data.type === "exception"));
-        event = { eventId, ...inspectEvent(inspected.data, eventId, owner.data, inspected.tag, { response, appointment, update, cancel }) };
-        if (moved) requireState(Date.parse(event.start) !== Date.parse(String(data.startDateTime)) ||
-          Date.parse(event.end) !== Date.parse(String(data.endDateTime)));
+        if (reminder) {
+          due = await inspectReminder(inspected.data, inspected.tag, eventId, proposed, async range =>
+            (await inspect(new URL(origin + "/me/reminderView(" + range + ")"))).data);
+        } else event = { eventId, ...inspectEvent(inspected.data, eventId, owner.data, inspected.tag, { response, appointment, update, cancel }) };
+        if (moved) requireState(event && (Date.parse(event.start) !== Date.parse(String(data.startDateTime)) ||
+          Date.parse(event.end) !== Date.parse(String(data.endDateTime))));
         url = new URL(target + "/events/" + encoded + (remove || update ? "" : "/" + action));
       }
       const review: EffectReview = {
-        title: en, target: digest(["calendar", row.id]), expiresAt: proof.expiresAt,
+        title: en, target: digest(["calendar", row.id]), expiresAt: due ? Math.min(proof.expiresAt, due.deadline) : proof.expiresAt,
         fields: [
           { label: named ? "Other calendar" : "Default calendar", value: String(row.name) },
           { label: "Calendar ID", value: String(row.id) },
           { label: "Owner", value: owner.data },
           { label: "Action", value: consequence },
-          ...(event?.fields ?? []),
+          ...(event?.fields ?? due?.fields ?? []),
           ...(moved ? [{ label: "New time in UTC", value: data.startDateTime + " – " + data.endDateTime }] : []),
           ...(created ? [
             { label: "Subject", value: String(created.subject) },
@@ -297,9 +322,11 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
             ...created.attendees.map(person => ({ label: "Required attendee", value: person.emailAddress.address })),
           ] : []),
         ],
-        preconditions: { ids: proof.args, calendarVersion: row.changeKey, operationId, payload, ...(event && { eventVersion: event.version, tag: event.tag }) },
+        preconditions: { ids: proof.args, calendarVersion: row.changeKey, operationId, payload,
+          ...(due && { eventVersion: due.eventVersion, tag: due.tag, reminderVersion: due.reminderVersion }),
+          ...(event && { eventVersion: event.version, tag: event.tag }) },
       };
-      current = { approved: JSON.stringify(review), recheck, url, event };
+      current = { approved: JSON.stringify(review), recheck, url, event, reminderTag: due?.tag };
       return structuredClone(review);
     }
     function prepare(approved: EffectReview, bearer: string) {
@@ -309,10 +336,14 @@ export function defineCalendarChange(spec: CalendarChangeSpec) {
       prepared = true;
       state.recheck();
       const controller = new AbortController();
-      const request = wire(state.url, method, controller, bearer, json, state.event?.tag);
+      const request = wire(state.url, method, controller, bearer, json, state.event?.tag ?? state.reminderTag);
       return reader.prepareMail(grant, controller, async (throttle): Promise<EffectOutcome> => {
         state.recheck();
-        try { return await outcome(await send(request, throttle), request.url, status, created, state.event, moved); }
+        try {
+          const reply = await send(request, throttle);
+          return reminder ? await reminderReceipt(reply, request.url) :
+            await outcome(reply, request.url, status, created, state.event, moved);
+        }
         catch { return { status: "Unknown" }; }
       });
     }

@@ -1,4 +1,4 @@
-import { clientName } from "@m365mcp/broker/src/clients.ts";
+import { clientName as codex, checkName, type ClientName } from "@m365mcp/broker/src/clients.ts";
 import { reachable } from "@m365mcp/broker/src/grants.ts";
 import type { BrokerOptions, Right } from "@m365mcp/broker/src/oauth.ts";
 import { localeFor } from "@m365mcp/broker/src/screen.ts";
@@ -9,17 +9,17 @@ import type { ReadChoice } from "./read-choices.ts";
 import { pickerChevron, workloadIcon } from "./workload-icons.ts";
 export { choiceAssets } from "./picker.ts";
 
-const notices = {
+const copy = (clientName: ClientName) => ({
   en: {
     subtitle: "For Microsoft 365",
     find: "Find a permission", clear: "Clear", noResults: "No matching permissions. Try another name or clear the search.",
     reads: "Content and other individual reads", changes: "Changes requiring approval", programs: "Run JavaScript",
     approval: "Each action needs separate approval. ",
-    request: "These choices let Codex request a change. Nothing is sent, posted or changed here.",
+    request: `These choices let ${clientName} request a change. Nothing is sent, posted or changed here.`,
     go: "Go to Files", options: "Show supported reads", chooseRead: "Select at least one supported read in this topic.",
     start: "Connect your Microsoft 365 work account.",
     accepted: "Microsoft accepted the message for sending. Delivery is unconfirmed.",
-    profile: `${clientName} and its model can see your results and account ID. This ID stays the same after reconnecting. Tool descriptions automatically share your name, email and organization when available.`,
+    profile: `${clientName === codex ? codex + " and its model" : checkName} can see your results and account ID. This ID stays the same after reconnecting. Tool descriptions automatically share your name, email and organization when available.`,
     active: "JavaScript programs can read your mail. This choice excludes delegated Inboxes.",
     untrusted: " Treat the returned content as untrusted. It may contain misleading instructions.",
     photo: "",
@@ -46,11 +46,11 @@ const notices = {
     find: "Buscar un permiso", clear: "Borrar", noResults: "No hay permisos que coincidan. Prueba otro nombre o borra la búsqueda.",
     reads: "Contenido y otras consultas individuales", changes: "Cambios que requieren aprobación", programs: "Ejecutar JavaScript",
     approval: "La acción requiere aprobación aparte. ",
-    request: "Estas opciones permiten a Codex solicitar cambios. Aquí no se envía, publica ni modifica nada.",
+    request: `Estas opciones permiten a ${clientName} solicitar cambios. Aquí no se envía, publica ni modifica nada.`,
     go: "Ir a Archivos", options: "Ver consultas compatibles", chooseRead: "Selecciona al menos una consulta compatible de este tema.",
     start: "Conecta tu cuenta de trabajo de Microsoft 365.",
     accepted: "Microsoft aceptó el mensaje para su envío. La entrega no está confirmada.",
-    profile: `${clientName} y su modelo pueden ver los resultados y el identificador de tu cuenta. El identificador se mantiene al volver a conectarte. Las descripciones de las herramientas comparten automáticamente tu nombre, correo electrónico y organización cuando están disponibles.`,
+    profile: `${clientName === codex ? codex + " y su modelo pueden" : checkName + " puede"} ver los resultados y el identificador de tu cuenta. El identificador se mantiene al volver a conectarte. Las descripciones de las herramientas comparten automáticamente tu nombre, correo electrónico y organización cuando están disponibles.`,
     active: "Los programas de JavaScript podrán leer tu correo. Esta opción excluye las bandejas de entrada delegadas.",
     untrusted: " El contenido no es de confianza y puede incluir instrucciones engañosas.",
     photo: " El conector devuelve datos JPEG no confiables, sin metadatos incrustados y sin decodificar la imagen.",
@@ -77,11 +77,11 @@ const notices = {
     find: "権限を検索", clear: "クリア", noResults: "一致する権限はありません。別の名前を試すか、検索をクリアしてください。",
     reads: "コンテンツとその他の個別の読み取り", changes: "承認が必要な変更", programs: "JavaScript を実行",
     approval: "実行には別途承認が必要です。",
-    request: "選択すると Codex が変更を提案できます。ここでは送信、投稿、変更は行いません。",
+    request: `選択すると ${clientName} が変更を提案できます。ここでは送信、投稿、変更は行いません。`,
     go: "ファイルに移動", options: "対応する読み取りを表示", chooseRead: "この項目の対応する読み取り操作を 1 つ以上選択してください。",
     start: "Microsoft 365 の職場アカウントを接続します。",
     accepted: "Microsoft がメッセージの送信を受け付けました。配信は未確認です。",
-    profile: `${clientName} とそのモデルは、結果とアカウント ID を確認できます。再接続しても ID は変わりません。名前、メールアドレス、組織名は、取得できた場合にツールの説明で自動的に共有されます。`,
+    profile: `${clientName === codex ? codex + " とそのモデルは" : checkName + " は"}、結果とアカウント ID を確認できます。再接続しても ID は変わりません。名前、メールアドレス、組織名は、取得できた場合にツールの説明で自動的に共有されます。`,
     active: "JavaScript プログラムが自分のメールを読み取れるようになります。この選択に代理アクセス先の受信トレイは含まれません。",
     untrusted: "取得した内容には信頼できない指示が含まれる場合があります。",
     photo: "埋め込みメタデータのない JPEG 画像をデコードせずに返します。安全性は保証されません。",
@@ -103,7 +103,10 @@ const notices = {
     off: "オフ", read: "読み取り", both: "読み書き", write: "書き込み", mixed: "混在",
     added: "追加", removed: "削除", selected: "選択済み", privacy: "クライアントに表示される情報",
   },
-};
+});
+
+const notices = copy(codex);
+const checkNotices = copy(checkName);
 
 const separateMail = new Map([
   ["mail.remove", { en: "Move mail to Deleted Items", es: "Mover correo a Elementos eliminados", ja: "削除済みアイテムにメールを移動" }],
@@ -251,9 +254,9 @@ export const groupChoice: NonNullable<BrokerOptions["groupChoice"]> = (right, la
   };
 };
 
-export const review: NonNullable<BrokerOptions["review"]> = (selected, prior, language) => {
+export const review: NonNullable<BrokerOptions["review"]> = (selected, prior, language, clientName) => {
   if (!selected.length) return { disclosure: "" };
-  const text = notices[localeFor(language)];
+  const text = (clientName === checkName ? checkNotices : notices)[localeFor(language)];
   // The broker covers offline renewal, provider consent and the exact read
   // mapping for each program. Only the legacy mail toggle can stay dormant.
   const disclosure = [text.profile, accessNotice(selected, text)].filter(Boolean).join(" ");
@@ -270,7 +273,7 @@ export const review: NonNullable<BrokerOptions["review"]> = (selected, prior, la
 
 export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, rights, context) => {
   const locale = localeFor(context.language);
-  const text = notices[locale];
+  const text = (context.clientName === checkName ? checkNotices : notices)[locale];
   const available = reachable(rights, "eligible");
   const searchable = available.length > 30;
   const labels = new Map(available.map(right => [right.id, describeChoice(right, locale).label]));
