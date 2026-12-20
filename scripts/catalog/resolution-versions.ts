@@ -33,6 +33,15 @@ const pairs: readonly Review[] = [
   ["api/driveitem-search.md#GET /drives/{}/root/search(q='{}')", ["files.drive.root.search"],
     "e8f8442e39f4f94e5b0e9d29d6358727f360fd0e25fbb326b5465b447af21a4a",
     "Both document a drive-root search by q, select and top with nextLink paging. Preserve the drive reference, location and four metadata fields."],
+  ["me.GetNotes", ["mail.notes.get"],
+    "b27d50a8da4c8c62bd57a77a2b478598a66f96587d7baceccccf28eaac822cc3",
+    "Both note-get pages select a single note from the signed-in user's notes by protected ID and support the same metadata projection."],
+  ["me.notes.ListAttachments", ["mail.notes.attachments"],
+    "68df12f9aed0470ebabdf578880ee94fa18dbb41d74dbf3526153c0228d7e3d9",
+    "Both attachment collections support select under the same protected note. Request no top and preserve service-provided continuations."],
+  ["me.todo.lists.tasks.UpdateChecklistItems", ["tasks.todo.renameStep", "tasks.todo.checkStep"],
+    "12951871cedcc0657af4d773a55213b0e9920fa7c28e9539141e4feaeb0beb00",
+    "Both To Do routes reread the protected step and PATCH displayName or isChecked separately. Both return the updated step. Neither guarantees If-Match."],
   ["me.ListNotes", ["mail.notes.list"],
     "397ab7633b3d1e8f1e77ca267aeb40785d69c8256886eb92813868b2769a55fb",
     "Both list signed-in notes and document select, top and nextLink. Expose only a note reference, subject and last modification time."],
@@ -95,10 +104,15 @@ const pairs: readonly Review[] = [
     "Both document the fields endpoint and If-Match. Verify the generic list, text column and item before changing Title alone."],
 ];
 
-// The beta notes collection is documented without a generated operation.
+const notes = new Map([
+  ["me.ListNotes", "beta:api/user-list-notes.md#GET /me/notes"],
+  ["me.GetNotes", "beta:api/note-get.md#GET /me/notes/{}"],
+  ["me.notes.ListAttachments", "beta:api/note-list-attachments.md#GET /me/notes/{}/attachments"],
+]);
+// These beta notes routes are documented without generated operations.
 // Keep the actual page key rather than inventing a beta operation ID.
 function alternateId(operation: string) {
-  return operation === "me.ListNotes" ? "beta:api/user-list-notes.md#GET /me/notes" : "beta:" + operation;
+  return notes.get(operation) ?? "beta:" + operation;
 }
 
 export function reviewedVersions(groups: ReturnType<typeof families>, decisions: Decision[],
@@ -122,7 +136,7 @@ export function reviewedVersions(groups: ReturnType<typeof families>, decisions:
       const request = template(t.method, t.path);
       assert(t.version === "v1.0" && t.method === "GET" && t.effect === "read" && (a.source.kind === "documentation"
           ? t.operationId === a.source.id && a.source.documentation === t.documentation && a.source.request === request
-          : operation === "me.ListNotes" && a.source.operationId === operation && a.source.path === t.path &&
+          : notes.has(operation) && a.source.operationId === operation && a.source.path === t.path &&
             a.source.method === t.method && a.source.documentation.includes(t.documentation)) &&
         b.source.documentation === t.documentation && b.source.request === request &&
         a.group === b.group && a.group.status === "review" && [a.source, b.source].every(s => {

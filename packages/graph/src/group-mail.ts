@@ -65,7 +65,7 @@ function branch(nested: boolean) {
   return [
     { ...read, ...source, op: threadsOp, operationId: prefix + ".ListThreads", path, paging: "page",
       documentation: nested ? "conversation-list-threads" : "group-list-threads", fields: summary,
-      ...(nested && { skipTop: true }), produces: { field: "id", kind: "mail.groupThread" } },
+      ...(nested && { skipTop: true as const }), produces: { field: "id", kind: "mail.groupThread" } },
     { ...read, ...thread, op: nested ? "mail.groups.conversationThread" : "mail.groups.thread",
       operationId: prefix + ".GetThreads", path: item, paging: "single",
       documentation: "conversationthread-get", fields: { ...summary, isLocked: "boolean" } },

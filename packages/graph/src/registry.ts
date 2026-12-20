@@ -12,6 +12,7 @@ import { calendarMemberLookup, sharedCalendarReads } from "./reads/calendar-shar
 import { reads as calendar } from "./reads/calendar.ts";
 import { reads as excel } from "./reads/excel.ts";
 import { reads as files, driveRootGet, officeReads, textDownload } from "./reads/files.ts";
+import { groupMailReads, groupMembership } from "./reads/mail-groups.ts";
 import { memberLookup, sharedInboxReads } from "./reads/mail-shared.ts";
 import { reads as mail } from "./reads/mail.ts";
 import { eventReadContracts, reads as meetings } from "./reads/meetings.ts";
@@ -19,10 +20,12 @@ import { reads as onenote } from "./reads/onenote.ts";
 import { memberLookup as peopleMemberLookup, sharedPeopleReads } from "./reads/people-shared.ts";
 import { reads as people } from "./reads/people.ts";
 import { reads as sharepoint } from "./reads/sharepoint.ts";
-import { reads as tasks } from "./reads/tasks.ts";
+import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams } from "./reads/teams.ts";
 
 const pendingReads: readonly ReadContract[] = [
+  personalActivity, membershipPlans,
+  groupMembership, ...groupMailReads,
   calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
 ];
 
