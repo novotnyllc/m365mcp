@@ -114,10 +114,11 @@ function mailField(label: string, value: string, locale: Locale) {
   const index = locale === "es" ? 0 : 1;
   if (label === "Removal" && value === "Move to Deleted Items. This does not permanently delete the message.") {
     value = removalApproval[locale].consequence;
-  } else if (label === "Concurrent edits") {
+  } else if (label === "Concurrent edits" && value ===
+      "This request checks the reviewed version. Outlook rejected stale subject changes in testing. Body and recipient changes remain unverified, and an unsynced Outlook save may still overwrite an edit.") {
     value = index === 0
-      ? "No se puede bloquear Outlook. Después de comprobar la versión podrían perderse cambios simultáneos o sin sincronizar en el mismo campo."
-      : "Outlook はロックできません。最終確認の後に同じ項目への同時編集や未同期の変更が失われる場合があります。";
+      ? "Esta solicitud comprueba la versión revisada. En las pruebas, Outlook rechazó cambios en el asunto de una versión anterior. Falta verificar qué ocurre con el cuerpo y los destinatarios. Un cambio sin sincronizar en Outlook aún podría sobrescribir una edición."
+      : "確認したバージョンを指定して更新します。テストでは Outlook は古いバージョンの件名の変更を拒否しました。本文と宛先の変更は未検証です。Outlook の未同期の保存内容で編集が上書きされる場合があります。";
   } else if (label === "Reply attachments" &&
       value === "No attachments requested. Check the unsent draft for inline content in Outlook before sending.") {
     value = index === 0
