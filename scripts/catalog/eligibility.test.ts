@@ -234,3 +234,22 @@ test("reciprocal navigation hints require the same leaf, parameters, body and re
   assert.equal(eligibility({ ...input, sources: [a, b] })[1]?.evidence, page);
   assert.equal(eligibility({ ...input, sources: [b] })[0]?.evidence, page);
 });
+
+test("sponsorship and connector administration preserve user membership, content reads and label evaluation", () => {
+  const resourcePages = new Map([
+    ["beta:resources/user.md", "Directory objects that this user sponsors. [Attest](../api/user-attest.md)"],
+    ["beta:resources/security-sensitivitylabel.md", "The admin-defined description for the label."],
+    ["beta:resources/externalconnectors-externalitem.md", "An item added to a Microsoft Graph connection."],
+  ]);
+  const labels = "/me/security/informationProtection/sensitivityLabels";
+  const item = "/external/connections/{externalConnection-id}/items/{externalItem-id}";
+  assert.equal(result(operation("/me/sponsorOf", "GET", "beta"), { resourcePages }).kind, "excluded");
+  assert.equal(result(operation("/me/microsoft.graph.identityGovernance.attest", "POST", "beta"), { resourcePages }).kind, "excluded");
+  for (const path of [item, labels]) {
+    assert.equal(result(operation(path, "PATCH", "beta"), { resourcePages }).kind, "excluded");
+    assert.equal(result(operation(path, "GET", "beta"), { resourcePages }).kind, "pending");
+  }
+  for (const path of [labels + "/evaluateApplication", "/me/memberOf", "/search/query", "/me/approvals"]) {
+    assert.equal(result(operation(path, "POST", "beta"), { resourcePages }).kind, "pending");
+  }
+});
