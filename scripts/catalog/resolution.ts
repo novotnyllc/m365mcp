@@ -16,6 +16,7 @@ import { calendarPairs } from "./resolution-calendar.ts";
 import { mentions } from "./resolution-teams.ts";
 import { eventRolePairs, rolePath } from "./resolution-roles.ts";
 import { mediaEvidence, stream, transcript } from "./resolution-media.ts";
+import { documentSiblings, documentSources } from "./resolution-documents.ts";
 import { copyLookup } from "./resolution-copy.ts";
 import { actionProof } from "./resolution-actions.ts";
 import { eligibility } from "./eligibility.ts";
@@ -318,7 +319,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
     }
     assert("role" in transport ? transport.role === "change" && (transport.effect === "write" || transport.effect === "send") :
       transport.effect === "read", "invalid primary role");
-    assert(!anchors.has(source.id) || taskEdits.has(source.id) || source.id === stream ||
+    assert(!anchors.has(source.id) || taskEdits.has(source.id) || documentSources.has(source.id) || source.id === stream ||
       source.id === directory || source.id === itemSource || notebooks.has(source.id) || calendarPairs.has(source.id) || mentions.has(source.id) ||
       profilePairs.has(source.id) || eventRolePairs.has(source.id), "overlapping transport selections");
     anchors.add(source.id);
@@ -359,6 +360,19 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
         return;
       }
       const checks = actionProof(transport)?.checks;
+      if (documentSources.has(proof.sourceId)) {
+        const saved = JSON.parse(transport.preconditions).verifySaved;
+        for (const read of [saved.metadata, saved.content]) {
+          const sourceId = read.version + ":" + read.operationId;
+          const stored = members.get(sourceId);
+          assert(stored?.group.status === "review" && stored.group.effect === "read" &&
+            stored.source.topic === "Files" && stored.source.kind === "operation" &&
+            stored.source.method === "GET" && stored.source.path === read.path &&
+            stored.source.documentation.includes(read.documentation) && stored.source.scopes.includes(read.scope) &&
+            pages.get(read.version + ":api/" + read.documentation + ".md")?.includes(read.scope),
+          "unverified saved document check");
+        }
+      }
       const count = checks?.length ?? 1;
       assert(proof.preflights?.length === count && transport.preflights.length === count, "missing or duplicate preflight");
       for (const [index, read] of transport.preflights.entries()) {
@@ -402,6 +416,8 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
       if (notebook) assert(proof.transportId === "onenote." + notebook && proof.scope === "Notes.Read",
         "expected primary notebook owner read");
       validateSelection(binding, proof);
+      const document = documentSources.has(proof.sourceId);
+      if (document) documentSiblings(proof, proof.siblings ?? []);
       if (proof.siblings) {
         assert(proof.siblings.length, "empty sibling list");
         const authorities = new Set([proof.transportId]);
@@ -410,7 +426,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
           assert(proof.kind === "selected" && JSON.parse(proof.preconditions).binary === "textRange",
             "expected text range primary");
         } else if (proof.sourceId === directory) assert(proof.siblings.length <= 3);
-        else assert(proof.siblings.length === 1, "expected exactly one sibling");
+        else if (!document) assert(proof.siblings.length === 1, "expected exactly one sibling");
         for (const second of proof.siblings) {
           assert(second.sourceId === proof.sourceId && second.kind === proof.kind && !("siblings" in second) &&
             text(second.reason) && !authorities.has(second.transportId), "invalid sibling authorization");
@@ -436,7 +452,7 @@ export function resolveSources(groups: Groups, pages: ReadonlyMap<string, readon
             assert.deepEqual([proof.transportId, second.transportId], mentions.get(proof.sourceId), "invalid mention pair");
           } else if (eventRolePairs.has(proof.sourceId)) {
             assert.deepEqual([proof.transportId, second.transportId], eventRolePairs.get(proof.sourceId), "invalid role pair");
-          } else checkSibling(proof, second);
+          } else if (!document) checkSibling(proof, second);
           validateSelection(binding, second);
         }
       }
