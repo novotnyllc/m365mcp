@@ -6,6 +6,8 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import worker from "./index.ts";
 
 const env = {
+  BACKEND_OIDC_ISSUER: "https://oidc.cloudflare.com/accounts/" + "a".repeat(32),
+  BACKEND_OIDC_SUBJECT: "worker:gateway",
   TENANT_ID: crypto.randomUUID(),
   INVITED_OID: crypto.randomUUID(),
   BROKER_APP_ID: crypto.randomUUID(),
@@ -23,6 +25,18 @@ function sign(changes = {}, key = privateKey) {
   return new SignJWT({ ...claims, ...changes }).setProtectedHeader({ alg: "RS256", kid: "fixture" }).sign(key);
 }
 
+const gateway = await generateKeyPair("RS256");
+const gatewayKeys = { keys: [{ ...await exportJWK(gateway.publicKey), kid: "gateway" }] };
+const gatewayUrl = env.BACKEND_OIDC_ISSUER + "/.well-known/jwks.json";
+const gatewayClaims = {
+  iss: env.BACKEND_OIDC_ISSUER, sub: env.BACKEND_OIDC_SUBJECT, aud: "urn:scope-ferry:fixture",
+  iat: now, nbf: now, exp: now + 300, jti: crypto.randomUUID(), execution: "deployed",
+};
+function assertion(changes = {}, key = gateway.privateKey) {
+  return new SignJWT({ ...gatewayClaims, ...changes }).setProtectedHeader({ alg: "RS256", kid: "gateway" }).sign(key);
+}
+const identity = await assertion();
+
 const read = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fixture_read","arguments":{"target":"sample"}}}';
 const write = read.replace("fixture_read", "fixture_write").replace('"sample"', '"sample","value":"probe"');
 const url = "https://backend.invalid/mcp";
@@ -31,9 +45,10 @@ function post(token: string, body = read, destination = url) {
   return new Request(destination, {
     method: "POST", body,
     headers: {
+      "x-scope-ferry-identity": identity,
       "content-type": "application/json", "content-length": String(body.length),
       accept: "application/json, text/event-stream", authorization: `Bearer ${token}`,
-      "mcp-protocol-version": "2025-11-25", "x-scope-ferry-contract": "fixture-v1",
+      "mcp-protocol-version": "2025-11-25", "x-scope-ferry-contract": "fixture-v2",
     },
   });
 }
@@ -57,6 +72,9 @@ test("only the private binding serves the pinned fixture contract", async t => {
     post(token, read.replace("fixture_read", "unknown_tool")), post(token, read.replace("call", "list")),
     post(token, read.replace('"sample"', '"other","target":"sample"')),
   ]) assert.ok((await worker.fetch(request, env, binding)).status >= 400);
+  const legacy = post(token);
+  legacy.headers.set("x-scope-ferry-contract", "fixture-v1");
+  assert.equal((await worker.fetch(legacy, env, binding)).status, 400);
   for (const header of ["x-scope-ferry-contract", "mcp-protocol-version", "accept", "content-type", "authorization"]) {
     const request = post(token);
     request.headers.delete(header);
@@ -69,6 +87,7 @@ test("only the private binding serves the pinned fixture contract", async t => {
 test("independently checks signed Entra delegated access for each call", async t => {
   const jwk = await exportJWK(publicKey);
   t.mock.method(globalThis, "fetch", async (target: string) => {
+    if (target === gatewayUrl) return Response.json(gatewayKeys);
     assert.equal(target, `${authority}/discovery/v2.0/keys`);
     return Response.json({ keys: [{ ...jwk, kid: "fixture" }] });
   });
@@ -89,7 +108,7 @@ test("independently checks signed Entra delegated access for each call", async t
     { aud: env.BROKER_APP_ID }, { aud: [env.BACKEND_APP_ID] }, { azp: crypto.randomUUID() },
     { tid: crypto.randomUUID() }, { oid: crypto.randomUUID() }, { sub: "" },
     { iss: "https://other.invalid" }, { ver: "1.0" }, { idtyp: "app" }, { acct: 1 }, { acct: undefined },
-    { exp: now }, { nbf: now + 120 }, { exp: undefined }, { scp: undefined, roles: ["Fixture.Read"] },
+    { iat: now + 120 }, { iat: now - 0.5 }, { exp: now }, { nbf: now + 120 }, { exp: undefined }, { scp: undefined, roles: ["Fixture.Read"] },
     { scp: "Fixture.Read.All" }, { scp: "Fixture.Write" },
   ]) {
     const response = await invoke(await sign(changes));
@@ -99,4 +118,56 @@ test("independently checks signed Entra delegated access for each call", async t
   assert.equal((await invoke(await sign(), write)).status, 403);
   assert.equal((await invoke("opaque-mcp-token")).status, 401);
   assert.equal((await invoke(await sign({}, (await generateKeyPair("RS256")).privateKey))).status, 401);
+});
+
+test("signing keys must permit the tenant issuer and tokens must name their key", async t => {
+  const jwk = await exportJWK(publicKey);
+  const login = "https://login.microsoftonline.com/";
+  const issuers = new Map<string, string>();
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    url === gatewayUrl ? Response.json(gatewayKeys) : Response.json({ keys: [{ ...jwk, kid: "fixture", issuer: issuers.get(url) }] }));
+  for (const issuer of ["exact", "{tenantid}", crypto.randomUUID()]) {
+    const tid = crypto.randomUUID();
+    const iss = login + tid + "/v2.0";
+    issuers.set(login + tid + "/discovery/v2.0/keys", issuer === "exact" ? iss : login + issuer + "/v2.0");
+    const invoke = (token: string) => worker.fetch(post(token), { ...env, TENANT_ID: tid }, binding);
+    const result = await invoke(await sign({ tid, iss }));
+    assert.equal(result.status, issuer === "exact" || issuer === "{tenantid}" ? 200 : 401);
+    const unnamed = await new SignJWT({ ...claims, tid, iss }).setProtectedHeader({ alg: "RS256" }).sign(privateKey);
+    assert.ok([401, 403].includes((await invoke(unnamed)).status));
+  }
+});
+
+test("a valid delegated token and matching props still require a deployed gateway identity", async t => {
+  const issuer = "https://oidc.cloudflare.com/accounts/" + "b".repeat(32);
+  const pins = { ...env, BACKEND_OIDC_ISSUER: issuer };
+  const network = t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    assert.equal(url, issuer + "/.well-known/jwks.json");
+    assert.equal(options.redirect, "manual");
+    return Response.json(gatewayKeys);
+  });
+  const token = await sign();
+  async function denied(value?: string, config: Partial<typeof env> = {}) {
+    const request = post(token);
+    if (value) request.headers.set("x-scope-ferry-identity", value);
+    else request.headers.delete("x-scope-ferry-identity");
+    const response = await worker.fetch(request, { ...pins, ...config }, binding);
+    assert.equal(response.status, 403);
+    assert.equal(await response.text(), "");
+  }
+  await denied();
+  await denied(identity, { BACKEND_OIDC_ISSUER: undefined });
+  await denied(identity, { BACKEND_OIDC_SUBJECT: undefined });
+  await denied(identity, { BACKEND_OIDC_SUBJECT: "worker:gateway:preview:id" });
+  await denied(identity, { BACKEND_OIDC_ISSUER: "https://foreign.invalid" });
+  assert.equal(network.mock.callCount(), 0);
+  for (const changes of [
+    { iss: env.BACKEND_OIDC_ISSUER }, { sub: "worker:sibling" }, { sub: "worker:gateway:preview:id" },
+    { execution: "preview" }, { execution: undefined }, { aud: "api://AzureADTokenExchange" },
+    { aud: [gatewayClaims.aud] }, { jti: undefined }, { nbf: undefined }, { nbf: now - 1 },
+    { iat: now - 300, nbf: now - 300, exp: now }, { iat: now + 60, nbf: now + 60, exp: now + 360 },
+    { exp: now + 301 },
+  ]) await denied(await assertion({ iss: issuer, ...changes }));
+  await denied(await assertion({ iss: issuer }, privateKey));
+  assert.equal(network.mock.callCount(), 1);
 });

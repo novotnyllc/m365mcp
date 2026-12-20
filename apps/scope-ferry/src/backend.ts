@@ -1,13 +1,16 @@
 import type { Grant, Right } from "@m365mcp/broker/src/oauth.ts";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 
-type Backend = { fetch(request: Request): Promise<Response> };
+export type BackendBindings = {
+  BACKEND: { fetch(request: Request): Promise<Response> };
+  BACKEND_OIDC: Pick<OidcTokenBinding, "getToken">;
+};
 type Access = Pick<Grant, "rights" | "dispatch" | "recheck">;
 type Fields = Record<string, unknown>;
 
 const protocolVersion = "2025-11-25";
 const legacy = "2025-06-18";
-const contract = "fixture-v1";
+const contract = "fixture-v2";
 const method = "tools/call";
 
 // Only reviewed, literal inputs and outputs cross this private binding. Change the contract at both ends together.
@@ -53,7 +56,15 @@ function describe({ limits, effect, description }: Route) {
   };
 }
 
-async function forward(backend: Backend, access: Access, route: Route) {
+async function forward({ BACKEND, BACKEND_OIDC }: BackendBindings, access: Access, route: Route) {
+  let identity: string;
+  try {
+    identity = await BACKEND_OIDC.getToken();
+    if (identity.length > 16384 || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(identity)) return null;
+  } catch {
+    return null;
+  }
+  access.recheck();
   const { method, name, arguments: args, text } = route.limits;
   const envelope = { jsonrpc: "2.0", id: 1 };
   const result = { content: [{ type: "text", text }] };
@@ -64,13 +75,13 @@ async function forward(backend: Backend, access: Access, route: Route) {
       headers: {
         Authorization: "Bearer " + bearer, "Content-Type": "application/json",
         Accept: "application/json, text/event-stream", "MCP-Protocol-Version": protocolVersion,
-        "X-Scope-Ferry-Contract": route.revision,
+        "X-Scope-Ferry-Contract": route.revision, "X-Scope-Ferry-Identity": identity,
       },
       body: JSON.stringify({ ...envelope, method, params: { name, arguments: args } }),
     });
     return async () => {
       try {
-        const response = await backend.fetch(request);
+        const response = await BACKEND.fetch(request);
         if (response.status !== 200 || response.redirected || response.headers.get("Content-Type") !== "application/json") {
           void response.body?.cancel().catch(() => {});
           return false;
@@ -92,7 +103,7 @@ function validId(id: unknown) {
   return Number.isSafeInteger(id) || (typeof id === "string" && id.length <= 128);
 }
 
-export async function handle(request: Request, access: Access, backend: Backend): Promise<Response> {
+export async function handle(request: Request, access: Access, backend: BackendBindings): Promise<Response> {
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
   if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(request.headers.get("Content-Type") ?? "")) {
     return new Response(null, { status: 415 });

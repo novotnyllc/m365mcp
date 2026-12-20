@@ -1,12 +1,11 @@
 import { Broker, type BrokerEnv } from "@m365mcp/broker/src/oauth.ts";
-import { handle, rights } from "./backend.ts";
+import { handle, rights, type BackendBindings } from "./backend.ts";
 
 const graphAppId = "00000003-0000-0000-c000-000000000000";
 
-interface Env extends BrokerEnv {
+interface Env extends BrokerEnv, BackendBindings {
   BROKER: DurableObjectNamespace;
   BACKEND_APP_ID: string;
-  BACKEND: Fetcher;
 }
 
 export class ScopeFerryAuthority implements DurableObject {
@@ -14,14 +13,15 @@ export class ScopeFerryAuthority implements DurableObject {
 
   constructor(ctx: DurableObjectState, env: Env) {
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(env.BACKEND_APP_ID)
-      || env.BACKEND_APP_ID === env.ENTRA_CLIENT_ID || env.BACKEND_APP_ID === graphAppId || !env.BACKEND) {
+      || env.BACKEND_APP_ID === env.ENTRA_CLIENT_ID || env.BACKEND_APP_ID === graphAppId
+      || !env.BACKEND || !env.BACKEND_OIDC) {
       throw Error("Invalid backend configuration");
     }
     this.broker = new Broker(ctx.storage, env, {
       name: "Scope Ferry",
       audience: "api://" + env.BACKEND_APP_ID,
       rights,
-      handle: (request, grant) => handle(request, grant, env.BACKEND),
+      handle: (request, grant) => handle(request, grant, env),
     });
   }
 

@@ -11,7 +11,8 @@
     "BACKEND_APP_ID": "22222222-2222-4222-8222-222222222222"
   },
   "oidc_tokens": [
-    { "binding": "ENTRA_OIDC", "audience": "api://AzureADTokenExchange", "alg": "RS256" }
+    { "binding": "ENTRA_OIDC", "audience": "api://AzureADTokenExchange", "alg": "RS256" },
+    { "binding": "BACKEND_OIDC", "audience": "urn:scope-ferry:fixture", "alg": "RS256" }
   ],
   "durable_objects": {
     "bindings": [{ "name": "BROKER", "class_name": "ScopeFerryAuthority" }]
