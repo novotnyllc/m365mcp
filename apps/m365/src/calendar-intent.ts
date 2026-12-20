@@ -1,7 +1,7 @@
 // Calendar changes distinguish personal events, organizers and attendees.
 // This classifier supplies retrieval evidence only for an already registered
 // choice. It cannot create rights or substitute for event-state validation.
-export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly: boolean) {
+export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly: boolean, virtualEvent: boolean) {
   // Polite declaratives can also be parsed as current-state descriptions.
   if (/(?:参加|出席|欠席)(?:します|しません|する予定です|できません)$|(?:出欠|参加)は未定です$/u.test(text)) return 'statement';
   if (readOnly) return;
@@ -15,7 +15,15 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   // Reserving a time block needs a time or duration. A reservation
   // alone could concern travel, a restaurant or a meeting room.
   const block = /\b(?:reserve|block|book|(?:bloquea|reserva)(?:me|nos)?)\b.*\b(?:hours?|minutes?|horas?|minutos?|tiempo|time)\b|(?:時間|分).*(?:確保|空けて)/u.test(text);
-  if (!(privateEvent || meeting || invitation || single || event || block)) return;
+  // Polarity describes *what* to communicate. Require a separate,
+  // affirmative request to communicate it. A prediction, explanation or
+  // statement about attending must never change the attendee's response.
+  const response = /^(?:accept|decline|reject|turn down|respond|reply|tell|say|send (?:(?:a|an) )?(?:yes|no|my response)|rsvp|mark|answer|confirm|count me in|put me down|acepta(?:r|la)?|rechazar?|declinar?|contesta|responde|dile|di|comunica|avisa|marca|confirmar?)\b/u.test(text) ||
+    /(?:承諾|受諾|辞退|回答|返答|返事|返信|通知|連絡)(?:を)?(?:して(?:ください|ほしい)?|したい)$|(?:伝えて|断って|受けて)(?:おいて)?(?:ください|ほしい)?$/u.test(text);
+  // An RSVP verb is not evidence of a calendar invitation. Virtual
+  // event registration and calendar responses require distinct targets.
+  if (virtualEvent && response) return 'conflict';
+  if (!(privateEvent || meeting || invitation || single || event || block || virtualEvent)) return;
   if (block && /\b(?:table|mesa|hotel|restaurant|restaurante|room|sala|flight|vuelo)\b|会議室|ホテル|レストラン/.test(text)) return 'unsupported';
   // Distinguish creating an invitation with delivery by email from
   // emailing an existing invitation. The latter is not a calendar action.
@@ -47,11 +55,6 @@ export function calendarIntent(text: string, acts: ReadonlySet<string>, readOnly
   const yes = !inability && /\b(?:accept|(?:rsvp|reply|respond|say|send (?:a|an)) yes|confirm (?:my )?attendance|accepting|(?:i am|i'm) attending|(?:will|i'll) (?:attend|be there|join)|voy a asistir|count me in|acepta(?:r|la)?|(?<!no )asistire|confirmar? (?:mi )?asistencia|si asistire)\b|承諾|出席(?:で|する|します)|参加(?:で|の返事|と回答|する|します)|受諾/u.test(text);
   const no = inability || /\b(?:decline|reject|turn down|(?:rsvp|reply|respond|say|send (?:a|an)) no|cannot attend|can't attend|won't attend|declina(?:r)?|rechaza(?:r)?|no asistire|no puedo asistir)\b|辞退|欠席|不参加|断って|断る/u.test(text);
   const recipient = meeting || invitation || single || privateEvent;
-  // Polarity describes *what* to communicate. Require a separate,
-  // affirmative request to communicate it. A prediction, explanation or
-  // statement about attending must never change the attendee's response.
-  const response = /^(?:accept|decline|reject|turn down|respond|reply|tell|say|send (?:(?:a|an) )?(?:yes|no|my response)|rsvp|mark|answer|confirm|count me in|put me down|acepta(?:r|la)?|rechazar?|declinar?|contesta|responde|dile|di|comunica|avisa|marca|confirmar?)\b/u.test(text) ||
-    /(?:承諾|受諾|辞退|回答|返答|返事|返信|通知|連絡)(?:を)?(?:して(?:ください|ほしい)?|したい)$|(?:伝えて|断って|受けて)(?:おいて)?(?:ください|ほしい)?$/u.test(text);
   if (recipient && (yes || no || declineReply || tentative)) {
     if (!response) return 'statement';
     if (scope || (yes && no)) return 'unsupported';

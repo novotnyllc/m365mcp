@@ -63,3 +63,24 @@ test("a request to communicate attendance retains the intended polarity", async 
     }
   }
 });
+
+test("a virtual event cannot supply the target for a calendar response", async () => {
+  const conflicts = [
+    ["RSVP yes to the webinar", "Confirma mi asistencia al seminario web", "ウェビナーに参加と回答して"],
+    ["RSVP no to the town hall", "Rechaza la invitación a la asamblea", "タウンホールの招待に欠席で返信して"],
+    ["RSVP maybe to this town-hall meeting", "Acepta provisionalmente la reunión general", "タウンホールの会議に仮承諾で回答して"],
+    ["Accept the webinar invite on my other calendar", "Acepta la invitación del seminario web de mi otro calendario", "別の予定表のウェビナーの招待を承諾して"],
+    ["Cancel the town hall", "Cancela el webinario", "ウェビナーを中止して"],
+    ["Decline the webinar", "Rechaza el seminario web", "ウェビナーを辞退して"],
+    ["Accept the town hall or webinar invitation", "Acepta la invitación al seminario web o la asamblea general", "ウェビナーかタウンホールの招待に出席で返事して"],
+  ];
+  for (const mode of ["on", "off", "hidden"]) {
+    const session = discovery(mode);
+    for (const tasks of conflicts) for (const [i, locale] of locales.entries()) {
+      const task = tasks[i];
+      const text = await session.call(tool, { task, locale });
+      assert.match(text, /\n(?:Clarify |Aclara |アクセスを変更する前に)/, mode + " " + task);
+      assert.doesNotMatch(text, /\n[\w.]+\(| (?:off|admin-pending)$|approvalUrl|intentId/im);
+    }
+  }
+});

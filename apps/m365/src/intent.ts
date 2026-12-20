@@ -27,8 +27,8 @@ const objects = {
   locale: 'timezone time_zone language regional settings idioma región zona_horaria 言語 地域 タイムゾーン',
   distribution: 'distribution mailing_list listas_de_distribución distribución 配布リスト 配信リスト',
   colleague: 'colega coworker co_worker companero companera 同僚',
-  webinar: 'webinars seminario_web seminarios_web ウェビナー',
-  townhall: 'townhalls town_hall town_halls asamblea_general reunion_general タウンホール',
+  webinar: 'webinars webinario webinarios seminario_web seminarios_web ウェビナー ウェビナ',
+  townhall: 'townhalls town_hall town_halls asamblea asambleas reunion_general reuniones_generales タウンホール',
   joined: 'me_he_unido me_uni belong member_of part_of pertenezco participo 参加している',
   detail: 'metadata properties info information selected chosen specific details metadatos datos propiedades información seleccionado seleccionada 選択した プロパティ 情報 single individual detalle detalles concreta concreto 個別 詳細',
   container: 'inside within under contents in_this in_the in_a inside_of dentro contiene dentro_de en_esta en_la en_este en_el 中身 中の 内の フォルダの フォルダーの',
@@ -523,7 +523,8 @@ export function intent(text: string, tokens: string[]) {
   if (readOnly && !(acts.has('unhide') && /^show\b/.test(normalized) && !inquiry)) acts.clear();
   // A request for a specific change should never fall back to a nearby read.
   // Some verbs also describe state or inspection (check, complete, like).
-  const calendarAction = keys.has('room') ? undefined : calendarIntent(normalized, acts, readOnly);
+  const virtualEvent = keys.has('webinar') || keys.has('townhall');
+  const calendarAction = keys.has('room') ? undefined : calendarIntent(normalized, acts, readOnly, virtualEvent);
   // A non-default calendar has its own consent and identity. Do not
   // substitute a default calendar when the requested owner is absent.
   const otherCalendar = (keys.has('calendar') && keys.has('named')) || /\b(?:(?:other|another|secondary|additional|named|non-default) calendar|otro calendario|calendario (?:secundario|adicional))\b|(?:別の|他の|既定以外の)(?:予定表|カレンダー)/u.test(normalized);
@@ -551,7 +552,9 @@ export function intent(text: string, tokens: string[]) {
     inFolder ? acts.has('create') && 'createInFolder' :
     acts.has('rename') ? 'renameFolder' : acts.has('create') && (keys.has('child') ? 'createChildFolder' : 'createFolder') :
     acts.has('rename') ? 'update' : acts.has('delete') ? 'delete' : acts.has('create') && 'create';
-  const outcome = calendarAction === 'statement' ? 'paused' : disposition(request, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
+  const outcome = calendarAction === 'statement' ? 'paused' :
+    virtualEvent && calendarAction ? 'ambiguous' :
+    disposition(request, { keys, acts, directed, calendar, readOnly, bulk, noDelivery });
   return { keys, acts, outcome, contactAction, document, readOnly, directed, noDelivery, taskTarget, calendar, append, filing, bulk, existingNotebook };
 }
 
