@@ -1,5 +1,5 @@
 import { checkPath, client, Denied, digest, opaque, pinnedName, requireValid, type Authorization, type ClientName } from './clients.ts';
-import { hasWorkerPins, InteractionRequired, renew, type Credential, type EntraConfig, type Identity } from './entra.ts';
+import { graphAudience, hasWorkerPins, InteractionRequired, renew, type Credential, type EntraConfig, type Identity } from './entra.ts';
 import { Signals } from './signals.ts';
 import { policy, subject, Vault, workloadScope, type BrokerEnv, type Policy, type RecordBinding } from './state.ts';
 
@@ -34,7 +34,8 @@ type Family = RecordBinding & Stamp & {
   identity: Identity;
   credential: Credential;
   absolute: number;
-  format: 'scope-v1';
+  format: 'scope-v1' | 'graph-v2';
+  selected?: readonly string[];
   policy: string;
 };
 type Offer = {
@@ -68,6 +69,7 @@ export class Authority {
   readonly policy: Policy;
   readonly version: string;
   readonly issuer: string;
+  readonly #format: Family['format'];
   readonly #catalog: readonly Scope[];
   readonly #renewals = new Map<string, Promise<void>>();
 
@@ -96,8 +98,10 @@ export class Authority {
     for (const tenant of Object.values(this.policy.tenants)) {
       requireValid(tenant.scopes.every(id => ids.includes(id)));
     }
-    // Expire unfinished browser flows from the previous form schema, keeping live scope-only families.
-    this.version = 'scope-v1:' + digest(JSON.stringify(['connect', this.policy, ids, env.ISSUER + checkPath]));
+    // Previous Graph grants and unfinished forms predate disclosure of prior consent.
+    this.#format = options.audience === graphAudience ? 'graph-v2' : 'scope-v1';
+    const flow = this.#format === 'scope-v1' ? 'connect' : this.#format;
+    this.version = 'scope-v1:' + digest(JSON.stringify([flow, this.policy, ids, env.ISSUER + checkPath]));
     this.vault = new Vault(storage, env, options.audience, this.signals);
     this.vault.reconcile(this.policy, this.version, id => this.#reconcile(id));
   }
@@ -122,12 +126,13 @@ export class Authority {
   }
 
   #allowed(family: Family) {
-    if (family.format !== 'scope-v1' || !pinnedName(family.clientId, this.issuer)) return false;
+    if (family.format !== this.#format || !pinnedName(family.clientId, this.issuer)) return false;
     const { tid, oid } = family.identity;
     const tenant = this.policy.tenants[tid];
     const { scopes } = family.credential;
     return tenant?.invited.includes(oid) && scopes.length &&
-      scopes.every(id => tenant.scopes.includes(id));
+      scopes.every(id => tenant.scopes.includes(id)) &&
+      (family.format !== 'graph-v2' || (family.selected?.length && family.selected.every(id => scopes.includes(id))));
   }
 
   #save(family: Family) {
@@ -163,8 +168,10 @@ export class Authority {
     this.signals.check(offer.expires > Date.now() && offer.policy === this.version, 'stale');
     requireValid(pinnedName(offer.auth.clientId, this.issuer));
     const scopes = this.selection(offer.identity, offer.selected);
-    requireValid(credential.expiresAt > Date.now() && scopes.length && scopes.length === credential.scopes.length &&
+    requireValid(credential.expiresAt > Date.now() && scopes.length &&
+      (this.#format === 'graph-v2' || scopes.length === credential.scopes.length) &&
       scopes.every(scope => credential.scopes.includes(scope.id)));
+    this.selection(offer.identity, credential.scopes);
   }
 
   issue(offer: Offer, credential: Credential) {
@@ -220,7 +227,7 @@ export class Authority {
       this.vault.sql.exec('DELETE FROM broker_records WHERE id=?', id);
       const family: Family = {
         clientId, lineage: offer.lineage, generation: 1,
-        format: 'scope-v1', policy: this.version,
+        format: this.#format, selected: offer.selected, policy: this.version,
         subject: subject(offer.identity), identity: offer.identity, credential: offer.credential,
         absolute: Date.now() + (clientId === client ? 90 * day : checkLifetime), expires: 0,
       };
@@ -240,16 +247,16 @@ export class Authority {
 
   async #renew(family: Family) {
     const { identity, credential } = family;
-    const scopes = credential.scopes;
+    const scopes = family.selected ?? credential.scopes;
     try {
       const renewed = await renew(this.entra, identity, credential, scopes, () => {
         this.#renewing(family);
       });
       this.vault.storage.transactionSync(() => {
         const live = this.#renewing(family);
-        requireValid(renewed.expiresAt > Date.now() && renewed.scopes.length === scopes.length &&
-          scopes.every(scope => renewed.scopes.includes(scope)));
-        this.#save({ ...live, credential: renewed });
+        const next = { ...live, credential: renewed };
+        requireValid(renewed.expiresAt > Date.now() && this.#allowed(next));
+        this.#save(next);
       });
       this.signals.count('renewed');
     } catch (error) {
@@ -321,7 +328,8 @@ export class Authority {
     return {
       ...stamp(family), profileId: this.vault.profile(family.identity),
       identity: { ...family.identity, nickname: this.invited(family.identity).label?.trim() },
-      scopes: Object.freeze([...family.credential.scopes]), recheck,
+      get scopes() { return Object.freeze(live().credential.scopes); },
+      recheck,
       dispatch: async prepare => {
         await this.#ready(live(), 30_000);
         const credential = live().credential;
