@@ -113,6 +113,27 @@ test("typed beta page preserves only declared nested fields and exact bound cont
   assert.equal(calls[1]?.url, first.url + "&$skip=3");
 });
 
+test("an expanded read rejects a revision 1 cursor without invalidating the grant or protected input", async t => {
+  const { grant, reader, calls, protect, store } = fixture(t, defineRead(list), request =>
+    Response.json(request.url.includes("$skip") ? { value: [row] } : { value: [], "@odata.nextLink": request.url + "&$skip=1" }));
+  const input = await protect(args);
+  const page = await reader.read(grant, list.op, input);
+  assert.equal(page.cursor, cursor);
+  const current = await store.get(grant.lineage, cursor);
+  assert.ok(current);
+  const prior = JSON.parse(current);
+  const binding = JSON.parse(prior.binding);
+  // The transport sits between the right revision and the operation name.
+  assert.deepEqual(binding.slice(9, 12), [list.revision, "2", list.op]);
+  binding[10] = "1";
+  prior.binding = JSON.stringify(binding);
+  await store.put(grant.lineage, JSON.stringify(prior));
+  await assert.rejects(reader.read(grant, list.op, input, cursor), { code: "invalid_cursor" });
+  assert.equal(calls.length, 1);
+  await store.put(grant.lineage, current);
+  assert.deepEqual(await reader.read(grant, list.op, input, cursor), { items: [row], complete: true });
+});
+
 test("registered read-only POST sends only the specified JSON fields, with no alternate request on error", async t => {
   let response = Response.json({ count: 3, private: "PRIVATE" });
   const { grant, reader, calls } = fixture(t, defineRead(search), () => response);

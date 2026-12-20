@@ -32,6 +32,12 @@ test("the installer and expanded entry point reproduce only reviewed rights and 
   assert.equal(generate(JSON.stringify(candidateFor(releasePins))), source);
 });
 
+test("the cursor revision changes no selected rights, limits, scope or authority", () => {
+  const previous = { ...releasePins, readTransport: "1" };
+  const { pins } = snapshot(candidateFor(previous));
+  assert.deepEqual(diff(previous, pins), [{ field: "readTransport", from: "1", to: "2" }]);
+});
+
 test("selection drift fails closed instead of granting a newer revision or falling back silently", () => {
   for (const change of [
     p => p.version++, p => p.reads[0][0] = "unknown", p => p.reads[0][1] += "x", p => p.reads[0][2] = null,

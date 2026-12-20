@@ -47,8 +47,9 @@ export type CursorStore = {
 
 type Sql = { exec(query: string, ...bindings: (string | number)[]): Iterable<Record<string, unknown>> };
 
-// Additional reads pin this transport version alongside their individual limits.
-export const transportRevision = "1";
+// Restart expanded reads after tightening tag membership, reporting labels
+// and OneNote resource checks. Existing grants and baseline mail are unchanged.
+export const transportRevision = "2";
 const cursorPattern = /^[A-Za-z0-9_-]{22,128}$/;
 const ttl = 600_000;
 const meetingCreate = "meetings.online.create";

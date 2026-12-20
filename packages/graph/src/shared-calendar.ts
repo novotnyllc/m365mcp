@@ -51,8 +51,8 @@ async function probe(args: Row, mail: string, get: (url: string) => Promise<Row>
   return primaryStamp(row, mail);
 }
 
-// Even a delegate with permission to see private items gets no private event
-// content, references or counts through these operations.
+// Omit private event content and references even for a delegate who can see
+// private items. An empty filtered page can still have a continuation.
 function ordinary(row: unknown) {
   provider(object(row));
   switch (row.sensitivity) {
