@@ -169,3 +169,32 @@ test("display snapshots change independently of profile identity and never route
   }), {}, revised));
   assert.equal(stale.result.isError, true);
 });
+
+test("Codex call metadata is bounded, ignored and absent from every profile response", async () => {
+  const threadId = "01234567-89ab-7cde-8123-456789abcdef";
+  const marker = { threadId, progressToken: 987654321 };
+  const invoke = (_meta: object) => request("tools/call", { name: "get_me", arguments: {}, _meta });
+  const sibling = {
+    ...account, lineage: "second", profileId: "pr_second", identity: { tid: "other", oid: "other", name: "Sam" },
+  };
+  for (const grant of [account, sibling, account]) {
+    const response = await json(post(invoke(marker), {}, grant));
+    assert.equal(response.result.structuredContent.id, grant.profileId);
+    assert.deepEqual(response, await json(post(tool("get_me", {}), {}, grant)));
+  }
+  for (const fields of [
+    { threadId: "other" }, { threadId: {} }, { threadId: threadId + "\n" },
+    { progressToken: "x".repeat(129) }, { progressToken: 1.1 }, { progressToken: {} },
+    { account: "other" }, { profileId: "pr_second" }, { tenant: "other" },
+  ]) {
+    const response = await json(post(invoke({ ...marker, ...fields })), 400);
+    assert.equal(response.error.code, -32602);
+    assert.ok(!JSON.stringify(response).includes(threadId));
+  }
+  assert.equal((await json(post(request("tools/list", { _meta: marker })), 400)).error.code, -32602);
+  const legacyList = request("tools/list", { _meta: { progressToken: 7 } });
+  const first = await json(post(legacyList));
+  const second = await json(post(legacyList, {}, sibling));
+  assert.match(first.result.tools[1].description, /sam@a.example/);
+  assert.doesNotMatch(second.result.tools[1].description, /sam@a.example/);
+});
