@@ -84,6 +84,35 @@ test("only the private binding serves the pinned fixture contract", async t => {
   assert.equal(network.mock.callCount(), 0);
 });
 
+function streamed(token: string, body: ReadableStream<Uint8Array>) {
+  const init = { method: "POST", headers: post(token).headers, body, duplex: "half" };
+  return new Request(url, init);
+}
+
+test("a fixed deadline and the sample byte budget apply before authentication", { timeout: 2000 }, async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const network = t.mock.method(globalThis, "fetch", () => { throw new Error("unexpected request"); });
+  const token = await sign();
+  const sample = new TextEncoder().encode(read);
+  for (const chunks of [[], [sample], [new Uint8Array()], [sample, Uint8Array.of(0)]]) {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { for (const chunk of chunks) controller.enqueue(chunk); },
+      cancel() { cancelled = true; },
+    });
+    const pending = worker.fetch(streamed(token, body), env, binding);
+    await Promise.resolve();
+    await Promise.resolve();
+    if (!chunks.length || (chunks.length === 1 && chunks[0] === sample)) {
+      assert.equal(cancelled, false);
+      t.mock.timers.tick(10_000);
+    }
+    assert.equal((await pending).status, 400);
+    assert.equal(cancelled, true);
+  }
+  assert.equal(network.mock.callCount(), 0);
+});
+
 test("independently checks signed Entra delegated access for each call", async t => {
   const jwk = await exportJWK(publicKey);
   t.mock.method(globalThis, "fetch", async (target: string) => {
@@ -102,6 +131,17 @@ test("independently checks signed Entra delegated access for each call", async t
     assert.equal(response.headers.get("content-type"), "application/json");
     assert.equal(await response.text(), JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text }] } }));
   }
+
+  const split = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(read.slice(0, 3)));
+      controller.enqueue(new TextEncoder().encode(read.slice(3)));
+      controller.close();
+    },
+  });
+  const response = await worker.fetch(streamed(await sign(), split), env, binding);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), await (await invoke(await sign())).text());
 
   for (const changes of [
     { aud: "00000003-0000-0000-c000-000000000000" }, { aud: "https://graph.microsoft.com" },

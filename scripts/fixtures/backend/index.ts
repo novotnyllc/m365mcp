@@ -81,6 +81,33 @@ const calls = [
   scope, text,
 }));
 
+// Reject empty chunks too: an endless run of immediate reads can starve a timer.
+async function matchesBody(body: ReadableStream<Uint8Array>, expected: string) {
+  const reader = body.getReader();
+  let received = 0;
+  let expired = false;
+  const timeout = setTimeout(() => {
+    expired = true;
+    void reader.cancel().catch(() => {});
+  }, 10_000);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (expired) return false;
+      if (done) return received === expected.length;
+      if (!value.byteLength || received + value.byteLength > expected.length) return false;
+      for (const byte of value) {
+        if (byte !== expected.charCodeAt(received++)) return false;
+      }
+    }
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+    if (!expired) void reader.cancel().catch(() => {});
+  }
+}
+
 function deny(status: number) {
   return new Response(null, { status });
 }
@@ -106,14 +133,7 @@ export default {
     if (!token || token.length > 16384) return deny(401);
 
     const call = calls.find(c => headers.get("content-length") === String(c.body.length));
-    if (!call || !request.body) return deny(400);
-    let received = 0;
-    for await (const bytes of request.body) {
-      for (const byte of bytes) {
-        if (byte !== call.body.charCodeAt(received++)) return deny(400);
-      }
-    }
-    if (received !== call.body.length) return deny(400);
+    if (!call || !request.body || !await matchesBody(request.body, call.body)) return deny(400);
     try {
       if (!await gatewayIdentity(headers.get("x-scope-ferry-identity"), env)) return deny(403);
     } catch {
