@@ -77,17 +77,6 @@ for (const suffix of ["", "/{}", "/$count"]) {
     { ...catalog, resource: "teamsappdefinition", statement: "one version of a teamsApp" });
 }
 
-// Microsoft explicitly retired the used and shared feeds. Keep trending
-// and the files behind those relationships separate from these feed reads.
-for (const root of ["/me", "/users/{}"]) {
-  for (const feed of ["used", "shared"]) {
-    for (const tail of ["", "/$count", "/{}", "/{}/resource"]) {
-      add(root + "/insights/" + feed + tail, "GET", { resource: "insights-" + feed,
-        statement: "This API is deprecated and will stop returning data after November 2026.",
-        reason: "Microsoft ended data returns from this calculated insights feed after November 2026." });
-    }
-  }
-}
 for (const root of ["/connections/{}", "/external/connections/{}"]) {
   for (const tail of ["/$count", "/{}", "/{}/performedBy"]) {
     add(root + "/items/{}/activities" + tail, "GET", { resource: "externalconnectors-externalitem",
@@ -187,7 +176,7 @@ export function assertEvidence({ sources, resourcePages, models }: Evidence) {
     rows.push(JSON.stringify([source.id, source.version, source.method, source.path, source.documentation, source.scopes,
       model?.request, model?.response, model?.collection, model?.target, model?.parent, key]));
   }
-  assert.equal(rows.length, 412, "review cross-workload request inventory");
+  assert.equal(rows.length, 380, "review cross-workload request inventory");
   assert.equal(createHash("sha256").update(JSON.stringify(rows.sort())).digest("hex"),
-    "68079b57c23e3dbb348a9d97be798bacfe7577488e8f18fc5c90cc3433e6ff37", "review cross-workload method, target, model, or scope changes");
+    "2704cbc1d5ee9941eea2561211015b48be031ae3f821c7d343e6dff0303a7a04", "review cross-workload method, target, model, or scope changes");
 }

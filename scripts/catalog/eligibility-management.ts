@@ -14,6 +14,9 @@ export function assertManagementPages(version: string, pages: ReadonlyMap<string
   requireText("contenttype-unpublish", "Unpublish a [contentType][] from a content type hub site.");
   requireText("contenttype-associatewithhubsites", "enforced on existing lists in the hub sites");
   requireText("chat-delete", "this operation only works for tenant admins and Teams service admins.");
+  for (const feed of ["used", "shared"]) {
+    requireText("insights-list-" + feed, "The `/insights/" + feed + "` API is deprecated and will stop returning data after November 2026.");
+  }
   if (version === "beta") {
     requireText("teamworkchanneltag-post-members", "This API supports application permissions only.");
     requireText("teamworkchanneltag-post-members", "To create a tag with initial members by using delegated permissions");
