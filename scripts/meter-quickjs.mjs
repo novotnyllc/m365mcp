@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import b from "binaryen";
+import { verifyQuickJS } from "./verify-quickjs.mjs";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 
@@ -80,6 +81,7 @@ export async function meterQuickJS(bytes) {
     assert(m.validate());
     const result = m.emitBinary();
     assert.equal(hash(result), "c0334a6e0ec027a03b78c63688ea17630266b60d38b369dbf3d6307a41005dcb");
+    verifyQuickJS(result);
     return result;
   } finally {
     m.dispose();

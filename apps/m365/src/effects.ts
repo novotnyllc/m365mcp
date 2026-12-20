@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import { digest, opaque, requireValid } from "@m365mcp/broker/src/clients.ts";
+import type { Signals } from "@m365mcp/broker/src/signals.ts";
 import type { Grant } from "@m365mcp/broker/src/oauth.ts";
 import { subject, type Keyring } from "@m365mcp/broker/src/state.ts";
 import { GraphError } from "@m365mcp/graph/src/mail.ts";
@@ -51,7 +52,8 @@ function approvalBinding(row: Row, grant: Grant) {
     grant.generation, grant.revision, grant.rev, grant.policyVersion];
 }
 
-export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, selected: readonly ApprovedChange[] = []) {
+export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, selected: readonly ApprovedChange[] = [],
+  signals?: Pick<Signals, "count">) {
   const plan = effectRegistry(selected.map(item => item.change));
   const copyFor = new Map(mailApprovals);
   const dependencies = new Map<string, readonly string[]>();
@@ -183,6 +185,7 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     sql.exec(`INSERT INTO m365_effects(id,lineage,mailbox,expires,deadline,ref,proposal,receipt)
       VALUES (?,?,?,?,?,?,?,?)`, row.id, row.lineage, row.mailbox, row.expires, row.deadline, row.ref,
       keys.seal(approvalBinding(row, grant), proposal), keys.seal(binding(row, grant), receipt));
+    signals?.count("effect_proposed");
     return { intentId, status: "Proposed", approvalUrl: grant.approvalLink(ref) };
   }
 
@@ -220,12 +223,17 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
     const { mailbox, id } = row;
     requireValid(!active.has(mailbox) && acknowledgment(mailbox, ref) === checked);
     active.add(mailbox);
+    let recorded = false;
+    let dispatched = false;
     try {
       const current = await effect.review();
       requireValid(JSON.stringify(current) === JSON.stringify(proposal.review));
       const right = effect.right;
       let expires = 0;
-      const outcome = await grant.dispatch(right, bearer => effect.prepare(proposal.review, bearer), () => {
+      const outcome = await grant.dispatch(right, bearer => {
+        const send = effect.prepare(proposal.review, bearer);
+        return () => { dispatched = true; return send(); };
+      }, () => {
         // Broker invokes this synchronously in its last authority transaction, before starting fetch.
         requireValid(acknowledgment(mailbox, ref) === checked && contract(grant, effect) === proposal.contract);
         const now = Date.now();
@@ -240,11 +248,17 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
       sql.exec(`UPDATE m365_effects SET receipt=?,unresolved=?
         WHERE id=? AND expires=? AND receipt IS NOT NULL AND unresolved=1 RETURNING id`,
         keys.seal(binding({ ...row, expires }, grant), receipt), outcome.status === "Unknown" ? 1 : 0, id, expires).one();
+      recorded = true;
+      const counters = {
+        Completed: "effect_completed", Accepted: "effect_accepted", Rejected: "effect_rejected", Unknown: "effect_unknown",
+      } as const;
+      signals?.count(counters[outcome.status]);
       grant.recheck();
       const guidance = outcome.status === "Unknown" ? reconcile : outcome.conflict ? changed :
         outcome.status === "Accepted" && right !== "mail.send" ? accepted(right, reconcile, language) : "";
       return new Response(`${outcome.status}. ${guidance}`);
     } catch {
+      if (!recorded) signals?.count(dispatched ? "effect_unknown" : "effect_denied");
       grant.recheck();
       stop(ref);
       const result = lookup(grant, proposal.intentId);
@@ -270,6 +284,7 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader, sele
       cancel(ref: string, grant: Grant) {
         pending(ref, grant);
         stop(ref);
+        signals?.count("effect_denied");
       },
     },
     expire,
