@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { defineRead } from "../src/contracts.ts";
 import { rights } from "../src/mail.ts";
 import { extraReads } from "../src/registry.ts";
 import { search, searchOperation } from "../src/search.ts";
@@ -109,6 +110,20 @@ test("only explicitly supported registered reads with reachable producers are di
   }
   assert.throws(() => searchOperation(g, [{ ...contract(root) }]), { code: "unavailable" });
   assert.throws(() => searchOperation(g, [contract(root), contract(root)]), { code: "unavailable" });
+});
+
+test("a new matching source grant and registration still require review for search", async t => {
+  const f = fixture(t, () => Response.json({}));
+  const future = defineRead({
+    op: notes.op, topic: "mail.notes", source: "Notes", revision: "2", effect: "read",
+    label: { en: "Notes", es: "Notas", ja: "メモ" }, terms: "notes", description: "Notes.", example: {},
+    scope: "Mail.Read", version: "v1.0", method: "GET", target: "me", path: "/me/notes",
+    operationId: "me.ListNotes", documentation: "user-list-notes", paging: "page", fields: { id: "id", subject: "string" },
+  });
+  const grant = { ...f.grant(notes.op), rights: [future.right] };
+  assert.equal(searchOperation(grant, [future]), undefined);
+  await assert.rejects(search(grant, f.reader, [future], f.store, { ...term, sources: [notes] }), { code: "unavailable" });
+  assert.equal(f.calls.length, 0);
 });
 
 test("denied names, scopes, stale contracts and unknown sources leave no hints or I/O", async t => {
