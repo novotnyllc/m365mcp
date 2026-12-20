@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Keyring } from "@m365mcp/broker/src/state.ts";
+import { digest } from "@m365mcp/broker/src/clients.ts";
+import { newIntentId } from "../src/effects.ts";
+import { Keyring, subject } from "@m365mcp/broker/src/state.ts";
 import { describeChoice } from "../src/consent.ts";
 import { copy } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { release } from "../src/release-selection.ts";
@@ -28,7 +30,7 @@ for (const mode of ["en", "es", "ja", "lost", "mismatch"]) {
     assert.ok(entry);
     assert.throws(() => approvedChange({ ...copy }));
     const choices = [entry];
-    const { f, calls, connect, preview, restart, row, sql } = setup(t, release.reads.filter(r => producers.includes(r.right.id)), choices);
+    const { f, calls, connect, preview, restart, row } = setup(t, release.reads.filter(r => producers.includes(r.right.id)), choices);
     const account = await connect(["mail.read", ...producers, op]);
     const message = {
       id: "SOURCE=", parentFolderId: "FROM=", subject: "Paper <quote>", isDraft: false, hasAttachments, categories: [], flag: null,
@@ -110,22 +112,12 @@ for (const mode of ["en", "es", "ja", "lost", "mismatch"]) {
       assert.doesNotMatch(JSON.stringify(result), hidden);
     }
     if (mode === "en") {
-      // Existing sealed records used Completed for this same limited evidence.
       const saved = row(intentId);
       const keys = new Keyring(f.env, f.options.audience);
       const binding = ["m365:receipt:v1", saved.id, saved.lineage, saved.mailbox, saved.expires, account.grant.clientId];
       const current = keys.open(binding, saved.receipt);
       assert.deepEqual(Object.keys(current).sort(), ["hash", "right", "status"]);
       assert.equal(current.status, "Accepted");
-      const legacy = keys.seal(binding, { ...current, status: "Completed", id: "NEW=" });
-      sql.exec("UPDATE m365_effects SET receipt=? WHERE id=?", legacy, saved.id);
-      restart();
-      for (const result of [await account.propose(request, intentId), await account.status(intentId)]) {
-        assert.equal(result.status, "Accepted");
-        assert.match(result.guidance, /inline images were not verified/);
-        assert.doesNotMatch(JSON.stringify(result), hidden);
-      }
-      assert.equal(row(intentId).receipt, legacy);
     }
     assert.equal(calls.length, count);
     assert.ok(calls.every(r => !/body|content|expand|\/attachments/i.test(r.url)));
@@ -135,3 +127,32 @@ for (const mode of ["en", "es", "ja", "lost", "mismatch"]) {
     assert.deepEqual(await writes[0].json(), { destinationId: folder.id });
   });
 }
+
+test("a historical copy receipt without verification evidence cannot attest to the original or the copy", async t => {
+  const { f, calls, connect, restart, row, sql } = setup(t,
+    release.reads.filter(r => producers.includes(r.right.id)), [approvedChange(copy)]);
+  const account = await connect(["mail.read", ...producers, op]);
+  const { clientId, identity, lineage } = account.grant;
+  const mailbox = subject(identity);
+  const keys = new Keyring(f.env, f.options.audience);
+  const request = { op, args: copy.operation.example };
+  const hash = digest(JSON.stringify([op, request.args]));
+  for (const extra of [{}, { id: "NEW=" }]) {
+    const intentId = newIntentId();
+    const id = digest(intentId);
+    const expires = Date.now() + 60_000;
+    const receipt = keys.seal(["m365:receipt:v1", id, lineage, mailbox, expires, clientId],
+      { hash, right: op, status: "Completed", ...extra });
+    sql.exec("INSERT INTO m365_effects(id,lineage,mailbox,expires,receipt) VALUES (?,?,?,?,?)",
+      id, lineage, mailbox, expires, receipt);
+    restart();
+    for (const result of [await account.status(intentId), await account.propose(request, intentId)]) {
+      assert.equal(result.status, "Accepted");
+      assert.match(result.guidance, /older receipt cannot confirm.*original.*what was copied.*both folders in Outlook.*duplicate/);
+      assert.doesNotMatch(JSON.stringify(result), /unchanged|metadata matched|new copy ID|NEW=|Completed/);
+      assert.equal(Object.hasOwn(result, "id"), false);
+    }
+    assert.equal(row(intentId).receipt, receipt);
+  }
+  assert.equal(calls.length, 0);
+});
