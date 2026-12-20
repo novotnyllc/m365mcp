@@ -26,7 +26,7 @@ function setup(t: TestContext) {
   let body: unknown;
   t.mock.method(globalThis, "fetch", async (request: Request) => {
     calls.push(request);
-    return Response.json(body);
+    return body instanceof Response ? body : Response.json(body);
   });
   async function read(op: string, args: object, path: string, select: string, row: object,
     paging: "single" | "page" | "noTop" = "page") {
@@ -67,7 +67,7 @@ const extra = { ...detail, emailAddresses: [{ ...detail.emailAddresses[0], name:
 const columns = "id,displayName,companyName";
 const detailColumns = columns + ",jobTitle,emailAddresses,businessPhones,mobilePhone";
 const dimensions = { width: 96, height: 96 };
-const folder = { id: "RawFolder=", displayName: "Projects" };
+const folder = { id: "RawFolder=", displayName: "Projects", wellKnownName: null };
 const folderColumns = "id,displayName,wellKnownName";
 
 test("personal contacts expose only approved fields and use a separate photo right", async t => {
@@ -91,9 +91,8 @@ test("contact and photo reads require the original folder, reference kind and si
   const folders = "beta/me/contactFolders";
   const folderId = ref(await read("contacts.folders", {}, folders, folderColumns, folder));
   const other = ref(await read("contacts.folders", {}, folders, folderColumns, { ...folder, id: "Other" }));
-  const marked = { ...folder, wellKnownName: "contacts" };
-  const current = await read("contacts.folder", { folderId }, folders + "/RawFolder%3D", folderColumns, marked, "single");
-  assert.deepEqual(current.items, [{ ...marked, id: folderId }]);
+  const current = await read("contacts.folder", { folderId }, folders + "/RawFolder%3D", folderColumns, folder, "single");
+  assert.deepEqual(current.items, [{ displayName: folder.displayName, id: folderId }]);
   const path = "v1.0/me/contactFolders/RawFolder%3D";
   const parentFolderId = folder.id;
   const child = await read("contacts.childFolders", { folderId }, path + "/childFolders", "displayName,parentFolderId",
@@ -135,7 +134,7 @@ test("suggested addresses, directory relationships and profile details have dist
   const { read, grant, reader, calls, respond } = setup(t);
   assert.deepEqual(baseScopes, ["User.Read"]);
   for (const { right } of reads) {
-    const scope = right.id === "people.reporting.directReports" ? "User.ReadBasic.All"
+    const scope = ["people.reporting.directReports", "people.directory.lookup"].includes(right.id) ? "User.ReadBasic.All"
       : right.id === "people.reporting.manager" ? "User.Read.All"
       : right.id.startsWith("people.profile.") ? "User.Read"
       : right.id === "people.suggestions.list" ? "People.Read" : "Contacts.Read";
@@ -158,4 +157,89 @@ test("suggested addresses, directory relationships and profile details have dist
   await read("profile.skills", {}, "beta/me/profile/skills", "displayName,proficiency",
     { displayName: "Design", proficiency: "advancedProfessional" });
   await read("profile.languages", {}, "beta/me/profile/languages", "displayName,tag", { displayName: "Spanish", tag: "es" });
+});
+
+test("directory lookup requires one exact work address and checks every returned row", async t => {
+  const { reader, grant, calls, respond } = setup(t);
+  const op = "people.directory.lookup";
+  const email = "pat+lab@example.invalid";
+  for (const args of [{}, { email: "" }, { email: "pat" }, { email: "*" }, { email: [email] },
+    { email: "mail eq null" }, { email: email + "' or true" }, { email, expand: "manager" }, { email, userId: "user" }]) {
+    await assert.rejects(reader.read(grant, op, args), { code: "invalid_arguments" });
+  }
+  await assert.rejects(reader.read({ ...grant, rights: grant.rights.filter(r => r.id !== op) }, op, { email }),
+    { code: "unavailable" });
+  assert.equal(calls.length, 0);
+  const match = { mail: email, displayName: "Pat" };
+  respond({ value: [{ ...match, userPrincipalName: "PRIVATE", id: "PRIVATE", "@odata.id": "PRIVATE" }] });
+  assert.deepEqual((await reader.read(grant, op, { email })).items, [match]);
+  const [request] = calls;
+  assert.ok(request);
+  assert.equal(request.method, "GET");
+  const url = new URL(request.url);
+  assert.equal(url.origin + url.pathname, "https://graph.microsoft.com/v1.0/users");
+  assert.deepEqual([...url.searchParams], [["$select", "displayName,mail"], ["$top", "5"], ["$filter", "mail eq '" + email + "'"]]);
+  respond({ value: [match, { mail: "unrelated@example.invalid", displayName: "Other" }] });
+  await assert.rejects(reader.read(grant, op, { email }), { code: "provider_error" });
+});
+
+test("the default folder cannot supply a custom-folder reference, even with a localized name", async t => {
+  const { reader, grant, respond } = setup(t);
+  const listed = "people.contacts.folders";
+  const marked = { ...folder, id: "Default", wellKnownName: "contacts" };
+  respond({ value: [marked, { ...folder, displayName: "Contacts" }] });
+  const page = await reader.read(grant, listed, {});
+  const folderId = ref(page);
+  assert.deepEqual(page.items, [{ id: folderId, displayName: "Contacts" }]);
+  respond({ value: [{ id: "Unknown", displayName: "Projects" }] });
+  await assert.rejects(reader.read(grant, listed, {}), { code: "provider_error" });
+  respond({ ...folder, wellKnownName: "contacts" });
+  await assert.rejects(reader.read(grant, "people.contacts.folder", { folderId }), { code: "provider_error" });
+});
+
+// One grayscale pixel, a single quantization table and one DC/AC symbol each.
+const jpeg = Uint8Array.from([
+  0xff, 0xd8, 0xff, 0xdb, 0, 67, 0, ...Array(64).fill(1),
+  0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0,
+  0xff, 0xc4, 0, 38, 0, 1, ...Array(16).fill(0), 0x10, 1, ...Array(16).fill(0),
+  0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0x3f, 0xff, 0xd9,
+]);
+
+test("photo bytes require separate rights and exact original references, and reject oversized or non-JPEG data", async t => {
+  const { read, reader, grant, calls, respond } = setup(t);
+  const contactId = ref(await read("contacts.list", {}, "v1.0/me/contacts", columns, summary));
+  const folderId = ref(await read("contacts.folders", {}, "beta/me/contactFolders", folderColumns, folder));
+  const folderContact = ref(await read("contacts.inFolder", { folderId }, "v1.0/me/contactFolders/RawFolder%3D/contacts",
+    columns + ",parentFolderId", { ...summary, parentFolderId: folder.id }));
+  const examples: [string, object, string][] = [
+    ["people.profile.image", {}, "/me/photo/$value"],
+    ["people.contacts.image", { contactId }, "/me/contacts/RawContact%3D/photo/$value"],
+    ["people.contacts.folderImage", { folderId, contactId: folderContact },
+      "/me/contactfolders/RawFolder%3D/contacts/RawContact%3D/photo/$value"],
+  ];
+  const headers = { "Content-Type": "image/jpeg" };
+  for (const [op, args, path] of examples) {
+    const before = calls.length;
+    const denied = { ...grant, rights: grant.rights.filter(right => right.id !== op) };
+    await assert.rejects(reader.read(denied, op, args), { code: "unavailable" });
+    await assert.rejects(reader.read(grant, op, { ...args, url: "https://example.invalid/" }), { code: "invalid_arguments" });
+    assert.equal(calls.length, before);
+    respond(new Response(jpeg, { headers }));
+    const page = await reader.read(grant, op, args);
+    assert.deepEqual(page, { complete: true, items: [{ base64: Buffer.from(jpeg).toString("base64"), mediaType: "image/jpeg" }] });
+    assert.equal(calls[before]?.method, "GET");
+    assert.equal(calls[before]?.url, "https://graph.microsoft.com/v1.0" + path);
+  }
+  const before = calls.length;
+  await assert.rejects(reader.read(grant, "people.contacts.folderImage", { folderId, contactId }));
+  await assert.rejects(reader.read(grant, "people.contacts.image", { contactId: folderContact }));
+  assert.equal(calls.length, before);
+  for (const response of [
+    new Response(jpeg, { headers: { "Content-Type": "image/png" } }),
+    new Response(new Uint8Array(10001), { headers }),
+    new Response("invalid", { headers }),
+  ]) {
+    respond(response);
+    await assert.rejects(reader.read(grant, "people.profile.image", {}));
+  }
 });

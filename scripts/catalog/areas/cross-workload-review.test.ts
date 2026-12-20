@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { classify, type Source } from "../families.ts";
-import { area } from "./cross-workload-review.ts";
+import { area, resolutions } from "./cross-workload-review.ts";
 
 function family(method: string, path: string, documentation: string[] = []) {
   const source: Source = {
@@ -41,4 +41,19 @@ test("missing evidence leaves calls pending and unknown services or actions unma
   assert.equal(family("GET", "/unreviewed"), undefined);
   assert.equal(family("GET", "/me/newWorkload"), undefined);
   assert.equal(family("POST", "/me/activities/{id}/unreviewed"), undefined);
+});
+
+test("only the exact email lookup is selected on the users collection", () => {
+  const lookup = resolutions.filter(row => row.sourceId.endsWith(":users.user.ListUser"));
+  assert.equal(lookup.length, 2);
+  for (const proof of lookup) {
+    assert(proof.kind === "selected" || proof.kind === "alternate");
+    assert.equal(proof.scope, "User.ReadBasic.All");
+    assert.equal(proof.path, "/users");
+    assert.equal(proof.authority, "people.directory.lookup");
+    assert.deepEqual(JSON.parse(proof.projection), { displayName: { nullable: "string" }, mail: "string" });
+    const policy = JSON.parse(proof.preconditions);
+    assert.deepEqual(policy.args, { email: "smtp" });
+    assert.deepEqual(policy.filter, { field: "mail", op: "eq", arg: "email" });
+  }
 });

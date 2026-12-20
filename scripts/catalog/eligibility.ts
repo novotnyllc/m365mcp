@@ -181,6 +181,48 @@ const casts = new Map<string, ResourceFact>([
   ["device", ["device", "Represents a device registered in the", "Directory device inventory"]],
 ]);
 
+const accountMaintenance = new Map<string, string>([
+  ["restore", "directory-deleteditems-restore"],
+  ["retryServiceProvisioning", "user-retryserviceprovisioning"],
+  ["exportPersonalData", "user-exportpersonaldata"],
+  ["microsoft.graph.identityGovernance.attest", "user-attest"],
+  ["microsoft.graph.identityGovernance.addSelfAsSponsor", "user-addselfassponsor"],
+  ["microsoft.graph.identityGovernance.removeSelfAsSponsor", "user-removeselfassponsor"],
+]);
+
+function directoryTarget(path: string, method: string, version: string): ResourceFact | undefined {
+  const action = /^\/(?:me|users\/\{\})\/([\w.]+)$/.exec(path)?.[1];
+  if (method === "POST" && action) {
+    const api = accountMaintenance.get(action);
+    if (api) return ["user", "../api/" + api + ".md", "Directory account maintenance and guest governance"];
+    if (version === "beta" && action === "convertExternalToInternalMemberUser") {
+      return ["user", "user-convertexternaltointernalmemberuser.md", "Directory account conversion"];
+    }
+  }
+  if (/^\/(?:me|users\/\{\})\/sponsors(?:\/|$)/.test(path)) {
+    return ["user", "The users and groups responsible for this guest", "Guest privilege sponsors"];
+  }
+  if (/^\/(?:me|users\/\{\})\/sponsorOf(?:\/|$)/.test(path)) {
+    return ["user", "Directory objects that this user sponsors", "Directory sponsorship inventory"];
+  }
+  if (method === "POST" && path === "/groups/{}/restore") {
+    return ["group", "directory-deleteditems-restore.md", "Deleted directory group restoration"];
+  }
+  if (version !== "beta") return;
+  if (/^\/groups\/\{\}\/sponsorOf(?:\/|$)/.test(path)) {
+    return ["group", "directory objects that the group directly sponsors", "Group sponsorship inventory"];
+  }
+  if (method === "POST" && path === "/users/validatePassword") {
+    return ["user", "user-validatepassword.md", "Directory password policy"];
+  }
+  if (method === "POST" && /^\/me\/(?:get|delete)PasswordSingleSignOnCredentials$/.test(path)) {
+    return ["passwordsinglesignoncredentialset", "credentials that completely define a sign in flow", "Single sign-on credential management"];
+  }
+  if (/^\/(?:me|users\/\{\})\/appRoleAssignedResources\(appId='\{\}'\)$/.test(path)) {
+    return ["user", "user-list-approleassignedresources.md", "Application role assignment inventory"];
+  }
+}
+
 function administrativeTarget(path: string, method: string): ResourceFact | undefined {
   if (method === "GET") {
     const cast = /^\/(?:me|(?:groups|users|contacts)\/\{\})\/(?:createdObjects|ownedObjects|memberOf|transitiveMemberOf|members|owners|transitiveMembers)(?:\/\{\})?\/graph\.(\w+)(?:\/\$count)?$/.exec(path);
@@ -260,6 +302,18 @@ function otherTarget(path: string, method: string, version: string): ResourceFac
   for (const [route, slug, statement, task] of version === "beta" ? betaServices : otherServices) {
     if (route.test(path)) return [slug, statement, task];
   }
+  if (method !== "GET" && /^\/(?:external\/)?connections\/\{\}\/items(?:\/\{\})?$/.test(path)) {
+    return ["externalconnectors-externalitem", "An item added to a Microsoft Graph connection", "Connector index maintenance"];
+  }
+  if (method !== "GET" && /^\/(?:external\/)?connections\/\{\}\/items\/\{\}\/(?:activities(?:\/\{\})?|microsoft\.graph\.externalConnectors\.addActivities)$/.test(path)) {
+    return ["externalconnectors-externalactivity", "a record of a user interaction with an externalItem object", "Connector activity ingestion"];
+  }
+  // This namespace contains administrator-defined labels, distinct from
+  // assigning a label to an item or evaluating how it would apply.
+  if (version === "beta" && ["POST", "PATCH", "DELETE"].includes(method) &&
+      /^\/(?:(?:me|users\/\{\})\/)?security\/informationProtection\/sensitivityLabels(?:\/\{\})?$/.test(path)) {
+    return ["security-sensitivitylabel", "The admin-defined description for the label", "Purview sensitivity label definition management"];
+  }
   if (method !== "GET" && /^\/appCatalogs\/teamsApps(?:\/|$)/.test(path)) {
     return ["teamsapp", "an app in the Microsoft Teams app catalog", "Teams app catalog publishing and maintenance"];
   }
@@ -285,7 +339,7 @@ function modelLimit(source: Source, resources: Evidence["resourcePages"]) {
       "review term set collection restrictions");
     return exclude(page, "Stable store.sets supports addressing a specific set only. Keep group-scoped lists separate.");
   }
-  const fact = administrativeTarget(path, method) ?? otherTarget(path, method, version);
+  const fact = administrativeTarget(path, method) ?? directoryTarget(path, method, version) ?? otherTarget(path, method, version);
   if (!fact) return;
   const [slug, statement, task] = fact;
   const page = version + ":resources/" + slug + ".md";

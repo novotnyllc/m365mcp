@@ -8,6 +8,7 @@ import { search, searchOperation } from "../src/search.ts";
 import { MailReader, type CursorStore, type GraphGrant } from "../src/transport.ts";
 
 const mail = { op: "mail.search" };
+const findMeeting = "meetings.online.find";
 const meeting = { op: "meetings.online.get", args: { meetingId: "shared" } };
 const drives = { op: "files.drives.list" };
 const root = "files.drive.root.children.list";
@@ -112,6 +113,20 @@ test("only explicitly supported registered reads with reachable producers are di
   assert.throws(() => searchOperation(g, [contract(root), contract(root)]), { code: "unavailable" });
 });
 
+test("meeting search requires the current revision and the selected join ID producer", async t => {
+  const f = fixture(t, () => assert.fail("unreachable meeting source"));
+  const active = f.grant(findMeeting, meeting.op);
+  assert.deepEqual(searchOperation(active, extraReads)?.sources.map(s => s.op), [meeting.op]);
+  assert.equal(searchOperation(active, [contract(meeting.op)]), undefined);
+  const old = { ...contract(meeting.op).right, revision: "1" };
+  for (const grant of [f.grant(meeting.op), { ...active, rights: [contract(findMeeting).right, old] }]) {
+    assert.equal(searchOperation(grant, extraReads), undefined);
+    await assert.rejects(f.run(grant, { ...term, sources: [meeting] }), { code: "unavailable" });
+  }
+  await assert.rejects(f.run(active, { ...term, sources: [meeting] }), { code: "invalid_arguments" });
+  assert.deepEqual(f.dispatches, []);
+});
+
 test("a new matching source grant and registration still require review for search", async t => {
   const f = fixture(t, () => Response.json({}));
   const future = defineRead({
@@ -149,7 +164,7 @@ test("denied names, scopes, stale contracts and unknown sources leave no hints o
 
 test("bounded input and protected arguments are validated across sources before dispatch", async t => {
   const f = fixture(t, () => Response.json({ value: [] }));
-  const g = f.grant(mail.op, drives.op, root, meeting.op);
+  const g = f.grant(mail.op, drives.op, root, findMeeting, meeting.op);
   const valid = { ...term, sources: [mail] };
   for (const extra of [
     { limit: 0 }, { limit: 6 }, { limit: 1.5 }, { query: "a".repeat(129) }, { query: "..." }, { query: "x OR body:y" },
@@ -170,22 +185,29 @@ test("meeting and mail retain provenance and hide extra links when a protected f
     const url = new URL(request.url);
     if (url.pathname === "/v1.0/me/drives") return Response.json({ value: [wireDrive] });
     if (url.pathname === "/v1.0/me/messages") return Response.json({ value: [message, message] });
+    if (url.pathname === "/v1.0/me/onlineMeetings") {
+      return Response.json({ value: [{ ...wireMeeting, joinMeetingIdSettings: { joinMeetingId: "1234567890" } }] });
+    }
     if (url.pathname.endsWith("/onlineMeetings/shared")) return Response.json(wireMeeting);
     throw new DOMException("hidden provider details", "TimeoutError");
   });
-  const g = f.grant(mail.op, drives.op, root, meeting.op);
+  const g = f.grant(mail.op, drives.op, root, findMeeting, meeting.op);
   const driveId = (await f.reader.read(g, drives.op, {})).items[0]?.id;
   assert.match(String(driveId), /^ref_/);
-  const result = await f.run(g, { ...term, sources: [mail, { op: root, args: { driveId } }, denied, meeting] });
-  assert.deepEqual(f.dispatches, [drives.op, "mail.read", root, meeting.op]);
-  assert.deepEqual(result.items.map(i => [i.id, i.op]), [["shared", mail.op], ["shared", meeting.op]]);
+  const meetingId = (await f.reader.read(g, findMeeting, { joinMeetingId: "1234567890" })).items[0]?.id;
+  assert.match(String(meetingId), /^ref_/);
+  const result = await f.run(g, { ...term, sources: [
+    mail, { op: root, args: { driveId } }, denied, { op: meeting.op, args: { meetingId } },
+  ] });
+  assert.deepEqual(f.dispatches, [drives.op, findMeeting, "mail.read", root, meeting.op]);
+  assert.deepEqual(result.items.map(i => [i.id, i.op]), [["shared", mail.op], [meetingId, meeting.op]]);
   assert.deepEqual(result.coverage.map(c => [c.op, c.status, c.error]),
     [[mail.op, "end", undefined], [root, "failed", "provider_error"], [meeting.op, "end", undefined]]);
   assert.equal(result.complete, false);
   assert.doesNotMatch(JSON.stringify(result), /hidden|record|secret|https:|b!owner|join|lineage/i);
-  assert.equal(new URL(f.calls[1]!.url).searchParams.get("$search"), '"project"');
-  assert.equal(new URL(f.calls[2]!.url).pathname, "/v1.0/drives/b!owner/root/children");
-  assert.equal(f.db.prepare("SELECT SUM(requests) AS total FROM mail_quota").get()?.total, 4);
+  assert.equal(new URL(f.calls[2]!.url).searchParams.get("$search"), '"project"');
+  assert.equal(new URL(f.calls[3]!.url).pathname, "/v1.0/drives/b!owner/root/children");
+  assert.equal(f.db.prepare("SELECT SUM(requests) AS total FROM mail_quota").get()?.total, 5);
 });
 
 for (const [language, query, exact] of [
