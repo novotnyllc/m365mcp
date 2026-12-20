@@ -103,13 +103,18 @@ strong{font-weight:625}
 details{border:1px solid var(--line);border-radius:10px;background:var(--surface)}
 summary{padding:12px 16px;cursor:pointer;color:var(--accent);font-weight:600}
 summary:hover{text-decoration:underline}
-details>dl{padding:0 16px 16px}
+details>dl,.preview details>p{padding:0 16px 16px}
+.preview details>p{color:var(--muted)}
+.account details{border:none;background:transparent;font-size:.8125rem}
+.account summary{padding:6px 0 0}
+.account details>dl{padding:8px 0 0;grid-template-columns:auto minmax(0,1fr)}
+.account details dd{font-family:ui-monospace,monospace}
 dl{display:grid;grid-template-columns:minmax(96px,30%) minmax(0,1fr);gap:10px 14px}
 dt{color:var(--muted)}
 dd{min-width:0}
 code,pre{font-family:ui-monospace,"Cascadia Code",monospace;font-size:.875em;white-space:pre-wrap;overflow-wrap:anywhere}
 pre{font:inherit;white-space:pre-wrap;tab-size:4}
-.warning,.preview>p:nth-of-type(2),.preview>dl+p{
+.warning,.content>p.warning{
   color:var(--warn);background:color-mix(in srgb,var(--warn) 8%,var(--surface));
   border-inline-start:3px solid var(--warn);padding:13px 15px;font-size:.9375rem;border-radius:3px 8px 8px 3px}
 .preview>p:first-of-type{font-size:.8125rem}
@@ -130,7 +135,8 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
 .actions{justify-content:flex-end;gap:12px;padding:20px var(--gutter);border-top:1px solid var(--line);background:var(--surface);border-radius:0 0 16px 16px}
 .actions button{min-height:44px;justify-content:center;padding:10px 18px;gap:10px;line-height:1.3;font-weight:600;
   font-size:.9375rem;border:1px solid var(--line);background:var(--surface);border-radius:8px;cursor:pointer}
-.actions button[value=allow]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.actions button[value=edit]{margin-right:auto;color:var(--accent);border-color:transparent}
+.actions button[value=allow],.actions:not(:has(button[value=allow])) button[value=edit]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .actions button:hover:not(:disabled),.appearance select:hover{border-color:var(--muted);background:var(--subtle)}
 .actions button[value=allow]:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 85%,var(--ink));color:var(--accent-ink)}
 .actions button:disabled{opacity:.6;cursor:not-allowed}
@@ -148,6 +154,10 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
   .actions{gap:8px;padding-block:16px}
   .actions button{padding-inline:12px}
   .actions button[value=allow]{flex:1}
+  [data-stage=review] .actions{flex-wrap:wrap}
+  [data-stage=review] .actions button[value=allow]{flex-basis:100%}
+  [data-stage=review] .actions button[value=edit]{margin-right:0}
+  .account details>dl{display:block}
   dl{display:block}
   dt:not(:first-child){margin-top:10px}
 }
@@ -166,7 +176,7 @@ function icon(path: string, size = 18) {
 }
 
 function brand(name: string) {
-  const mark = name === 'Scope Ferry'
+  const mark = name === 'Sample Workspace'
     ? 'M3 12l9-3 9 3-3 6-6 2-6-2zM6 11V6h12v5M10 6V3h4v3M12 9v7M2 21l4-1m12 0 4 1'
     : 'M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5';
   return `<header class="brand"><div class="product">${icon(mark,32)}<span>${escape(name)}</span></div>
@@ -177,11 +187,15 @@ function brand(name: string) {
 }
 
 function account(identity: Identity) {
-  const { name, email, oid, tid } = identity;
+  const { name, email, oid, tid, nickname } = identity;
   return `<div class="account">${icon('M20 21v-2a6 6 0 0 0-6-6h-4a6 6 0 0 0-6 6v2M16 6a4 4 0 1 1-8 0 4 4 0 1 1 8 0',24)}
-    <div><strong><bdi>${escape(name || email || oid)}</bdi></strong>
+    <div><strong><bdi>${escape(name || email || 'Work or school account')}</bdi></strong>
     ${email && name && email !== name ? `<small><bdi>${escape(email)}</bdi></small>` : ''}
-    <small>Tenant <bdi>${escape(tid)}</bdi></small></div></div>`;
+    ${nickname ? `<small><bdi>${escape(nickname)}</bdi></small>` : ''}
+    <details><summary>Account details</summary><dl>
+      <dt>Tenant ID</dt><dd><bdi>${escape(tid)}</bdi></dd>
+      <dt>Account ID</dt><dd><bdi>${escape(oid)}</bdi></dd>
+    </dl></details></div></div>`;
 }
 
 type Screen = {
@@ -221,7 +235,9 @@ export function screen(options: Screen) {
     ${form ? `<form method="post" action="/oauth/consent"><input type="hidden" name="csrf" value="${escape(form.csrf)}">` : ''}
     <div class="section"><div class="progress">${progress(options)}</div><h1>${escape(title)}</h1>
     ${identity ? account(identity) : ''}<div class="content">${content}</div></div>
-    ${form ? `<footer class="actions"><button name="decision" value="cancel" formnovalidate>Cancel</button>
+    ${form ? `<footer class="actions">
+      ${stage === 'review' ? '<button name="decision" value="edit" formnovalidate>Edit choices</button>' : ''}
+      <button name="decision" value="cancel" formnovalidate>Cancel</button>
       ${allow}</footer></form>` : ''}</main>
     ${assets?.js ? `<script nonce="${nonce}">${assets.js}</script>` : ''}</body></html>`;
   const redirect = form?.redirect ? ' ' + new URL(form.redirect).origin : '';
