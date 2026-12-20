@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, review, type Source } from "../families.ts";
-import { area } from "./onenote.ts";
+import { reads } from "../../../packages/graph/src/reads/onenote.ts";
+import { trustedReads } from "../resolution.ts";
+import { area, resolutions } from "./onenote.ts";
 
 function operation(method: string, path: string, version = "v1.0"): Source {
   return {
@@ -90,4 +92,33 @@ test("unknown owners, segments and methods stay unclassified", () => {
   for (const row of unknown) assert.equal(classify(area, row), undefined, row.id);
   assert.throws(() => review(area, [operation("GET", "/me/onenote/unknown")]), /unclassified/);
   assert.equal(classify(area, { ...operation("GET", "/me/onenote/notebooks"), topic: "SharePoint" }), undefined);
+});
+
+test("OneNote proofs pair only the reviewed owner hierarchy and preserve the alternate section page", () => {
+  const transports = trustedReads(reads);
+  assert.equal(transports.length, 10);
+  assert.equal(resolutions.length, 20);
+  assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
+  for (const transport of transports) {
+    const { id, path, operationId, documentation } = transport;
+    assert.equal(transport.version, "v1.0");
+    assert.equal(transport.method, "GET");
+    assert.equal(transport.scope, "Notes.Read");
+    assert.match(path, /^\/me\/onenote\//);
+    assert.doesNotMatch(path, /\/(?:content|resources)|^\/me\/onenote\/(?:sectionGroups|sections|pages)$/);
+    const family = decide(operation("GET", path));
+    assert.equal(family.effect, "read");
+    assert.equal(family.status, undefined);
+    for (const version of ["v1.0", "beta"]) {
+      const proof = resolutions.find(row => row.sourceId === version + ":" + operationId);
+      assert.ok(proof && proof.kind !== "excluded");
+      assert.equal(proof.transportId, id);
+      assert.equal(proof.version, version);
+      assert.equal(proof.kind, version === "beta" ? "alternate" : "selected");
+      assert.equal(proof.documentation, version === "beta" && id === "onenote.section" ? "section-get" : documentation);
+      for (const key of ["target", "method", "path", "scope", "authority", "projection", "paging", "effect", "preconditions"] as const) {
+        assert.equal(proof[key], transport[key]);
+      }
+    }
+  }
 });
