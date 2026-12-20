@@ -877,3 +877,34 @@ for (const op of ["mail.recall", "mail.unsubscribe"]) {
       ? "/beta/me/mailFolders/sentitems/messages/M%3D/recall" : "/beta/users/" + oid + "/messages/M%3D/unsubscribe"]);
   });
 }
+
+test("same-named folders show distinct paths before IDs and an ancestor substitution invalidates approval", async t => {
+  const { f, preview, connect, calls } = setup(t);
+  const account = await connect(["mail.move"]);
+  const source = { id: "sourceFolder", displayName: "Archive", parentFolderId: "left" };
+  const destination = { id: "targetFolder", displayName: "Archive", parentFolderId: "right" };
+  const folders = new Map([
+    ["msgfolderroot", { id: "root" }], ["deleteditems", { id: "removed" }],
+    [source.id, source], [destination.id, destination],
+    ["left", { id: "left", displayName: "Personal", parentFolderId: "root" }],
+    ["right", { id: "right", displayName: "Team", parentFolderId: "root" }],
+    ["replacement", { id: "replacement", displayName: "Team", parentFolderId: "root" }],
+  ]);
+  f.graph = request => {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/messages/original")) return Response.json({
+      id: "original", subject: "Report", isDraft: false, changeKey: "v1", parentFolderId: source.id,
+    });
+    return Response.json(folders.get(path.split("/").at(-1)));
+  };
+  const proposal = await account.propose({ op: "mail.move", args: { id: "original", destinationId: destination.id } });
+  const page = await preview(proposal, {}, "es");
+  const html = await page.clone().text();
+  assert.match(html, /Carpeta de origen.*&quot;Personal&quot; \/ &quot;Archive&quot;/);
+  assert.match(html, /Carpeta de destino.*&quot;Team&quot; \/ &quot;Archive&quot;/);
+  assert.ok(html.indexOf("Carpeta de destino") < html.indexOf("Id. del mensaje"));
+  destination.parentFolderId = "replacement";
+  assert.match(await (await f.consent(page)).text(), /Not sent/);
+  assert.equal((await account.status(proposal.intentId)).status, "NotSent");
+  assert.ok(calls.every(request => request.method === "GET"));
+});
