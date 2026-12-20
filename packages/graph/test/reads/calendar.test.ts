@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { reads } from "../../src/reads/calendar.ts";
+import { reads, pendingCalendarReads } from "../../src/reads/calendar.ts";
 import { MailReader, type GraphGrant, type Page } from "../../src/transport.ts";
 
 const interval = { startDateTime: "2030-02-04T09:00:00+01:00", endDateTime: "2030-02-04T11:00:00+01:00" };
@@ -42,6 +42,7 @@ function fixture(t: TestContext) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const store = new Map<string, string>();
+  const evidence = [...reads, ...pendingCalendarReads];
   const reader = new MailReader(() => ({
     async get(_, key) { return store.get(key); },
     async put(_, value, _expires, recheck) {
@@ -50,10 +51,10 @@ function fixture(t: TestContext) {
       store.set(key, value);
       return key;
     },
-  }), { exec(query, ...args) { return db.prepare(query).all(...args); } }, reads);
+  }), { exec(query, ...args) { return db.prepare(query).all(...args); } }, evidence);
   const grant: GraphGrant = {
     identity: { tid: "tenant", oid: "user" }, clientId: "client", lineage: "line", generation: 1,
-    revision: 1, rev: "current", policyVersion: "policy", rights: reads.map(r => r.right),
+    revision: 1, rev: "current", policyVersion: "policy", rights: evidence.map(r => r.right),
     recheck() {}, dispatch(_, prepare) { return prepare("synthetic")(); },
   };
   let reply: unknown;
@@ -297,4 +298,28 @@ test("a bounded UTC work plan view uses only the pinned function arguments and o
   await deny("work.occurrences", interval);
   await deny("work.occurrences", { ...dates, endDateTime: "2030-03-08T00:00:00Z" });
   await deny("work.occurrences", { ...dates, endDateTime: dates.startDateTime });
+});
+
+test("reminders use the documented quoted UTC interval and seal only reminder event references", async t => {
+  const { reader, grant, reply, calls, deny } = fixture(t);
+  const args = { startDateTime: "2030-02-04T00:00:00.345Z", endDateTime: "2030-02-05T00:00:00Z" };
+  const item = { eventId: event.id, eventSubject: event.subject, eventStartTime: event.start, eventEndTime: event.end,
+    reminderFireTime: { dateTime: "2030-02-04T07:45:00.0000000", timeZone: "UTC" } };
+  reply({ value: [{ ...item, changeKey: "PRIVATE", eventLocation: "PRIVATE", eventWebLink: "PRIVATE" }] });
+  const read = () => reader.read(grant, "calendar.personal.reminders", args);
+  const page = await read();
+  assert.equal(calls[0]?.url, "https://graph.microsoft.com/v1.0/me/reminderView(startDateTime='2030-02-04T00:00:00.3450000',endDateTime='2030-02-05T00:00:00.0000000')");
+  const eventId = page.items[0]?.eventId;
+  assert.ok(typeof eventId === "string" && eventId.startsWith("ref_"));
+  assert.deepEqual(page.items, [{ ...item, eventId }]);
+  assert.doesNotMatch(JSON.stringify(page), /PRIVATE|Series=/);
+  await deny("personal.event", { eventId });
+  for (const invalid of [interval, { ...args, limit: 2 }, { ...args, endDateTime: args.startDateTime },
+    { ...args, endDateTime: "2030-03-10T00:00:00Z" }, { ...args, startDateTime: "2030-02-04T00:00:00Z')" }]) {
+    await deny("personal.reminders", invalid);
+  }
+  reply({ value: [{ ...item, eventId: undefined }] });
+  await assert.rejects(read());
+  reply({ value: Array(11).fill(item) });
+  await assert.rejects(read());
 });
