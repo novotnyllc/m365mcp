@@ -74,9 +74,16 @@ test("independent account and CSRF checks, inert exact preview, one durable clai
   const page = await preview(second);
   const html = await page.clone().text();
   assert.match(html, /Send new message/);
+  assert.ok(html.indexOf("Approving sends this message now") > html.indexOf("</dl>"));
   assert.match(html, /hidden@example.test/);
   assert.match(html, /&lt;img/);
-  assert.doesNotMatch(html, /<img|<script/);
+  assert.match(html, /&lt;script&gt;bad\(\)&lt;\/script&gt;/);
+  const csp = page.headers.get("Content-Security-Policy");
+  const nonce = /script-src 'nonce-([\w-]+)'/.exec(csp)?.[1];
+  assert.ok(nonce);
+  assert.equal(html.match(/<script/gi)?.length, 1);
+  assert.ok(html.includes(`<script nonce="${nonce}">`));
+  assert.doesNotMatch(html.slice(html.indexOf("<body")), /<img|<script/i);
   assert.equal(page.headers.get("X-Frame-Options"), "DENY");
   assert.match(page.headers.get("Cache-Control"), /no-store/);
   const serialized = JSON.stringify(row(intentId));

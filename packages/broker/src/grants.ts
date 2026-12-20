@@ -34,9 +34,10 @@ export type BrokerOptions = {
   rights: readonly Right[];
   baseScopes?: readonly string[];
   handle(request: Request, grant: Grant): Promise<Response>;
+  startSummary?: string;
   choiceAssets?: { css: string; js: string };
   renderChoices?(identity: Identity, rights: readonly Right[], context: {
-    selected: readonly string[]; pending: readonly Right[]; language: string | null;
+    selected: readonly string[]; prior?: readonly string[]; pending: readonly Right[]; language: string | null;
   }): string;
   expire?(now: number): void;
   nextExpiry?(): number | null;
@@ -44,6 +45,7 @@ export type BrokerOptions = {
     Promise<Pick<Identity, 'name' | 'email' | 'nickname'>>;
   invalidate?(lineage: string, retire: boolean): void;
   approval?: {
+    acceptedSummary?: string;
     preview(ref: string, grant: Grant): Promise<string>;
     confirm(ref: string, grant: Grant, acknowledgment?: string): Promise<Response>;
     cancel?(ref: string, grant: Grant): void;

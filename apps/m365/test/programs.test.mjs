@@ -92,6 +92,10 @@ async function fixture(t, activate) {
     const login = await runtime.dispatchFetch(issuer + "/authorize?" + new URLSearchParams({
       ...auth, code_challenge: digest(verifier),
     }));
+    const start = await login.clone().text();
+    assert.match(start, /Productivity Connector/);
+    assert.match(start, /Connect your Microsoft 365 work account\./);
+    assert.doesNotMatch(start, /Scope Ferry/);
     const choices = await callback(await submit(login));
     const html = await choices.clone().text();
     assert.equal(html.includes('value="mail.programs"'), activate);

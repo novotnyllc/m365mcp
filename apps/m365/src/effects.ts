@@ -195,7 +195,7 @@ export function effects(sql: SqlStorage, keys: Keyring, reader: MailReader) {
       async preview(ref: string, grant: Grant) {
         const { proposal, row } = pending(ref, grant);
         requireValid(!active.has(row.mailbox));
-        return renderApproval(grant, proposal.intentId, proposal.review, acknowledgment(row.mailbox, ref));
+        return renderApproval(grant, proposal, acknowledgment(row.mailbox, ref));
       },
       confirm,
       cancel(ref: string, grant: Grant) {
