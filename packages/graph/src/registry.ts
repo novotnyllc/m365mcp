@@ -24,14 +24,13 @@ import { reads as sharepoint } from "./reads/sharepoint.ts";
 import { membershipPlans, personalActivity, reads as tasks } from "./reads/tasks.ts";
 import { reads as teams } from "./reads/teams.ts";
 
-const pendingReads: readonly ReadContract[] = [];
+const pendingReads: readonly ReadContract[] = [...profileSelectors, ...profileVisibility];
 
 // Eligible for separate consent and review in the application release snapshot.
 const candidates: readonly ReadContract[] = [
   personalActivity, membershipPlans,
   groupMembership, ...groupMailReads,
   calendarMemberLookup, ...sharedCalendarReads, peopleMemberLookup, ...sharedPeopleReads,
-  ...profileSelectors, ...profileVisibility,
   ...profileReads,
 ];
 
