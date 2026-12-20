@@ -246,7 +246,21 @@ const formats = new Map([
 
 function generatedNavigation(row: Source, key: string) {
   if (row.kind !== "operation" || row.topic !== "Tasks" || row.documentation.length || row.scopes.length ||
-      row.id !== row.version + ":" + row.operationId || !planner.has(key)) return;
+      row.id !== row.version + ":" + row.operationId) return;
+  // The Unified overview explicitly distinguishes deep inserts from standalone
+  // CRUD. A custom value on task creation does not prove a standalone POST.
+  if (row.version === "beta" && unified.has(key)) {
+    const action = { POST: "Create", PATCH: "Update", DELETE: "Delete" }[row.method];
+    if (!action) return;
+    for (const [property, resource] of [["messages", "plannerChatMessage"], ["customFieldValues", "customFieldValue"]] as const) {
+      const item = action === "Create" ? "" : "/{" + resource + "-id}";
+      if (row.path === "/planner/tasks_v2/{task-id}/" + property + item &&
+          row.operationId === "planner.tasks_v2." + action + property[0]?.toUpperCase() + property.slice(1)) {
+        return { parent: "task", property, resource, methods: ["task-list-" + property.toLowerCase(), resource.toLowerCase() + "-get"] };
+      }
+    }
+  }
+  if (!planner.has(key)) return;
   if (row.version === "beta" &&
       (row.method === "POST" && key.endsWith("/plans/{}/historyItems") && row.operationId.endsWith(".CreateHistoryItems") ||
        row.method === "PATCH" && key.endsWith("/plans/{}/historyItems/{}") && row.operationId.endsWith(".UpdateHistoryItems") ||
@@ -281,9 +295,9 @@ export function assertEvidence(evidence: Evidence) {
     assertReadOnlyNavigation(evidence, row, expected);
     reviewed.push(JSON.stringify([row.id, row.version, row.operationId, row.method, row.path, row.parameters, row.documentation, row.scopes]));
   }
-  assert.equal(reviewed.length, 188, "Planner generated navigation count changed");
+  assert.equal(reviewed.length, 194, "Planner generated navigation count changed");
   assert.equal(createHash("sha256").update(JSON.stringify(reviewed.sort())).digest("hex"),
-    "d25c900d1509d97784bacc857275209280c41a23c67130f7060b53850716245f", "Planner navigation evidence changed");
+    "bdc0f26d11c5d2098d05c22988c3e01af37da15f6a157c7453b45c1b7ccfc01b", "Planner navigation evidence changed");
 }
 
 function rule(id: string, routes: Routes): Rule {
@@ -297,12 +311,12 @@ function rule(id: string, routes: Routes): Rule {
       return { ...family, status: "excluded", reason: "The retired baseTask API stopped returning data.",
         evidence: "https://learn.microsoft.com/en-us/graph/api/resources/tasks-overview?view=graph-rest-beta&preserve-view=true" };
     }
-    const navigation = routes === planner && generatedNavigation(row, key);
+    const navigation = (routes === planner || routes === unified) && generatedNavigation(row, key);
     if (navigation) {
       const { parent, property, resource, methods } = navigation;
       return { ...family, status: "excluded",
         reason: parent + "." + property + " is read-only. The " + resource + " method table lists only " +
-          methods.join(" and ") + ". No delegated " + row.method + " is documented for this relationship.",
+          methods.join(" and ") + ". No standalone delegated " + row.method + " is documented for this relationship.",
         evidence: "https://learn.microsoft.com/en-us/graph/api/resources/" + resource.toLowerCase() +
           "?view=graph-rest-" + row.version + (row.version === "beta" ? "&preserve-view=true" : "") + "#methods" };
     }

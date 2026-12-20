@@ -202,6 +202,12 @@ test("only reviewed generated Planner mutations are candidates for read-only nav
     return { ...source, id: version + ":" + operationId, operationId };
   }
   for (const source of [
+    generated("/planner/tasks_v2/{task-id}/customFieldValues", "POST", "planner.tasks_v2.CreateCustomFieldValues"),
+    generated("/planner/tasks_v2/{task-id}/customFieldValues/{customFieldValue-id}", "PATCH", "planner.tasks_v2.UpdateCustomFieldValues"),
+    generated("/planner/tasks_v2/{task-id}/customFieldValues/{customFieldValue-id}", "DELETE", "planner.tasks_v2.DeleteCustomFieldValues"),
+    generated("/planner/tasks_v2/{task-id}/messages", "POST", "planner.tasks_v2.CreateMessages"),
+    generated("/planner/tasks_v2/{task-id}/messages/{plannerChatMessage-id}", "PATCH", "planner.tasks_v2.UpdateMessages"),
+    generated("/planner/tasks_v2/{task-id}/messages/{plannerChatMessage-id}", "DELETE", "planner.tasks_v2.DeleteMessages"),
     generated("/planner/tasks/{plannerTask-id}/details", "DELETE", "planner.tasks.DeleteDetails", "v1.0"),
     generated("/planner/plans/{plannerPlan-id}/details", "DELETE", "planner.plans.DeleteDetails"),
     generated("/planner/tasks/{plannerTask-id}/bucketTaskBoardFormat", "DELETE", "planner.tasks.DeleteBucketTaskBoardFormat"),
@@ -212,11 +218,14 @@ test("only reviewed generated Planner mutations are candidates for read-only nav
     const result = classify(area, source);
     assert.equal(result?.status, "excluded");
     assert.match(result.reason, /read-only/);
-    assert.match(result.evidence, /graph\/api\/resources\/planner\w+.*#methods$/);
+    assert.match(result.evidence, /graph\/api\/resources\/(?:planner\w+|customfieldvalue).*#methods$/);
     assert.equal(classify(area, { ...source, scopes: ["Tasks.ReadWrite"] })?.status, "review");
     assert.equal(classify(area, { ...source, documentation: ["new-page"] })?.status, "review");
     assert.equal(classify(area, { ...source, operationId: "different" })?.status, "review");
   }
+  assert.equal(classify(area, generated("/planner/tasks_v2/{task-id}/messages", "POST", "planner.tasks.CreateMessages"))?.status, "review");
+  assert.equal(classify(area, generated("/planner/tasks_v2/{task-id}/checklist", "POST", "planner.tasks_v2.CreateChecklist"))?.status, "review");
+  assert.equal(classify(area, generated("/planner/tasks_v2/{task-id}/messages", "GET", "planner.tasks_v2.ListMessages"))?.status, "review");
   assert.equal(decision("/planner/tasks/{}/details", "PATCH").status, "review");
   assert.equal(decision("/planner/tasks/{}/messages/{}", "DELETE").status, "review");
   assert.equal(decision("/planner/plans/{}/historyItems", "GET").status, "review");
