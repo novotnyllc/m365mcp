@@ -131,14 +131,14 @@ const descriptions = new Map([
     ja: "処理時点でフォルダー内にある新着メールを含むすべてのメールを既読にします。開封確認は送信しません。",
   }],
   ["mail.read", {
-    en: "View folders, search messages and read mail in your mailbox.",
-    es: "Ver carpetas, buscar mensajes y leer correos de tu buzón.",
+    en: "View folders, search messages and read message text in your own mailbox.",
+    es: "Ver carpetas, buscar mensajes y leer el texto de los mensajes de tu buzón.",
     ja: "自分のメールボックス内のフォルダーを表示し、メッセージを検索して本文を読みます。",
   }],
   ["mail.move", {
-    en: "Move one message to another folder in your mailbox.",
-    es: "Mover un mensaje a otra carpeta de tu buzón.",
-    ja: "メッセージを自分のメールボックス内の別のフォルダーに移動します。",
+    en: "Move a message within your mailbox. Finding the folder needs Read mail. Moving to Deleted Items needs separate permission.",
+    es: "Mover un mensaje dentro de tu buzón. Para buscar la carpeta necesitas Leer correo. Mover a Elementos eliminados requiere un permiso aparte.",
+    ja: "自分のメールボックス内でメールを移動します。移動先の検索にはメールの読み取り、削除済みアイテムへの移動には別の許可が必要です。",
   }],
   ["mail.createDraft", {
     en: "Save a plain-text message in Outlook for you to send.",
@@ -151,9 +151,9 @@ const descriptions = new Map([
     ja: "元の会話に返信の下書きを作成します。送信は Outlook で行ってください。",
   }],
   ["mail.editDraft", {
-    en: "Edit a draft without sending it. You could lose changes saved in Outlook at the same time.",
-    es: "Editar un borrador sin enviarlo. Los cambios que guardes a la vez en Outlook podrían perderse.",
-    ja: "下書きを送信せずに編集します。同時に Outlook で保存した変更が失われる場合があります。",
+    en: "Edit a draft without sending it. Every edit requires a version check. Only subject edits were tested for conflicts. Unsynced Outlook saves may overwrite changes.",
+    es: "Editar un borrador sin enviarlo. Siempre se comprueba la versión. Solo se probaron conflictos al editar el asunto. Los cambios sin sincronizar en Outlook podrían sobrescribir la edición.",
+    ja: "下書きを送信せずに編集します。毎回バージョンを確認します。競合テストは件名の編集だけで行いました。Outlook の未同期の保存内容で変更が上書きされることがあります。",
   }],
   ["mail.send", {
     en: "Each new plain-text message needs your approval before sending. Send existing drafts yourself in Outlook.",
@@ -188,7 +188,9 @@ function choice(right: PickerRight, locale: keyof typeof notices): Choice {
     const title = right.picker.section;
     return { right, title, section: title.toLowerCase().replaceAll(" ", ""), access: right.effect };
   }
-  if (!mailRights.some(r => r.id === right.id && r.revision === right.revision && r.effect === right.effect)) return individual;
+  if (!mailRights.some((r: Right) => r.id === right.id && r.revision === right.revision && r.effect === right.effect &&
+      r.scopes.length === right.scopes.length && r.scopes.every(scope => right.scopes.includes(scope)) &&
+      JSON.stringify(r.limits) === JSON.stringify(right.limits))) return individual;
   switch (right.id) {
     case "mail.read":
     case "mail.move":
