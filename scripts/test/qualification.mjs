@@ -60,16 +60,40 @@ function extract(source, commit, signers) {
   };
 }
 
-function run([mode, commit, signers, edition, config, pin, output, approval, version, phase, namespace]) {
+export function reviewOptions(mode, edition, rest) {
+  const args = [...rest];
+  let workerIdSHA256;
+  if (args.at(-2) === "--activation") {
+    workerIdSHA256 = args.pop();
+    args.pop();
+    assert(/^[a-f0-9]{64}$/.test(workerIdSHA256));
+  }
+  let programs;
+  if (args.at(-3) === "--programs") {
+    const [, seal, monthlyLimit] = args.splice(-3);
+    assert(edition === "expanded" && /^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(seal));
+    assert(/^(?:[1-9]\d{0,2}|1000)$/.test(monthlyLimit));
+    programs = { seal, monthlyLimit };
+  }
+  assert(args.length === 0 || args.length === 3);
+  const [version, phase, namespace] = args;
+  if (version !== undefined) {
+    assert(mode === "verify" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(version));
+    assert(phase === "pinned" || (phase === "bootstrap" && !programs));
+    assert(edition === "backend" ? namespace === "-" : /^[a-f0-9]{64}$/.test(namespace));
+  }
+  if (workerIdSHA256) assert(phase === "pinned");
+  const purpose = workerIdSHA256 ? "activation" : phase === "pinned" ? "pinned-readback" : phase ?? "artifact";
+  return { version, phase, namespace, programs, purpose, workerIdSHA256 };
+}
+
+function run([mode, commit, signers, edition, config, pin, output, approval, ...rest]) {
   assert.equal(process.version, "v26.15.0");
   assert.equal(realpathSync(process.cwd()), repository);
   assert(["prepare", "verify"].includes(mode) && Object.hasOwn(editions, edition));
   assert(edition === "expanded" ? /^[a-f0-9]{64}(?:\.[a-f0-9]{64}){2}$/.test(approval) : approval === "-");
-  if (version !== undefined) {
-    assert(mode === "verify" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(version));
-    assert(["bootstrap", "pinned"].includes(phase));
-    assert(edition === "backend" ? namespace === "-" : /^[a-f0-9]{64}$/.test(namespace));
-  }
+  const review = reviewOptions(mode, edition, rest);
+  const { version, phase, purpose } = review;
   const file = resolve(config);
   assert.equal(realpathSync(file), file);
   assert.equal(dirname(file), join(repository, editions[edition], "private"));
@@ -92,8 +116,7 @@ function run([mode, commit, signers, edition, config, pin, output, approval, ver
     const options = { ...pipe, cwd: source, env };
     stage = "offline locked install";
     execFileSync("npm", ["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], options);
-    const args = ["scripts/test/qualification-artifacts.mjs", mode, edition, file, pin, resolve(output), approval];
-    if (version) args.push(version, phase, namespace);
+    const args = ["scripts/test/qualification-artifacts.mjs", mode, edition, file, pin, resolve(output), approval, JSON.stringify(review)];
     stage = version ? "approval, rebuild and provider version" : "private config, approval, rebuild and artifacts";
     const result = execFileSync(process.execPath, args, {
       ...options, stdio: [version ? "inherit" : "ignore", "pipe", "pipe"],
@@ -107,7 +130,7 @@ function run([mode, commit, signers, edition, config, pin, output, approval, ver
     const receipt = JSON.stringify(record, null, 2) + "\n";
     if (mode === "prepare") writeFileSync(path, receipt, { flag: "wx" });
     else assert(readFileSync(path, "utf8") === receipt, "Prepared release drift");
-    return { mode, ...record, ...(version && { version, phase, readback }) };
+    return { mode, purpose, ...record, ...(version && { version, phase, readback }) };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -116,8 +139,8 @@ function run([mode, commit, signers, edition, config, pin, output, approval, ver
 if (import.meta.main) {
   process.umask(0o077);
   try {
-    if (process.argv.length !== 10 && process.argv.length !== 13) {
-      console.error("Usage: node scripts/test/qualification.mjs prepare|verify SHA SSH_SIGNERS EDITION CONFIG CONFIG_SHA256 OUTPUT APPROVAL [VERSION PHASE NAMESPACE_SHA256]");
+    if (process.argv.length < 10) {
+      console.error("Usage: node scripts/test/qualification.mjs prepare|verify SHA SSH_SIGNERS EDITION CONFIG CONFIG_SHA256 OUTPUT APPROVAL [VERSION PHASE NAMESPACE_SHA256] [--programs SEAL MONTHLY_LIMIT] [--activation WORKER_ID_SHA256]");
       throw Error();
     }
     console.log(JSON.stringify(run(process.argv.slice(2)), null, 2));
