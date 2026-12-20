@@ -6,13 +6,15 @@ For a single-member read deployment, keep invitations limited to the verified me
 
 ## Publish a reviewed version
 
-Use the [deployment environment and secret pipe](deploy.md#supply-bindings-once-per-version). Recheck the selected account, Worker name, configuration path and secret item together. Freeze concurrent changes. Verify the existing deployment, live routes and namespace identities before uploading. Keep any restriction already in force. Do not upload a policy that silently restores old invitations or approvals.
+Use the [deployment environment and secret map](deploy.md#stage-the-exact-secret-map). Recheck the selected account, Worker name, configuration path and secret item together. Freeze concurrent changes. Verify the existing deployment, live routes and namespace identities before uploading. Keep any restriction already in force. Do not upload a policy that silently restores old invitations or approvals.
 
-For an existing Worker without a pending Durable Object migration, [qualify the signed archive](deploy.md#qualify-a-signed-archive) for the selected edition and private config. Run the following from the same checkout.
+For an existing Worker without a pending Durable Object migration, [qualify the signed archive](deploy.md#qualify-a-signed-archive) for the selected edition and private config. Run from the same checkout. Set `FORMAT=packed` only for an approved expanded M365 policy using that build’s codec. Use `FORMAT=plain` for every other case, including recovery. The read-only check must succeed before upload.
 
 ```sh
 "$W" versions upload --dry-run --config "$CFG"
-worker_secrets | "$W" versions upload --config "$CFG" --secrets-file /dev/stdin
+env -i HOME="$HOME" PATH="$PATH" pass show "$ITEM" 2>/dev/null |
+  node scripts/worker-secrets.mjs verify "$EDITION" pinned "$FORMAT"
+node scripts/worker-secrets.mjs upload "$EDITION" pinned "$FORMAT" "$CFG" "$CFG_SHA256" "$ITEM"
 ```
 
 Inspect the returned version ID using [binding verification](deploy.md#verify-identity-and-bindings). Before activation, compare every uploaded module against the signed build. Stop on missing evidence. An ETag identifies provider content but does not by itself prove a local build match. If the result is ambiguous, check versions and deployments before considering another upload.

@@ -9,8 +9,10 @@ Use a clean, reviewed checkout on Node 26.15.0, Bash with pipefail, jq, Cloudfla
 ```sh
 set -eo pipefail
 set +x
+set +o history
+unset NODE_OPTIONS NODE_DEBUG BASH_ENV
 umask 077
-export WRANGLER_SEND_METRICS=false WRANGLER_WRITE_LOGS=false
+export WRANGLER_SEND_METRICS=false WRANGLER_WRITE_LOGS=false WRANGLER_LOG_SANITIZE=true
 npm ci --ignore-scripts
 npm run lint
 npm test
@@ -122,18 +124,41 @@ Prepare one encrypted secret-manager item per Worker. Store one JSON object of s
 - The fixture needs `TENANT_ID`, `INVITED_OID`, `BROKER_APP_ID` (Ferry client ID) and `BACKEND_APP_ID` (API ID). Initially omit both identity pins so authorization fails closed.
 - Never supply an Entra client secret, user token or Worker assertion. The broker obtains short-lived assertions from the native binding.
 
-For example, with the password-store CLI, set `ITEM` to the entry name. Use a trusted producer that emits only the reviewed JSON on success. The filter requires one nonempty object of nonempty strings. Run this once per initial Worker, in the order above, after reviewing the target. A first deployment or pending Durable Object migration requires a full deploy. [Wrangler secrets](https://developers.cloudflare.com/workers/configuration/secrets/) are additive. Omission cannot remove a stale binding.
+### Stage the exact secret map
+
+Use a private, unrecorded shell with the settings above. Set `ITEM` to a **nonsecret selector** in the standard `pass` store. Review and lock that item revision, the checkout and the config against concurrent edits through upload. Keep the explicit policy in the encrypted item, including each tenant’s actual rights list. Do not store the packed result there or put secret values in commands, temporary files, traces or CI logs.
+
+Choose the binding phase and representation together.
+
+| Target | PHASE | FORMAT |
+| --- | --- | --- |
+| First deployment, no identity pins, empty broker tenants | `bootstrap` | `plain` |
+| Pinned mail, Scope Ferry or private fixture | `pinned` | `plain` |
+| Pinned expanded M365 with a small policy | `pinned` | `plain` |
+| Pinned expanded M365 with a large explicit rights list | `pinned` | `packed` |
+
+Run the following read-only check for the selected edition. Require `Verified.` **and** a successful pipeline with `pipefail`. Never run the secret producer alone. For updates use the corresponding [publication steps](operations.md#publish-a-reviewed-version).
 
 ```sh
-worker_secrets() {
-  pass show "$ITEM" | jq -sce '
-    select(length == 1) | .[0] | select(type == "object" and length > 0)
-    | select(all(.[]; type == "string" and length > 0))'
-}
-worker_secrets | "$W" deploy --config "$CFG" --secrets-file /dev/stdin
+PHASE=bootstrap
+FORMAT=plain
+env -i HOME="$HOME" PATH="$PATH" pass show "$ITEM" 2>/dev/null |
+  node scripts/worker-secrets.mjs verify "$EDITION" "$PHASE" "$FORMAT"
 ```
 
-Never run the producer by itself. On any error or ambiguous output, freeze changes and inspect the remote state before retrying. A failed command can leave a deployed version.
+The [staging helper](../scripts/worker-secrets.mjs) checks one JSON map, exact secret names for the edition and phase, nonempty string values and the final UTF-8 byte count of each secret. It limits the input JSON to 1 MiB and requires each staged value to be **under 5,000 bytes**. It minifies the explicit policy. In packed mode it uses the [expanded build’s codec](../apps/m365/src/deployed-policy.ts) and compares the decoded policy with the original, including every right ID regardless of order. The result is still one `BROKER_POLICY` string. There is no split, truncation or automatic format switch. If it cannot fit, stop and review a narrower policy. Never drop a reviewed scope, key or invitation just to pass the size check.
+
+To test a policy separately, feed just the explicit policy JSON from a trusted private pipe into `node apps/m365/scripts/deployed-policy.mjs pack`. Pipe its output directly into `node apps/m365/scripts/deployed-policy.mjs verify` without a newline or intermediate file. The packed string is sensitive. The whole-map helper above handles this conversion for deployment.
+
+### First closed deployment
+
+After reviewing the target, run once per new Worker in the order above. Use the approved config path and digest from signed qualification. The command waits for `pass` to complete successfully, repeats staging in memory and hands a single JSON object to the locked Wrangler through `--secrets-file /dev/stdin`. It prints only the returned version ID on success. Keep that ID private.
+
+```sh
+node scripts/worker-secrets.mjs deploy "$EDITION" bootstrap plain "$CFG" "$CFG_SHA256" "$ITEM"
+```
+
+[Wrangler secrets](https://developers.cloudflare.com/workers/configuration/secrets/) are additive. Omission cannot remove an old binding. On failure or an ambiguous result, stop and inspect remote state before considering another submission. A failed command can leave a deployed version. Check the secret-manager revision separately because version metadata cannot attest to policy contents.
 
 ## Verify identity and bindings
 
