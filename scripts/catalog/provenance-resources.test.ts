@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classify } from "./families.ts";
 import { area } from "./areas/files.ts";
-import { calendarEvidence, messageAttachmentEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
+import { calendarEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
 import type { Source } from "./families.ts";
 
 const root = "/drives/{drive-id}/root/children";
@@ -119,4 +119,20 @@ test("message attachment work scope is local to the exact operation and its cont
   assert.throws(() => check(page.replace("[message]", "[event]")));
   assert.throws(() => check(page.replace("/me/", "/users/{id}/")));
   assert.throws(() => check(page, { ...row, path: row.path + "/$value" }));
+});
+
+test("delegated mail concept evidence binds three literal Inbox examples and preserves denial", () => {
+  const prefix = "GET users/{Garth-userId | Garth-userPrincipalName}/mailfolders('Inbox')";
+  const page = [
+    "Use the delegated permissions, `Mail.Read.Shared` or `Mail.ReadWrite.Shared`, to respectively read or write messages in a shared or delegated folder.",
+    "hasn't shared his Inbox nor has he delegated his mailbox those GET operations return an error in Microsoft Graph v1.0",
+    prefix, prefix + "/messages", prefix + "/messages/{id}",
+  ].join("\n");
+  const rows = sharedInboxEvidence(page).map(link => link.source);
+  assert.deepEqual(rows.map(row => row.path), ["", "/messages", "/messages/{}"].map(s => "/users/{}/mailfolders('Inbox')" + s));
+  assert(rows.every(row => row.scopes.length === 1 && row.scopes[0] === "Mail.Read.Shared"));
+  for (const change of ["Mail.Read.Shared", "those GET operations return an error", "Inbox')/messages", "v1.0"]) {
+    assert.throws(() => sharedInboxEvidence(page.replace(change, "unknown")));
+  }
+  assert.throws(() => sharedInboxEvidence(page + "\n" + prefix));
 });

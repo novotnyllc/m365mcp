@@ -316,6 +316,7 @@ function defineContainerChange(notesAction: keyof typeof containers) {
       requireValid(!prepared);
       state = undefined;
       const proof = "notebookId" in values ? await reader.resolveChange(grant, consumes, { notebookId: values.notebookId }) : undefined;
+      requireValid(root || proof);
       function recheck() { authorize(); proof?.recheck(); }
       let current: z.infer<typeof currentBook> | undefined;
       if (proof) {
@@ -353,7 +354,7 @@ function defineContainerChange(notesAction: keyof typeof containers) {
         ],
         preconditions: { ...(current && { current }), operationId, displayName: values.displayName },
       };
-      const resolved = current ? path.replace("{notebook-id}", encodeURIComponent(current.id)) : notebooks;
+      const resolved = current ? path.replace("{notebook-id}", encodeURIComponent(current.id)) : path;
       state = { approved: JSON.stringify(review), url: new URL("https://graph.microsoft.com/v1.0" + resolved),
         notebookId: current?.id, recheck };
       return structuredClone(review);

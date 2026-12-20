@@ -135,3 +135,23 @@ export function messageAttachmentEvidence(version: string, page: string, { sourc
   const scopes = ["Mail.Read"];
   return { page: key + "#" + row.id, scopes, source: { ...row, scopes } };
 }
+
+// The concept documents a literal Inbox, including its OData spelling. It
+// does not establish the same permission for an arbitrary folder selector.
+export function sharedInboxEvidence(page: string) {
+  const slug = "outlook-share-messages-folders";
+  const key = "v1.0:concepts/" + slug + ".md";
+  const inbox = "/users/{}/mailfolders('Inbox')";
+  const lines = page.split("\n");
+  assert(lines.includes("Use the delegated permissions, `Mail.Read.Shared` or `Mail.ReadWrite.Shared`, to respectively read or write messages in a shared or delegated folder.") &&
+    page.includes("hasn't shared his Inbox") && page.includes("nor has he delegated his mailbox") &&
+    page.includes("those GET operations return an error") && page.includes("in Microsoft Graph v1.0"),
+  "review shared Inbox delegation evidence");
+  return ["", "/messages", "/messages/{}"].map(suffix => {
+    const request = "GET " + inbox + suffix;
+    const example = request.replace("/users/{}", "users/{Garth-userId | Garth-userPrincipalName}").replace("{}", "{id}");
+    assert.equal(lines.filter(line => line === example).length, 1, "missing or duplicate shared Inbox example");
+    const source = documentationSource("v1.0", slug, ["Mail.Read.Shared"], { topic: "Mail", subgroup: "shared-inbox", request });
+    return { page: key, source: { ...source, id: key + "#" + request } };
+  });
+}
