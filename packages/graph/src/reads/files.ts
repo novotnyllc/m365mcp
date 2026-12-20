@@ -152,7 +152,7 @@ export const xlsxDocument = defineRead({
   fields: { format: "string", source: "string", text: "string", truncated: "boolean" },
 });
 
-// Build-only evidence export. Release and JS selection belong to m365 and exclude the unverified v1.0 redirect read.
+// Shared export: the runtime and other lanes import only these six reads.
 // Same bounded text range through the v1.0 content route, a distinct authority that follows only the documented redirect.
 export const textDownload = defineRead({
   op: "files.textDownload", topic: "files.drive", source: "Files",
@@ -170,6 +170,8 @@ export const textDownload = defineRead({
 });
 
 
-export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange, textDownload]);
+export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange]);
+// Build-only evidence export for the unverified v1.0 redirect read. Never imported by release or JS selection.
+export const buildOnlyReads = Object.freeze([textDownload]);
 // Offline export: Office text reads are proved here but not yet registered. The integrator registers them only after the m365 choice topic and verified assembly.
 export const officeReads = Object.freeze([docxDocument, pptxDocument, xlsxDocument]);
