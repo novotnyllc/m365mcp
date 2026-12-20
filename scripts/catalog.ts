@@ -9,7 +9,7 @@ import { functionSchema, functionEvidence } from "./catalog/provenance-functions
 import { documentationSource, families, type Area, type Evidence, type Source } from "./catalog/families.ts";
 import { extraChanges, evidenceReads } from "../packages/graph/src/registry.ts";
 import { resolvePending, resolveSources, trustedChanges, trustedReads, verifyCoverage, verifyPrerequisites, type Resolution } from "./catalog/resolution.ts";
-import { calendarEvidence, messageAttachmentEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
+import { calendarEvidence, messageAttachmentEvidence, sharedInboxEvidence, noteEvidence, resourceEvidence, siteEvidence } from "./catalog/provenance-resources.ts";
 import { comparisons, entryPoints, reviewGroups } from "./catalog/resolution-groups.ts";
 import { provenance } from "./catalog/provenance.ts";
 import { scope } from "./catalog/scope.ts";
@@ -254,8 +254,9 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
   const file = (name: string) => readFileSync(join(resourceDir("v1.0"), name), "utf8");
   const functionLinks = functionEvidence(evidence, file("excel.md"), file("workbook.md"),
     file("../../../concepts/excel-use-functions.md"), file("../../../concepts/workbook-best-practice.md"));
-  for (const { source } of functionLinks) pageScopes.set(source.id, source.scopes);
-  const resourceSources = [...resources, ...functionLinks].map(row => row.source);
+  const sharedMailLinks = sharedInboxEvidence(file("../../../concepts/outlook-share-messages-folders.md"));
+  for (const { source } of [...functionLinks, ...sharedMailLinks]) pageScopes.set(source.id, source.scopes);
+  const resourceSources = [...resources, ...functionLinks, ...sharedMailLinks].map(row => row.source);
   const siteLinks = versions.map(v => siteEvidence(v, readFileSync(join(resourceDir(v), "site.md"), "utf8"),
     readFileSync(join(resourceDir(v), "../api/site-get.md"), "utf8"), evidence));
   const noteLinks = versions.map(v => noteEvidence(v, readFileSync(join(resourceDir(v), "../api/page-get.md"), "utf8"), evidence));
@@ -266,7 +267,7 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     calendarEvidence(v, slug, readFileSync(join(resourceDir(v), "../api/" + slug + ".md"), "utf8"), evidence)));
   assert.equal(calendarLinks.length, 28, "changed calendar evidence set");
   for (const link of calendarLinks) pageScopes.set(link.page, link.scopes);
-  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks };
+  const pins = { metadata: lock.metadata.commit, docs: lock.docs.commit, digest, resources, siteLinks, calendarLinks, noteLinks, functionLinks, attachmentLinks, sharedMailLinks };
   if (mode === "--provenance") return {
     ...pins, candidates: provenance(evidence),
     locked: lock.selected.map(s => ({
@@ -284,7 +285,14 @@ async function familyReport(evidence: Evidence, mode: string, resourceDir: (vers
     areas.push(area);
     proofs.set(area.topic, resolutions);
   }
-  if (mode === "--families") return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: families(areas, sources) };
+  if (mode === "--families") {
+    // Validate every rule, then keep supplemental concept rows outside the original family pin.
+    const original = new Set(sources.map(s => s.id));
+    const pinned = families(areas, [...sources, ...sharedMailLinks.map(link => link.source)])
+      .map(group => ({ ...group, members: group.members.filter(m => original.has(m.source.id)) }))
+      .filter(group => group.members.length);
+    return { ...pins, pageScopes: Object.fromEntries(pageScopes), families: pinned };
+  }
   const linked = new Map([...siteLinks, ...calendarLinks, ...noteLinks, ...attachmentLinks].map(link => [link.source.id, link.source]));
   const resourcePages = new Map<string, string>();
   for (const version of versions) {
@@ -325,7 +333,7 @@ async function check(stable: string, beta: string, archive: string, mode?: strin
     const resources = (v: string) => root + "/api-reference/" + v + "/resources";
     const permissions = root + "/" + lock.docs.permissions;
     execFileSync("tar", ["-xzf", "-", "-C", dir, permissions, ...versions.map(api), ...versions.map(tables), ...versions.map(resources),
-      root + "/concepts/excel-use-functions.md", root + "/concepts/workbook-best-practice.md"], {
+      root + "/concepts/outlook-share-messages-folders.md", root + "/concepts/excel-use-functions.md", root + "/concepts/workbook-best-practice.md"], {
       input: verify(readFileSync(archive), lock.docs),
     });
     assert.equal(blob(readFileSync(join(dir, permissions))), lock.docs.permissionsBlob);

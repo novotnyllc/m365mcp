@@ -1,5 +1,5 @@
 import type { ChangeContract } from "@m365mcp/graph/src/change.ts";
-import { changes as mail } from "@m365mcp/graph/src/changes/mail.ts";
+import { changes as mail, disableRule } from "@m365mcp/graph/src/changes/mail.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { changes as tasks } from "@m365mcp/graph/src/changes/tasks.ts";
 import { teamsApproval } from "./approval-teams.ts";
@@ -37,6 +37,12 @@ const deleteTask = {
 } satisfies Omit<Wording, "consequence">;
 
 const text = new Map<string, Wording>([
+  ["mail.rules.disable", {
+    button: ["Disable rule", "Desactivar regla", "ルールを無効にする"],
+    consequence: ["Esta regla de la bandeja de entrada dejará de aplicarse a los mensajes nuevos. Esto puede interrumpir la clasificación automática, las alertas o el reenvío. Las acciones anteriores se conservarán.",
+      "今後届くメールにこの受信トレイのルールを適用しません。自動振り分け、通知、転送が停止する場合があります。実行済みの処理は取り消されません。"],
+    verify: ["si esta regla está desactivada", "このルールが無効になっているか"],
+  }],
   ["mail.recall", {
     button: ["Request recall", "Solicitar recuperación", "取り消しを依頼"],
     consequence: ["Se solicitará la recuperación del mensaje enviado a estos destinatarios. Es posible que se les notifique y que conserven el mensaje.",
@@ -188,7 +194,7 @@ export function approvedChange(change: ChangeContract): ApprovedChange {
   if (teams.includes(change)) return teamsApproval(change);
   const task = tasks.includes(change);
   const shared = task && change.operation.op !== "tasks.todo.createList";
-  if (!task && !mail.includes(change) && !actions.some(action => action === change)) throw new Error("Unreviewed change");
+  if (!task && change !== disableRule && !mail.includes(change) && !actions.some(action => action === change)) throw new Error("Unreviewed change");
   const wording = text.get(change.operation.op);
   if (!wording) throw new Error("Missing approval text");
   const { button: [en, es, ja], consequence, verify } = wording;
