@@ -1,98 +1,53 @@
-# Productivity Connector for Microsoft 365 and Scope Ferry
+# Productivity Connector for Microsoft 365
 
-This repository holds two independent MCP servers that run on Cloudflare Workers. Each one signs a person in with Microsoft Entra ID and acts only with the delegated permissions that person switched on for one connection.
+An MCP server on Cloudflare Workers that lets an MCP client call Microsoft Graph as the signed-in user. The user picks Microsoft Graph delegated scopes at sign-in, and the connector forwards each request to Graph with that user's token. The model never receives a Microsoft token.
 
-| Deployable | Purpose | Source | Entra display name |
-| --- | --- | --- | --- |
-| Productivity Connector for Microsoft 365 | Gives an MCP client reviewed Microsoft Graph operations on the signed-in user's own data | [apps/m365](apps/m365) | Productivity Connector |
-| Scope Ferry | Carries a user's delegated Entra permissions to one private MCP backend. It ships with a synthetic sample backend | [apps/scope-ferry](apps/scope-ferry) | Sample Workspace |
-
-Deploy either one alone. They share the [broker package](packages/broker) and nothing at runtime. Each has its own Worker, storage, keys, policy and Entra registration. Publisher information belongs in the Entra publisher field and stays out of both display names.
+The repository also contains the sign-in broker as a reusable library, with a private sample named Scope Ferry.
 
 ```mermaid
 flowchart LR
-    Client["MCP client"]
-    Entra["Microsoft Entra ID"]
-    subgraph PC["Productivity Connector for Microsoft 365"]
-        M365["Worker and grant store"]
-    end
-    subgraph SF["Scope Ferry"]
-        Ferry["Worker and grant store"]
-    end
-    Graph["Microsoft Graph"]
-    Backend["Private MCP backend"]
-    Client -->|"opaque MCP bearer"| M365
-    Client -->|"opaque MCP bearer"| Ferry
-    M365 <-->|"sign-in and federated token exchange"| Entra
-    Ferry <-->|"sign-in and federated token exchange"| Entra
-    M365 -->|"selected delegated scopes"| Graph
-    Ferry -->|"selected delegated scopes"| Backend
+    Client["MCP client and its model"] -->|"opaque MCP bearer"| Worker["Connector Worker"]
+    Worker <-->|"sign-in and federated token exchange"| Entra["Microsoft Entra ID"]
+    Worker -->|"method, path, query, headers and body with the user's delegated token"| Graph["Microsoft Graph"]
 ```
 
-## How access is decided
+## How it works
 
-- **The client credential selects the account.** Each connection has its own credential and its own grant. No tool argument switches accounts.
-- **An administrator sets the ceiling.** Tenant approval covers the reviewed delegated permission list once for each client application. [Individual consent](docs/individual-consent.md) is available when approval must stay with one member.
-- **Every connection starts with all choices off.** The user switches on individual choices during sign-in, and only the matching scopes are requested.
-- **Each change needs its own approval.** A write permission lets the client propose a change. The user reviews the exact proposal in the browser and approves it once.
-- **Two clients are accepted.** The broker pins Codex for ordinary use and Connection check for short operator checks. A client identifier is a self-declared name. Access always comes from the user's sign-in and consent.
-- **No client secret exists.** The Worker proves its identity to Entra with a Cloudflare-issued OIDC token and a federated credential. The application registration has no password or certificate.
+- **Three tools.** `get_me` returns the connected profile. `microsoft365_discover` lists the scopes this connection holds and suggests Graph endpoints. `microsoft365_execute` sends one Graph request.
+- **Access is a set of Graph scopes.** The sign-in page lists the scopes the operator allows for the organization. Every scope starts off, and none is added automatically. The connection can do whatever Microsoft Graph permits with the scopes the user selected.
+- **Writes happen immediately.** A scope such as `Mail.Send` or any `.ReadWrite` scope lets the client send, create, change and delete through Graph without a further prompt from the connector. The MCP client is responsible for asking the user before a write.
+- **One account for each connection.** The client's credential selects the account. No tool argument switches accounts.
+- **No stored client secret.** The Worker authenticates to Entra with a Cloudflare OIDC token and a federated credential.
 
-The [architecture overview](docs/architecture.md) shows the full sequence.
+## Example
 
-## Two selections
-
-The Productivity Connector is compiled with one of two selections. A request, a binding or a tenant policy cannot add operations to either one.
-
-| Selection | Entry point | Contents |
-| --- | --- | --- |
-| Default | [apps/m365/src/index.ts](apps/m365/src/index.ts) | Outlook mail in the signed-in user's own mailbox. Six choices cover reading and five separately approved changes |
-| Expanded | [apps/m365/src/release.ts](apps/m365/src/release.ts) | Ten service groups. They are Calendar, Excel, Files, Mail, Meetings, OneNote, People, SharePoint, Tasks and Teams. Each read and each change is its own choice |
-
-The checked-in Worker configuration serves the default. The expanded selection is an opt-in candidate that an operator qualifies and enables deliberately. Neither selection covers all of Microsoft Graph, and anything absent from the generated inventory is unavailable.
-
-```mermaid
-flowchart LR
-    Source["Reviewed reads and changes"] --> Default["Default selection"]
-    Source --> Expanded["Expanded selection"]
-    Expanded --> Inventory["Offline policy inventory"]
-    Inventory --> Compare["Scope fingerprint compared with the installer"]
-    Default --> Worker["Worker build"]
-    Expanded -. opt-in entry point .-> Worker
-```
-
-Print the expanded inventory from a checkout. The command reads no account and uses no network.
-
-```sh
-node apps/m365/scripts/release-policy.mjs --markdown
-node apps/m365/scripts/release-policy.mjs --json
-```
-
-The summary counts choices for each group. The JSON lists every choice with its Microsoft permissions and prerequisites. [Permissions and coverage](docs/permissions.md) explains both, and the documentation quotes no totals because the generated output is the reference.
-
-The test suites use synthetic data. Live federation, tenant consent and client behavior need verification in each installation, and the linked guides mark the checks that are still pending. This repository publishes no hosted service.
-
-## What a session looks like
-
-A client sees three tools. `get_me` returns the connected profile. `microsoft365_discover` lists what this connection may do, and `microsoft365_execute` runs one discovered operation.
+Ask what the connection can do.
 
 ```json
-{"task": "Add a contact"}
+{"query": "messages list"}
 ```
 
-Sent to `microsoft365_discover`, this returns the matching operation when its choice is on. When the choice is off the reply names the choice and tells the user to reconnect and select it. Nothing runs in either case. [Choose access and approve a change](docs/consent.md) has complete examples, including refusals.
+`microsoft365_discover` returns the connection's scopes and matching endpoint hints. Then send a request with `microsoft365_execute`.
 
-## Where to start
+```json
+{"path": "/v1.0/me/messages", "query": {"$top": 5, "$select": "subject,from,receivedDateTime"}}
+```
 
-| You are | Start with | Then |
-| --- | --- | --- |
-| Connecting a client to an existing installation | [Choose access and approve a change](docs/consent.md) | [Permissions and coverage](docs/permissions.md) |
-| A tenant administrator reviewing consent | [Choose the authorization boundary](docs/setup.md#choose-the-authorization-boundary) | [Individual consent](docs/individual-consent.md) |
-| An operator installing or running a deployment | [Enroll a closed deployment](docs/setup.md) | [Deploy](docs/deploy.md), [operate](docs/operations.md) and [recover](docs/recovery.md) |
-| Inspecting what a build can request | [Permissions and coverage](docs/permissions.md) | [Release policy inventory](apps/m365/scripts/README.md) |
-| Qualifying an MCP client | [Client qualification](docs/clients.md) | [Optional JavaScript mail reads](docs/programs.md) |
-| Putting your own MCP backend behind Scope Ferry | [Scope Ferry](docs/scope-ferry.md) | [Adapt another MCP backend](docs/scope-ferry.md#adapt-another-mcp-backend) |
-| Reviewing security | [Security policy](SECURITY.md) | [Microsoft 365 model](docs/security/m365.md) and [shared broker model](docs/security/scope-ferry.md) |
+The reply is `{status, headers, body}` exactly as Graph answered, including errors such as 403 when the connection lacks a scope. [Use the tools](docs/clients.md) has more examples.
+
+## Read before enabling write scopes
+
+Microsoft defines what each scope allows. `Files.ReadWrite` covers editing Excel workbooks, replacing files and deleting them. `Mail.ReadWrite` covers deleting mail. The connector applies no read-only restriction of its own. Select a `.Read` scope when reading is all you need. See [scopes and warnings](docs/permissions.md).
+
+## Documentation
+
+| You are | Start with |
+| --- | --- |
+| Connecting a client | [Sign in and choose scopes](docs/consent.md), then [use the tools](docs/clients.md) |
+| A tenant administrator | [Scopes and warnings](docs/permissions.md) and [consent](docs/setup.md#grant-consent) |
+| An operator | [Set up Entra](docs/setup.md), [deploy](docs/deploy.md) and [operate](docs/operations.md) |
+| Reviewing the design | [Architecture](docs/architecture.md) and [security](docs/security.md) |
+| Reusing the sign-in broker | [Scope Ferry](docs/scope-ferry.md) |
 
 ## Develop
 
@@ -100,6 +55,7 @@ Use Node 26 from the repository root. These commands need no tenant, cloud accou
 
 ```sh
 npm ci --ignore-scripts
+npm run check
 npm run lint
 npm test
 npm run build
@@ -107,10 +63,14 @@ npm run build
 
 | Path | Contents |
 | --- | --- |
-| [apps/m365](apps/m365) | Productivity Connector Worker, consent screens and MCP tools |
-| [apps/scope-ferry](apps/scope-ferry) | Scope Ferry Worker and backend policy |
-| [packages/broker](packages/broker) | Shared OAuth broker, grant store and approval screens |
-| [packages/graph](packages/graph) | Reviewed Graph catalog, pinned routes and transport |
-| [scripts](scripts) | Entra setup, catalog checks, build and the sample backend |
+| [apps/m365](apps/m365) | The connector Worker, sign-in pages and MCP tools |
+| [packages/graph](packages/graph) | Graph request transport, scope list and endpoint hints |
+| [packages/broker](packages/broker) | Reusable OAuth broker and grant store |
+| [apps/scope-ferry](apps/scope-ferry) | Private sample that uses the broker with another backend |
+| [scripts](scripts) | Entra setup and build |
 
-Released under the [MIT license](LICENSE). Bundled packages and icons are listed in the [third-party notices](THIRD-PARTY-NOTICES.md).
+## Status and limits
+
+Tests use synthetic data. This repository publishes no hosted service, and nothing here shows that a deployment exists or that a client or tenant has been qualified.
+
+Released under the [MIT license](LICENSE). Bundled packages and icons are listed in the [third-party notices](THIRD-PARTY-NOTICES.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
