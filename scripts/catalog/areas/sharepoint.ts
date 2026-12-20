@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { changes } from "../../../packages/graph/src/changes/sharepoint.ts";
 import { reads } from "../../../packages/graph/src/reads/sharepoint.ts";
 import type { Resolution } from "../resolution.ts";
-import type { Area, Family, Rule, Source } from "../families.ts";
+import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
 
 type Names = Readonly<{ one: string; many: string; as?: string }>;
 type Action = Readonly<{
@@ -418,11 +418,34 @@ function definitionChange(row: Source) {
     hierarchy.some(tail => row.path === object + tail + relation) ? "relation" : undefined;
   if (!kind) return;
   const view = row.version === "beta" ? "graph-rest-beta" : "graph-rest-1.0";
-  return {
+  const parent = kind === "set" ? (set ? "group" : "store") : row.path === object + relation ? "set" : "term";
+  return { kind, parent, decision: {
     evidence: "https://learn.microsoft.com/en-us/graph/api/resources/termstore-" + kind + "?view=" + view,
     reason: kind === "set" ? "Taxonomy definition management changes the term set itself." :
       "Taxonomy relationship management changes pin or reuse links between definitions.",
-  };
+  } };
+}
+
+// Verify each exact navigation against its own pinned schemas and the resource
+// definition in the same version. A similarly named method cannot stand in.
+export function assertEvidence({ sources, models, resourcePages }: Evidence) {
+  for (const row of sources) {
+    if (row.topic !== "SharePoint") continue;
+    const change = definitionChange(row);
+    if (!change) continue;
+    const { kind, parent } = change;
+    const page = resourcePages?.get(row.version + ":resources/termstore-" + kind + ".md");
+    const definition = kind === "set" ? "contains a collection of hierarchical terms" :
+      "In a pin relationship, a term can be pinned under a different term in a different term set.";
+    assert(page?.includes("Namespace: microsoft.graph.termStore") && page.includes(definition),
+      "missing taxonomy definition for " + row.id);
+    const model = models?.get(row.id);
+    const type = "microsoft.graph.termStore." + kind;
+    const body = row.method === "DELETE" ? undefined : type;
+    assert(model && model.parent === "microsoft.graph.termStore." + parent && model.request === body &&
+      model.response === body && model.target === type + (row.method === "POST" ? "CollectionResponse" : ""),
+      "unexpected taxonomy model for " + row.id);
+  }
 }
 
 function resolve(row: Source): { group: string; family: Family } | undefined {
@@ -444,7 +467,7 @@ function resolve(row: Source): { group: string; family: Family } | undefined {
   const target = [walked.owner, ...walked.chain].join(" > ");
   const pages = doc ? [row.documentation] : row.documentation;
   const tenant = walked.owner === "tenant";
-  let excluded: { reason: string; evidence: string } | undefined = group === "term store" ? definitionChange(row) : undefined;
+  let excluded: { reason: string; evidence: string } | undefined = group === "term store" ? definitionChange(row)?.decision : undefined;
   if (segs.includes("solutions")) {
     const slug = pages[0];
     if (slug) excluded = { reason: why.migration, evidence: slug };
@@ -590,11 +613,11 @@ export const resolutions: readonly Resolution[] = [
   ...pair("v1.0:sites.ListColumns", "beta:sites.ListColumns",
     "List site column names and requirements without requesting hidden columns."),
   ...pair("v1.0:sites.GetColumns", "beta:sites.GetColumns",
-    "Check field constraints on one site column from this site."),
+    "Check choice labels, text limits and indexing on one site column without term navigation."),
   ...pair("v1.0:sites.lists.ListColumns", "beta:sites.lists.ListColumns",
     "List field definitions under the selected list without reading field values."),
   ...pair("v1.0:sites.lists.GetColumns", "beta:sites.lists.GetColumns",
-    "Check indexing and constraints for a column bound to the selected list."),
+    "Check choices, text limits and indexing for a column bound to this list, without item values."),
   ...pair("v1.0:sites.ListContentTypes", "beta:sites.ListContentTypes",
     "Read content type names and modification flags in the selected site."),
   ...pair("v1.0:sites.GetContentTypes", "beta:sites.GetContentTypes",
@@ -606,11 +629,11 @@ export const resolutions: readonly Resolution[] = [
   ...pair("v1.0:sites.contentTypes.ListColumns", "beta:sites.contentTypes.ListColumns",
     "List only column definitions for the selected site content type."),
   ...pair("v1.0:sites.contentTypes.GetColumns", "beta:sites.contentTypes.GetColumns",
-    "Verify a column under the same site and site content type."),
+    "Verify choices, text limits and term settings for one column of the selected site content type."),
   ...pair("v1.0:sites.lists.contentTypes.ListColumns", "beta:sites.lists.contentTypes.ListColumns",
     "Read definitions from a list content type under its list and site."),
   ...pair("v1.0:sites.lists.contentTypes.GetColumns", "beta:sites.lists.contentTypes.GetColumns",
-    "Check a column reference bound to its list type, list and site."),
+    "Check choices, text limits and term settings for a column bound to this list type, list and site."),
   ...pair("v1.0:api/horizontalsection-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections",
     "beta:api/horizontalsection-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections",
     "List the selected page’s horizontal sections without expanding web parts."),
@@ -626,6 +649,21 @@ export const resolutions: readonly Resolution[] = [
   ...pair("v1.0:api/verticalsection-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/verticalSection",
     "beta:api/verticalsection-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/verticalSection",
     "Check only the vertical section’s emphasis on the selected site page."),
+  ...pair("v1.0:api/webpart-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webparts",
+    "beta:api/webpart-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webparts",
+    "List web parts on the selected site page, keeping HTML and configuration out of the result."),
+  ...pair("v1.0:api/webpart-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/verticalSection/webparts",
+    "beta:api/webpart-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/verticalSection/webparts",
+    "Keep vertical section results separate from page-wide web part IDs and indexes."),
+  ...pair("v1.0:api/webpart-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}/columns/{}/webparts",
+    "beta:api/webpart-list.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/canvasLayout/horizontalSections/{}/columns/{}/webparts",
+    "Keep each column’s web parts bound to the selected site, page, section and column."),
+  ...pair("v1.0:api/webpart-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webParts/{}",
+    "beta:api/webpart-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webParts/{}",
+    "Get one web part by verified page-wide ID, never by section index."),
+  ...pair("v1.0:api/webpart-getposition.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webParts/{}/getPositionOfWebPart",
+    "beta:api/webpart-getposition.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webParts/{}/getPositionOfWebPart",
+    "Read placement only for the verified page-wide web part without treating coordinates as references."),
   ...pair("v1.0:sites.ListOperations", "beta:sites.ListOperations",
     "Read progress on this site without operation results, error details or URLs."),
   ...pair("v1.0:sites.lists.ListOperations", "beta:sites.lists.ListOperations",

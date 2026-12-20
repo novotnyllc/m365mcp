@@ -5,7 +5,7 @@ import { fieldName, identifier, identifiers, projection, type Fields } from "./p
 import { calendarChecks, calendarWindow, namedCalendar, schedulePolicy, scheduleQuery, smtp, smtpList, windowDays, occurrenceSegment, windowPath } from "./calendar-guard.ts";
 import { checkHostedType, teamsMessage, tenantParticipant, validateTeams } from "./teams-text.ts";
 import { isTaskDelta, taskRow, validateTaskData, type TaskData } from "./task-data.ts";
-import { sitePolicy, siteQuery } from "./site-guard.ts";
+import { pagePart, sitePolicy, siteQuery } from "./site-guard.ts";
 import { inboxSegment, mailboxProbe, memberAccount, memberDigest, memberFields, sharedMailPolicy } from "./shared-mail.ts";
 import { attachmentHelpers, attachmentParent } from "./attachment-parent.ts";
 import { mediaSpec, type Media } from "./media.ts";
@@ -472,6 +472,7 @@ export function defineRead(descriptor: ReadSpec) {
       return rows;
     }
     function project(row: unknown) {
+      if (op === "sharepoint.pages.part") row = pagePart(row, args.partId);
       if (spec.method === "GET" && spec.ownDrive) {
         const owner = property(row, ["owner", "user", "id"]);
         const type = property(row, ["driveType"]);
