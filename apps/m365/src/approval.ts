@@ -118,16 +118,30 @@ const changeLabels = new Map<string, [string, string, string]>([
   ["plannerTaskId", ["Task ID", "Id. de tarea", "タスク ID"]],
   ["plannerBucketId", ["Bucket ID", "Id. de depósito", "バケット ID"]],
   ["folderId", ["Folder ID", "Id. de carpeta", "フォルダー ID"]],
-  ["categoryId", ["Category ID", "Id. de categoría", "カテゴリ ID"]],
+  ["categoryId", ["Category ID", "Id. de categoría", "分類項目 ID"]],
   ["noteId", ["Note ID", "Id. de nota", "メモ ID"]],
   ["messageId", ["Message ID", "Id. de mensaje", "メッセージ ID"]],
-  ["subject", ["subject", "asunto", "件名"]], ["categories", ["categories", "categorías", "カテゴリ"]],
+  ["subject", ["subject", "asunto", "件名"]], ["categories", ["categories", "categorías", "分類項目"]],
   ["flag", ["flag", "marca de seguimiento", "フラグ"]],
   ["Destination", ["Destination", "Destino", "作成先"]],
   ["title", ["title", "título", "タイトル"]], ["name", ["name", "nombre", "名前"]],
   ["displayName", ["display name", "nombre para mostrar", "表示名"]],
   ["color", ["color", "color", "色"]], ["isChecked", ["check mark", "marca de verificación", "チェック状態"]],
   ["status", ["status", "estado", "状態"]], ["percentComplete", ["progress (%)", "progreso (%)", "進捗率（%）"]],
+]);
+
+const fieldValues = new Map<string, [string, string, string]>([
+  ['flag:{"flagStatus":"flagged"}', ["Flagged", "Marcado para seguimiento", "フラグあり"]],
+  ['flag:{"flagStatus":"notFlagged"}', ["Not flagged", "Sin marca de seguimiento", "フラグなし"]],
+  ['flag:{"flagStatus":"complete"}', ["Follow-up complete", "Seguimiento completado", "フォローアップ完了"]],
+  ['color:"none"', ["No color", "Sin color", "色なし"]],
+  ["isChecked:true", ["Checked", "Marcado", "チェックあり"]],
+  ["isChecked:false", ["Unchecked", "Sin marcar", "チェックなし"]],
+  ['status:"notStarted"', ["Not started", "Sin iniciar", "未着手"]],
+  ['status:"inProgress"', ["In progress", "En curso", "進行中"]],
+  ['status:"waitingOnOthers"', ["Waiting on others", "En espera de otras personas", "他の担当者の対応待ち"]],
+  ['status:"deferred"', ["Deferred", "Aplazada", "延期"]],
+  ['status:"completed"', ["Completed", "Completada", "完了"]],
 ]);
 
 function changeField({ label, value }: EffectReview["fields"][number], locale: Locale) {
@@ -140,11 +154,11 @@ function changeField({ label, value }: EffectReview["fields"][number], locale: L
   if (!current && !label.startsWith("New ")) return { label: changeLabels.get(label)?.[index] ?? label, value };
   const key = label.slice(current ? 8 : 4);
   const name = changeLabels.get(key)?.[index] ?? key;
-  if (key === "isChecked" && (value === "true" || value === "false")) {
-    const state = value === "true" ? ["Checked", "Marcado", "チェックあり"] : ["Unchecked", "Sin marcar", "チェックなし"];
-    value = state[index] + " (" + value + ")";
-  } else if (key === "status" && value === '"completed"') {
-    value = ["Completed", "Completada", "完了"][index] + " (" + value + ")";
+  if (key === "categories" && !current && value === "[]") {
+    value = ["Clear all categories", "Quitar todas las categorías", "すべての分類項目を解除"][index] + " ([])";
+  } else {
+    const state = fieldValues.get(key + ":" + value);
+    if (state) value = state[index] + " (" + value + ")";
   }
   return { label: locale === "en" ? (current ? "Current " : "New ") + name
     : locale === "es" ? (current ? "Valor actual de " : "Nuevo valor de ") + name
