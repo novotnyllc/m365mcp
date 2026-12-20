@@ -70,7 +70,8 @@ async function connection(t, selection, ids) {
   const choices = await app.fetch(f.callback(await submit(login)));
   const html = await choices.clone().text();
   assert.equal(html.match(/name="right" value="/g)?.length, (selection?.rights ?? rights).length);
-  assert.ok(!html.includes(" checked") && !html.includes('value="mail.programs"'));
+  assert.doesNotMatch(html, /<input\b[^>]*\schecked(?=[\s=/>])/i);
+  assert.ok(!html.includes('value="mail.programs"'));
   const review = await submit(choices, ids);
   assert.ok((await review.clone().text()).includes('data-stage="review"'));
   const forward = await app.fetch(f.callback(await submit(review)));

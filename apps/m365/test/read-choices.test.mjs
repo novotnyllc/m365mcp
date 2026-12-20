@@ -59,7 +59,7 @@ test("all registered reads retain exact authority and localized labels without e
   assert.equal(html.match(/name="right"/g)?.length, rights.length + registered.length);
   assert.equal(html.match(/data-access="read"/g)?.length, registered.filter(r => !r.readChoice.separate).length + 1);
   assert.ok(html.includes('data-access="individual" name="right" value="mail.send"'));
-  assert.ok(!html.includes(" checked"));
+  assert.doesNotMatch(html, /<input\b[^>]*\schecked(?=[\s=/>])/i);
   assert.ok(!select(rights).includes('value="teams.joined"'));
 });
 
@@ -174,7 +174,7 @@ test("organization-wide permissions require separate consent even beside ordinar
     for (const right of separate) {
       assert.ok(choices.includes(`data-access="individual" name="right" value="${right.id}"`));
     }
-    assert.ok(!choices.includes(" checked"));
+    assert.doesNotMatch(choices, /<input\b[^>]*\schecked(?=[\s=/>])/i);
     assert.ok(!choices.includes(broader));
     assert.match(describeChoice(separate[0], language).description, /all user profiles|toda la organización|組織全体/);
     const [photo] = pick("people.profile.image");
@@ -582,7 +582,7 @@ test("organizer and co-organizer meeting permissions preserve every separate att
   assert.equal(rows.length, 22);
   for (const language of ["en", "es", "ja"]) {
     const html = select(rows, { language });
-    assert.doesNotMatch(html, /data-preset=| checked/);
+    assert.doesNotMatch(html, /data-preset=|<input\b[^>]*\schecked(?=[\s=/>])/i);
     for (const right of rows) {
       assert.ok(right.readChoice.separate);
       assert.equal(right.readChoice.topic, "meetings.events");
@@ -711,7 +711,7 @@ test("group mail and Planner history require explicit consent with direct member
   const choices = readChoices(contracts);
   for (const language of ["en", "es", "ja"]) {
     const html = select(choices, { language });
-    assert.doesNotMatch(html, /data-preset=| checked/);
+    assert.doesNotMatch(html, /data-preset=|<input\b[^>]*\schecked(?=[\s=/>])/i);
     for (const row of choices) {
       assert.ok(row.readChoice.separate);
       const { description } = describeChoice(row, language);
@@ -747,7 +747,7 @@ test("profile history, location, notes and each visibility check require separat
   assert.ok(!profileReads.some(programSupported));
   for (const language of ["en", "es", "ja"]) {
     const html = select(choices, { language });
-    assert.doesNotMatch(html, /data-preset=| checked/);
+    assert.doesNotMatch(html, /data-preset=|<input\b[^>]*\schecked(?=[\s=/>])/i);
     for (const row of choices) {
       assert.ok(row.readChoice.separate);
       const { description } = describeChoice(row, language);
