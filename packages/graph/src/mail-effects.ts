@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { effectReceipt } from "./effect-receipt.ts";
+import { effectReceipt, receiptRevision } from "./effect-receipt.ts";
 import type { MailProof } from "./mail-references.ts";
 import { editBody } from "./draft-body.ts";
 import { conversation, detail, GraphError, id, object } from "./mail.ts";
@@ -370,8 +370,14 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
   }
 
   return {
-    right: op, transportRevision: JSON.stringify(op === "mail.move" ? [6, effectRoutes, detail, "msgfolderroot", "deleteditems", removalRight] :
-      [op === "mail.createReply" || op === "mail.createDraft" || op === "mail.editDraft" ? 4 : 2, effectRoutes, detail]),
+    right: op, transportRevision: mailTransportRevision(op),
     args: structuredClone(action.args), lock, review, prepare,
   };
+}
+
+export function mailTransportRevision(op: string): string {
+  if (!effectRights.some(item => item.id === op)) throw new GraphError("unavailable");
+  if (op === "mail.send") return JSON.stringify([2, effectRoutes, detail, receiptRevision]);
+  return JSON.stringify(op === "mail.move" ? [6, effectRoutes, detail, "msgfolderroot", "deleteditems", removalRight] :
+    [4, effectRoutes, detail]);
 }

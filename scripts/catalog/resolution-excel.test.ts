@@ -43,3 +43,15 @@ test("Excel cannot widen comment scope, addressing, content, session use or pref
     assert.throws(() => actionProof({ ...entry, preflights, preconditions: JSON.stringify({ ...p, preflights }) }));
   }
 });
+
+test("named sheet creation is distinct from addressing a worksheet and checks a complete bounded list", () => {
+  const add = trustedChanges(changes, producers)[1]!;
+  assert.equal(workbookTemplate(add, registry), undefined);
+  assert.equal(actionProof(add)?.effect, "create");
+  const p = JSON.parse(add.preconditions);
+  for (const drift of [{ fields: ["position"] }, { consumes: {} }, { fixed: {} }]) {
+    assert.throws(() => actionProof({ ...add, preconditions: JSON.stringify({ ...p, ...drift }) }));
+  }
+  const preflights = add.preflights.map(r => ({ ...r, paging: "single" }));
+  assert.throws(() => actionProof({ ...add, preflights, preconditions: JSON.stringify({ ...p, preflights }) }));
+});

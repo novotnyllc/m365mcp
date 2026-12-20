@@ -6,7 +6,7 @@ import { issueMail } from "../src/mail-references.ts";
 import { referencePattern } from "../src/reference-format.ts";
 import { removalRight } from "../src/mail-effect-contracts.ts";
 import { editBody } from "../src/draft-body.ts";
-import { effectOperations, effectRights, mailEffect } from "../src/mail-effects.ts";
+import { effectOperations, effectRights, mailEffect, mailTransportRevision } from "../src/mail-effects.ts";
 import { MailReader, type CursorStore, type GraphGrant } from "../src/transport.ts";
 
 const recipient = (address: string) => ({ emailAddress: { address } });
@@ -92,11 +92,13 @@ async function fixture(t: TestContext, ...responses: (Response | Error)[]) {
 
 test("every write requires its own exact grant, even with the same upstream permission", async t => {
   const { grant, calls, effect } = await fixture(t);
+  assert.throws(() => mailTransportRevision("mail.read"), { code: "unavailable" });
   for (const { op, args, example, effect: kind } of effectOperations) {
     assert.equal(args.additionalProperties, false);
     assert.equal(kind, op === "mail.send" ? "send" : "write");
     grant.rights = [...effectRights, ...rights];
     assert.deepEqual(effect(op, example).args, example);
+    assert.equal(effect(op, example).transportRevision, mailTransportRevision(op));
     for (const extra of ["account", "from", "sender", "headers", "url", "saveToSentItems", "attachments", "isDraft"]) {
       assert.throws(() => effect(op, { ...example, [extra]: true }), { message: "invalid_arguments" });
     }

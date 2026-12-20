@@ -90,7 +90,7 @@ test("each action verifies the exact item or parent, previews one effect and iss
     assert.doesNotMatch(JSON.stringify(review), /PRIVATE|ref_/);
     const wire = action.prepare(review, "synthetic");
     const result = await wire();
-    assert.deepEqual(result, conditional ? { status: "Accepted" } : { status: "Completed", id });
+    assert.deepEqual(result, conditional ? { status: "Accepted" } : { status: "Completed" });
     assert.throws(() => action.prepare(review, "synthetic"));
     await assert.rejects(wire());
     assert.equal(calls.length, 2);
@@ -200,7 +200,7 @@ test("posting a Planner comment requires its own right and a current task review
     assert.deepEqual(review.fields.map(field => field.label), ["plannerTaskId", "Current title", "New content", "Concurrency"]);
     assert.equal(review.fields[2]?.value, JSON.stringify(content));
     const send = action.prepare(review, "synthetic");
-    assert.deepEqual(await send(), response === receipt ? { status: "Completed", id: receipt.id } : { status: "Unknown" });
+    assert.deepEqual(await send(), response === receipt ? { status: "Completed" } : { status: "Unknown" });
     assert.throws(() => action.prepare(review, "synthetic"));
     await assert.rejects(send());
     assert.equal(calls.length, 2);
@@ -234,7 +234,7 @@ test("personal list creation has a fixed destination, one field and one attempt"
     assert.equal(calls.length, 0);
     queue.push(Response.json({ id: "newList", displayName }, { status: 201 }));
     const send = action.prepare(review, "synthetic");
-    assert.deepEqual(await send(), displayName === args.displayName ? { status: "Completed", id: "newList" } : { status: "Unknown" });
+    assert.deepEqual(await send(), displayName === args.displayName ? { status: "Completed" } : { status: "Unknown" });
     await assert.rejects(send());
     assert.equal(calls.length, 1);
     const [request] = calls.splice(0);
@@ -265,7 +265,7 @@ test("new Planner tasks and buckets use only a reviewed plan and check the recei
       assert.deepEqual(review.fields.map(f => f.label), ["plannerPlanId", "Current title",
         ...(bucket ? ["New name", "New orderHint"] : ["New title"]), "Concurrency"]);
       const send = action.prepare(review, "synthetic");
-      assert.deepEqual(await send(), planId === plan.id ? { status: "Completed", id: "newItem" } : { status: "Unknown" });
+      assert.deepEqual(await send(), planId === plan.id ? { status: "Completed" } : { status: "Unknown" });
       await assert.rejects(send());
       assert.equal(calls.length, 2);
       const [get, post] = calls.splice(0);
