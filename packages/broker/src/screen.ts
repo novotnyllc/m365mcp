@@ -93,7 +93,10 @@ strong{font-weight:625}
 .steps .active{background:var(--accent)}
 .account{margin-top:18px;gap:12px;background:var(--subtle);border-radius:10px;padding:14px}
 .account svg{color:var(--muted)}
+.account>div{flex:1;min-width:0}
+.member{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
 .account small{display:block;color:var(--muted);font-size:.8125rem}
+.member strong{font-size:.9375rem}
 .account bdi{display:inline-block;max-width:100%;vertical-align:bottom}
 .content{margin-top:18px}
 .content>:not(:first-child),.preview>:not(:first-child){margin-top:16px}
@@ -108,7 +111,7 @@ details>dl,.preview details>p{padding:0 16px 16px}
 .account details{border:none;background:transparent;font-size:.8125rem}
 .account summary{padding:6px 0 0}
 .account details>dl{padding:8px 0 0;grid-template-columns:auto minmax(0,1fr)}
-.account details dd{font-family:ui-monospace,monospace}
+.account details dd{font-family:ui-monospace,monospace;font-size:.75rem}
 dl{display:grid;grid-template-columns:minmax(96px,30%) minmax(0,1fr);gap:10px 14px}
 dt{color:var(--muted)}
 dd{min-width:0}
@@ -145,19 +148,21 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
 @media (max-width:540px){
   :root{--gutter:20px}
   body{padding:12px}
-  .brand{padding-block:12px;flex-wrap:wrap;gap:6px}
-  .product{font-size:1rem;gap:7px}
+  .brand{padding-block:12px;gap:8px}
+  .appearance{flex:none}
+  .product{font-size:1rem;gap:7px;line-height:1.25;min-width:0}
   .product svg{width:26px}
   .appearance select{font-size:.875rem;padding-left:6px}
   .appearance svg,.actions button svg,.account svg{display:none}
   .section{padding-block:22px}
   .actions{gap:8px;padding-block:16px}
-  .actions button{padding-inline:12px}
+  .actions button{padding-inline:10px;font-size:.875rem}
   .actions button[value=allow]{flex:1}
   [data-stage=review] .actions{flex-wrap:wrap}
   [data-stage=review] .actions button[value=allow]{flex-basis:100%}
   [data-stage=review] .actions button[value=edit]{margin-right:0}
-  .account details>dl{display:block}
+  .account details>dl,.member{display:block}
+  .member>div+div{margin-top:8px}
   dl{display:block}
   dt:not(:first-child){margin-top:10px}
 }
@@ -186,15 +191,31 @@ function brand(name: string) {
       </select></label></header>`;
 }
 
-function account(identity: Identity) {
-  const { name, email, oid, tid, nickname } = identity;
-  return `<div class="account">${icon('M20 21v-2a6 6 0 0 0-6-6h-4a6 6 0 0 0-6 6v2M16 6a4 4 0 1 1-8 0 4 4 0 1 1 8 0',24)}
-    <div><strong><bdi>${escape(name || email || 'Work or school account')}</bdi></strong>
-    ${email && name && email !== name ? `<small><bdi>${escape(email)}</bdi></small>` : ''}
-    ${nickname ? `<small><bdi>${escape(nickname)}</bdi></small>` : ''}
-    <details><summary>Account details</summary><dl>
-      <dt>Tenant ID</dt><dd><bdi>${escape(tid)}</bdi></dd>
-      <dt>Account ID</dt><dd><bdi>${escape(oid)}</bdi></dd>
+const accountText = {
+  en: { member: 'Signed in as', fallback: 'Signed-in member', organization: 'Organization',
+    missing: 'Organization name unavailable', details: 'Account details', tenant: 'Tenant ID', id: 'Account ID' },
+  es: { member: 'Sesión iniciada como', fallback: 'Miembro autenticado', organization: 'Organización',
+    missing: 'Nombre de la organización no disponible', details: 'Detalles de la cuenta', tenant: 'ID de inquilino', id: 'ID de cuenta' },
+  ja: { member: 'サインイン中のアカウント', fallback: 'サインイン済みのメンバー', organization: '組織',
+    missing: '組織名を取得できません', details: 'アカウントの詳細', tenant: 'テナント ID', id: 'アカウント ID' },
+};
+
+function account(identity: Identity, language?: string | null) {
+  const primary = language?.split(/[-,;]/)[0]?.trim().toLowerCase();
+  const locale = primary === 'es' || primary === 'ja' ? primary : 'en';
+  const text = accountText[locale];
+  const { email, oid, tid } = identity;
+  const label = (value?: string) => value && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value) ? value : '';
+  const name = label(identity.name);
+  const organization = label(identity.nickname);
+  return `<div class="account" lang="${locale}">${icon('M20 21v-2a6 6 0 0 0-6-6h-4a6 6 0 0 0-6 6v2M16 6a4 4 0 1 1-8 0 4 4 0 1 1 8 0',24)}
+    <div><div class="member"><div><small>${text.member}</small>
+      <strong><bdi>${escape(name || email || text.fallback)}</bdi></strong>
+      ${email && name && email !== name ? `<small><bdi>${escape(email)}</bdi></small>` : ''}</div>
+      <div><small>${text.organization}</small><strong><bdi>${escape(organization || text.missing)}</bdi></strong></div>
+    </div><details><summary>${text.details}</summary><dl>
+      <dt>${text.tenant}</dt><dd><bdi>(${escape(tid)})</bdi></dd>
+      ${email ? '' : `<dt>${text.id}</dt><dd><bdi>(${escape(oid)})</bdi></dd>`}
     </dl></details></div></div>`;
 }
 
@@ -204,6 +225,7 @@ type Screen = {
   title: string;
   content: string;
   identity?: Identity;
+  language?: string | null;
   approval?: boolean;
   form?: { csrf: string; label?: string; redirect?: string };
   assets?: BrokerOptions['choiceAssets'];
@@ -234,7 +256,7 @@ export function screen(options: Screen) {
     <body data-stage="${stage}"><main>${brand(name)}
     ${form ? `<form method="post" action="/oauth/consent"><input type="hidden" name="csrf" value="${escape(form.csrf)}">` : ''}
     <div class="section"><div class="progress">${progress(options)}</div><h1>${escape(title)}</h1>
-    ${identity ? account(identity) : ''}<div class="content">${content}</div></div>
+    ${identity ? account(identity, options.language) : ''}<div class="content">${content}</div></div>
     ${form ? `<footer class="actions">
       ${stage === 'review' ? '<button name="decision" value="edit" formnovalidate>Edit choices</button>' : ''}
       <button name="decision" value="cancel" formnovalidate>Cancel</button>
