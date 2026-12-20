@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, type Source } from "../families.ts";
-import { area } from "./teams.ts";
+import { area, resolutions } from "./teams.ts";
 
 function operation(method: string, path: string, ...documentation: string[]): Source {
   return { method, path, documentation, topic: "Teams", kind: "operation", id: method + path, version: "beta",
@@ -111,4 +111,37 @@ test("unexpected verbs, parents, actions and documentation-only paths fail close
     operation("POST", "/me/teamwork/installedApps/{id}/upgrade"),
     operation("POST", "/users/{id}/teamwork/installedApps/{id}/upgrade"),
     operation("GET", "/users/{id}/chats/getAllMessages")]) assert.equal(classify(area, row), undefined);
+});
+
+test("reviewed read pairs preserve authority, projection and request shape across versions", () => {
+  const selected = resolutions.filter(r => r.kind === "selected");
+  assert.equal(selected.length, 13);
+  assert.equal(resolutions.length, selected.length * 2);
+  for (const route of selected) {
+    assert.ok(route.kind === "selected");
+    const { kind, version, sourceId, reason, ...proof } = route;
+    assert.equal(kind, "selected");
+    assert.equal(version, "v1.0");
+    assert.ok(reason.length > 0);
+    assert.equal(proof.method, "GET");
+    assert.equal(proof.effect, "read");
+    assert.doesNotMatch(proof.path, /users|groups|filesFolder|deletedTeams|targetedMessages/);
+    const other = resolutions.find(r => r.sourceId === sourceId.replace(/^v1\.0:/, "beta:"));
+    assert.ok(other && other.kind === "alternate");
+    assert.deepEqual(other, { ...proof, kind: "alternate", version: "beta", sourceId: other.sourceId, reason: other.reason });
+  }
+  const check = (path: string, scope: string, documentation: string) => {
+    const match = selected.find(row => row.kind === "selected" && row.path === path);
+    assert.ok(match && match.kind === "selected");
+    assert.equal(match.scope, scope);
+    assert.equal(match.documentation, documentation);
+  };
+  check("/me/joinedTeams", "Team.ReadBasic.All", "user-list-joinedteams");
+  check("/me/presence", "Presence.Read", "presence-get");
+  check("/teams/{team-id}/members", "TeamMember.Read.All", "team-list-members");
+  check(channel + "/members", "ChannelMember.Read.All", "channel-list-members");
+  check(channel + "/allMembers", "ChannelMember.Read.All", "channel-list-allmembers");
+  check(channel + "/messages", "ChannelMessage.Read.All", "channel-list-messages");
+  check("/chats", "Chat.ReadBasic", "chat-list");
+  check(chat + "/messages", "Chat.Read", "chat-list-messages");
 });

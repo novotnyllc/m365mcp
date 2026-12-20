@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Grant, Right } from '@m365mcp/broker/src/oauth.ts';
+import { rights as catalogRights } from '@m365mcp/graph/src/catalog.ts';
 import { operations, rights, plan } from '@m365mcp/graph/src/mail.ts';
 import type { CursorStore } from '@m365mcp/graph/src/transport.ts';
-import { createDiscovery, discover, localizedLabel, topics } from '../src/discovery.ts';
+import { createDiscovery, discover, discoveryOption, localizedGroup, localizedLabel, topics } from '../src/discovery.ts';
 
 type Option = Parameters<typeof createDiscovery>[0][number];
 function option(id: string, labels: Option['labels'], terms: string, effect = 'read'): Option {
@@ -268,4 +269,127 @@ test('disabled mail exposes only a consent option and incompatible revisions exp
     await assert.rejects(discover(current, { op: 'mail.unread' }, store), { code: 'unavailable' });
     await assert.rejects(discover(current, { topic: 'mail.messages' }, store), { code: 'unavailable' });
   }
+});
+
+test('workload headings share labels across task subgroups and resolve regional locales', () => {
+  assert.equal(localizedGroup(read, 'es-MX'), 'Correo');
+  assert.equal(localizedGroup(todo.right, 'ja-JP'), 'タスク');
+  assert.equal(localizedGroup(planner.right, 'ja'), localizedGroup(todo.right, 'ja'));
+  assert.equal(localizedGroup(calendar.right, 'fr'), 'Calendar');
+  assert.equal(localizedGroup(hidden.right, 'es'), 'secret');
+});
+
+async function browseAll(catalog: ReturnType<typeof createDiscovery>, current: Grant, topic?: string) {
+  const store = storage();
+  const pages = [await catalog.discover(current, { topic, locale: 'ja' }, store)];
+  for (const page of pages) {
+    bounded(page);
+    for (const [, cursor] of page.matchAll(/^cursor ([A-Za-z0-9_-]{22,128})$/gm)) {
+      assert.ok(pages.length <= 128, 'cursor quota');
+      pages.push(await catalog.discover(current, { cursor }, store));
+    }
+  }
+  return pages;
+}
+
+test('ten groups and hundreds of granular rights page through only eligible choices', async () => {
+  const groups = ['mail', 'calendar', 'people', 'tasks', 'teams', 'meetings', 'files', 'excel', 'sharepoint', 'onenote'];
+  const entries = groups.flatMap(group => Array.from({ length: 48 }, (_, i) => {
+    const id = group + '.area.action' + i;
+    return option(id, { en: id, es: id, ja: '長い表示名'.repeat(5) + i }, '項目', i % 2 ? 'share' : 'read');
+  }));
+  const subset = (n: number) => entries.filter((_, i) => i % 4 === n).map(o => o.right);
+  const current = grant([...subset(0), ...subset(1)], subset(2));
+  const catalog = createDiscovery(entries);
+  const pages = await browseAll(catalog, current);
+  for (const group of groups) {
+    const section = pages[0]?.split('\n' + group + '\n')[1];
+    assert.ok(section?.startsWith(group + '.') || section?.startsWith('on 24 off 12\ncursor '));
+  }
+  const lines = pages.join('\n').split('\n').filter(line => line.includes('.area.action'));
+  const rows = new Map(lines.map(line => [line.split(' ')[0], line]));
+  assert.equal(lines.length, current.eligible.length);
+  for (const right of current.eligible) {
+    const row = rows.get(right.id);
+    assert.ok(row && row.includes(' ' + right.status));
+    assert.equal(row.includes(right.id + '.topic'), right.status === 'on');
+  }
+  assert.deepEqual(catalog.topics(current), entries.filter((_, i) => i % 4 < 2).map(o => o.right.id + '.topic'));
+  const reduced = createDiscovery(entries.filter((_, i) => i % 4 !== 3));
+  assert.deepEqual(await browseAll(reduced, current), pages);
+});
+
+test('a single right spans hundreds of topics with complete standalone continuation rows', async () => {
+  const actions = Array.from({ length: 360 }, (_, i) => ({
+    ...calendar.actions[0]!, op: 'calendar.events.list' + i, topic: 'calendar.events.schedule' + i,
+    signature: 'calendar.events.list' + i + '() -> ' + '欄'.repeat(520),
+  }));
+  const catalog = createDiscovery([{ ...calendar, actions }]);
+  const current = grant([calendar.right]);
+  const pages = await browseAll(catalog, current);
+  assert.ok(pages.length > 1);
+  const found = pages.flatMap(page => {
+    assert.match(page, /calendar.read 予定表の読み取り on /);
+    return page.match(/calendar\.events\.schedule\d+/g) ?? [];
+  });
+  assert.deepEqual(found, actions.map(a => a.topic));
+  const ranked = await catalog.discover(current, { task: 'tomorrow’s meetings' }, storage());
+  bounded(ranked);
+  assert.ok(ranked.includes(actions[0]!.signature));
+  assert.ok(!ranked.includes(actions[2]!.signature));
+});
+
+test('identical delegated scopes cannot substitute an effect, mode, limit or target', async () => {
+  const share = option('files.team.share', { en: 'Share a team file', es: 'Compartir archivo', ja: '共有' },
+    'share compartir 共有', 'share');
+  share.right.mode = 'team';
+  share.right.limits = { target: 'team' };
+  const contract = { right: share.right, operation: share.actions[0]! };
+  const catalog = createDiscovery([discoveryOption(contract)]);
+  const store = storage();
+  const op = contract.operation.op;
+  const detail = await catalog.discover(grant([share.right]), { op }, store);
+  assert.match(detail, /share Synthetic/);
+  assert.match(detail, /Approval required/);
+  for (const change of [{ effect: 'read' }, { scopes: [] }, { scopes: ['Other.Scope'] },
+    { mode: 'personal' }, { limits: { target: 'personal' } }, { revision: 'stale' }]) {
+    const stale = { ...share.right, ...change };
+    for (const current of [grant([stale]), { ...grant([share.right]), rights: [stale] }]) {
+      assert.deepEqual(catalog.topics(current), []);
+      await assert.rejects(catalog.discover(current, { op }, store), { code: 'unavailable' });
+    }
+  }
+  assert.throws(() => createDiscovery([{ ...share, right: { ...share.right, effect: 'read' } }]));
+  assert.throws(() => createDiscovery([share, share]));
+  assert.throws(() => createDiscovery([share, { ...calendar, actions: [{ ...calendar.actions[0]!, op }] }]));
+});
+
+test('overlapping action terms require the relevant workload before suggesting any change', async () => {
+  const terms = 'share compartir 共有';
+  const team = option('files.team.share', { en: 'Share team file', es: 'Compartir archivo de equipo', ja: 'チーム共有' }, terms, 'share');
+  const own = option('files.own.share', { en: 'Share own file', es: 'Compartir archivo personal', ja: '個人共有' }, terms, 'share');
+  const catalog = createDiscovery([{ ...team, context: 'team equipo チーム' }, { ...own, context: 'personal 個人' }]);
+  const current = grant([own.right], [team.right]);
+  for (const [locale, task] of [['en', 'Share a team file'], ['es', 'Compartir con el equipo'], ['ja', 'チームに共有して']] as const) {
+    const result = await catalog.discover(current, { task, locale }, storage());
+    assert.match(result, /files.team.share .* off/);
+    assert.doesNotMatch(result, /own|perform|intentId/);
+  }
+  const duplicateLabel = createDiscovery([own, { ...team, labels: own.labels }]);
+  assert.match(await duplicateLabel.discover(current, { task: own.labels.en }, storage()), /Clarify/);
+  const ambiguous = await catalog.discover(current, { task: 'share personal and team files' }, storage());
+  assert.match(ambiguous, /Clarify/);
+  assert.doesNotMatch(ambiguous, /perform|reconnect/);
+});
+
+test('weak matches and stale hints cannot surface a change without the right action', async () => {
+  const store = storage();
+  const current = grant([read], catalogRights.filter(r => r.effect !== 'read'));
+  for (const task of ['What did Pat send me?', 'Show me a file', 'mail.unregistered']) {
+    await assert.rejects(discover(current, { task }, store), { code: 'unavailable' });
+  }
+  assert.match(await discover(current, { task: 'File this invoice' }, store), /File mail off/);
+  const narrow = createDiscovery([{ ...send, terms: 'post', actions: send.actions.map(a => ({ ...a, terms: 'post' })) }]);
+  assert.doesNotMatch(await narrow.discover(grant([read, send.right]), { task: 'Show sent mail' }, store),
+    /mail.send|intentId/);
 });

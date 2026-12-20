@@ -64,7 +64,13 @@ export function review(area: Area, rows: readonly Source[]) {
   return decisions;
 }
 
-export type Evidence = { sources: Source[]; pageScopes: Map<string, readonly string[]> };
+export type Evidence = {
+  sources: Source[];
+  pageScopes: Map<string, readonly string[]>;
+  unsupported?: Set<string>;
+  auxiliary?: Source[];
+  operationEvidence?: Map<string, { url?: string; retirement?: string; removalDate?: string; description?: string }>;
+};
 
 export function documentationSource(version: string, documentation: string, scopes: string[],
   { topic, subgroup, request }: { topic: string; subgroup: string; request: string }): Source {

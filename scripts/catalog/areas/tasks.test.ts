@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classify, type Source } from "../families.ts";
-import { area } from "./tasks.ts";
+import { reads } from "../../../packages/graph/src/reads/tasks.ts";
+import { changes } from "../../../packages/graph/src/changes/tasks.ts";
+import { trustedChanges, trustedReads } from "../resolution.ts";
+import { area, resolutions } from "./tasks.ts";
 
 function operation(path: string, method = "GET", version = "beta"): Source {
   return {
@@ -81,4 +84,54 @@ test("unknown actions, parent navigation and methods do not inherit a family", (
   assert.equal(classify(area, operation("/me/planner/myDayTasks", "POST")), undefined);
   assert.equal(classify(area, operation("/me/todo/lists/{}/tasks", "PATCH")), undefined);
   assert.equal(classify(area, operation("/planner/plans/{}/getUsageRights", "POST")), undefined);
+});
+
+test("Tasks evidence binds every read to one primary and keeps alternate versions within To Do", () => {
+  const transports = trustedReads(reads);
+  assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
+  assert.equal(resolutions.filter(proof => proof.kind === "selected" && proof.effect === "read").length, transports.length);
+  for (const transport of transports) {
+    const primary = resolutions.find(proof => proof.sourceId === transport.version + ":" + transport.operationId);
+    assert.equal(primary?.kind, "selected");
+    assert.equal(primary.transportId, transport.id);
+    assert.equal(primary.authority, transport.id);
+    assert.equal(primary.scope, "Tasks.Read");
+    assert.equal(primary.method, "GET");
+    assert.equal(primary.effect, "read");
+    assert.equal(decision(primary.path, primary.method, primary.version).effect, "read");
+    assert.equal(primary.transportId.split(".")[1], primary.path.startsWith("/me/todo/") ? "todo" : "planner");
+    if (primary.version === "beta") {
+      assert.ok(["planneruser-list-mydaytasks", "plannerplan-list-goals", "plannerplan-list-historyitems",
+        "plannertask-list-messages"].includes(primary.documentation));
+    }
+  }
+  for (const proof of resolutions) {
+    if (proof.kind === "selected") continue;
+    assert.equal(proof.kind, "alternate");
+    assert.match(proof.sourceId, /^beta:me\.todo\./);
+    assert.match(proof.transportId, /^tasks\.todo\./);
+    assert.equal(proof.version, "beta");
+  }
+});
+
+test("each Tasks change proves its exact field authority and preflight separately", () => {
+  const transports = trustedChanges(changes, trustedReads(reads));
+  const proofs = resolutions.flatMap(proof => proof.kind === "selected" && proof.effect === "write"
+    ? [proof, ...proof.siblings ?? []] : []);
+  assert.equal(proofs.length, transports.length);
+  for (const transport of transports) {
+    const proof = proofs.find(item => item.transportId === transport.id);
+    assert.ok(proof);
+    assert.equal(proof.sourceId, "v1.0:" + transport.operationId);
+    assert.equal(proof.scope, "Tasks.ReadWrite");
+    assert.equal(proof.authority, transport.id);
+    assert.equal(proof.familyEffect, decision(transport.path, transport.method, transport.version).effect);
+    const [preflight] = proof.preflights ?? [];
+    assert.ok(preflight);
+    assert.equal(preflight.sourceId, "v1.0:" + transport.preflights[0]?.operationId);
+    assert.equal(preflight.consumer, transport.operationId);
+    assert.equal(preflight.authority, proof.authority);
+    assert.equal(preflight.effect, "read");
+    assert.equal(preflight.scope, proof.scope);
+  }
 });

@@ -1,0 +1,227 @@
+import assert from "node:assert/strict";
+import type { Evidence, Source } from "./families.ts";
+
+type Metadata = { url?: string; retirement?: string; removalDate?: string; description?: string };
+type Inputs = Evidence & { operationEvidence?: ReadonlyMap<string, Metadata> };
+type Finding = { kind: "excluded"; evidence: string; reason: string } |
+  { kind: "pending"; evidence?: string; reason: string };
+
+function exclude(evidence: string, reason: string): Finding {
+  return { kind: "excluded", evidence, reason };
+}
+
+// Reviewed against the pinned API reference. Only these no-argument GET functions
+// omit the final () in the documented request. The route and version matter:
+// the generated deletedTeam function links to the active channel page instead.
+const deniedFunctions = new Map([
+  ["/teams/{team-id}/channels/getAllMessages()", "channel-getallmessages"],
+  ["/teams/{team-id}/channels/getAllRetainedMessages()", "channel-getallretainedmessages"],
+  ["/teamwork/deletedTeams/{deletedTeam-id}/channels/getAllMessages()", "deletedteam-getallmessages"],
+  ["/users/{user-id}/chats/getAllMessages()", "chats-getallmessages"],
+  ["/users/{user-id}/chats/getAllRetainedMessages()", "chat-getallretainedmessages"],
+  ["/users/{user-id}/teamwork/getAllRetainedTargetedMessages()", "userteamwork-getallretainedtargetedmessages"],
+  ["/users/{user-id}/teamwork/getAllTargetedMessages()", "userteamwork-getalltargetedmessages"],
+  ["/sites/delta()", "site-delta"],
+  ["/sites/getAllSites()", "site-getallsites"],
+  ["/communications/getAllOnlineMeetingMessages()", "cloudcommunications-getallonlinemeetingmessages"],
+]);
+
+// Match explicit service withdrawals, not deprecated:true, preview flags, or
+// arbitrary dates. A changed bulletin requires a new review of the pinned YAML.
+const withdrawals = new Map<string, [string, RegExp, string]>([
+  ["2020-08/Outlook_Tasks", ["2023-02-20", /^\/(?:me|users\/\{user-id\})\/outlook\/(?:tasks|taskFolders|taskGroups)(?:\/|$)/,
+    "The Outlook tasks API is deprecated and will stop returning data on February 20, 2023."]],
+  ["2021-02/Beta_SensitivityLabels", ["2022-08-15", /^(?:\/(?:me|users\/\{user-id\}|(?:groups\/\{group-id\}\/)?sites\/\{site-id\}))?\/informationProtection\/(?:policy|decryptBuffer|encryptBuffer|signDigest|verifySignature)(?:\/|$)/,
+    "This API will no longer be accessible,"]],
+  ["2023-03/Notification_Deprecation", ["2023-03-20", /^\/(?:me|users\/\{user-id\})\/notifications(?:\/|$)/,
+    "The Graph Notification API is deprecated and will stop returning data on March 20, 2023."]],
+  ["2024-04/meetingRegistrationDeprecation", ["2024-12-12", /^\/(?:app|communications|me|users\/\{user-id\})\/onlineMeetings\/\{onlineMeeting-id\}\/registration(?:\/|$)/,
+    "The meetingRegistrationBase Entity is deprecated and will stop returning data on Dec 12th, 2024."]],
+  ["2022-09/Mark_As_Junk", ["2025-12-30", /\/messages\/\{message-id\}\/markAsJunk$/,
+    "The MarkAsJunk API is deprecated and will stop working from Dec 30, 2025."]],
+  ["2022-09/Mark_As_Not_Junk", ["2025-12-30", /\/messages\/\{message-id\}\/markAsNotJunk$/,
+    "The MarkAsNotJunk API is deprecated and will stop working from Dec 30, 2025."]],
+]);
+
+function withdrawn(row: Source, metadata?: Metadata) {
+  if (row.kind !== "operation" || row.version !== "beta" || !metadata?.retirement) return;
+  const bulletin = withdrawals.get(metadata.retirement);
+  if (!bulletin) return;
+  const [date, route, notice] = bulletin;
+  if (metadata.retirement.startsWith("2022-09/") && (row.method !== "POST" ||
+      !/^\/(?:me|users\/\{user-id\})(?:\/mailFolders\/\{mailFolder-id\}(?:\/childFolders\/\{mailFolder-id1\})?)?\/messages\//.test(row.path))) return;
+  if (date === metadata.removalDate && route.test(row.path) && metadata.description?.startsWith(notice)) {
+    return exclude(row.id + "#x-ms-deprecation/" + metadata.retirement,
+      "The pinned operation explicitly declares service withdrawal with removalDate " + date + ".");
+  }
+}
+
+// Scope decisions concern the target, independently of which roles or scopes
+// could authorize it. Keep user-context search, membership and meeting artifacts.
+type Boundary = [route: RegExp, resource: string, target: string];
+// Intune user methods also appear on /me and /users in generated metadata.
+// Classify the management task from its versioned resource description without
+// claiming that the generated selector is a supported transport.
+const intune = new Map([
+  ["GET getManagedAppDiagnosticStatuses", "mam"],
+  ["GET getManagedAppPolicies", "mam"],
+  ["GET exportDeviceAndAppManagementData", "onboarding"],
+  ["GET getManagedDevicesWithAppFailures", "troubleshooting"],
+  ["POST removeAllDevicesFromManagement", "devices"],
+  ["POST wipeManagedAppRegistrationsByDeviceTag", "mam"],
+]);
+const betaIntune = new Map([
+  ...intune,
+  ["GET getLoggedOnManagedDevices", "devices"],
+  ["GET getEffectiveDeviceEnrollmentConfigurations", "onboarding"],
+  ["GET getManagedDevicesWithFailedOrPendingApps", "troubleshooting"],
+  ["GET retrieveManagedDevicesWithAppInstallationIssues", "troubleshooting"],
+  ["GET isManagedAppUserBlocked", "mam"],
+  ["POST unblockManagedApps", "mam"],
+  ["POST wipeAndBlockManagedApps", "mam"],
+  ["POST wipeManagedAppRegistrationByDeviceTag", "mam"],
+  ["POST wipeManagedAppRegistrationsByAzureAdDeviceId", "mam"],
+]);
+
+function deviceAdministration(version: string, method: string, path: string) {
+  if (version === "beta" && method === "GET" && /^\/users\/getManagedAppBlockedUsers(?:\(\))?$/.test(path)) return "mam";
+  const match = /^\/(?:me|users\/\{(?:user-id)?\})\/(\w+)(\(\)|\(skip=\{skip\},top=\{top\}\))?$/.exec(path);
+  if (!match || (match[2] && method !== "GET")) return;
+  if (match[2] && match[2] !== "()" && match[1] !== "exportDeviceAndAppManagementData") return;
+  return (version === "beta" ? betaIntune : intune).get(method + " " + match[1]);
+}
+
+const administrative: Boundary[] = [
+  [/^\/(?:app|communications)\/calls(?:\/|$)/, "call", "Application-owned calling bot sessions and media control"],
+  [/^\/communications\/callRecords(?:\/|$)/, "callrecords-api-overview", "Organization-wide telephony diagnostics and usage reports"],
+  [/^\/agreements(?:\/|$)/, "agreement", "Tenant terms of use management"],
+  [/^\/(?:me\/|users\/\{user-id\}\/)?agreementAcceptances(?:\/|$)/, "agreementacceptance", "Terms of use compliance records"],
+  [/^\/schemaExtensions(?:\/|$)/, "schemaextension", "Directory schema registration"],
+  [/^\/groups\/\{group-id\}\/membersWithLicenseErrors(?:\/|$)/, "group", "Group license assignment failures"],
+  [/^\/groups\/\{group-id\}\/groupLifecyclePolicies(?:\/|$)/, "grouplifecyclepolicy", "Group lifecycle policy management"],
+  [/^\/(?:me|users\/\{user-id\})\/scopedRoleMemberOf(?:\/|$)/, "scopedrolemembership", "Administrative role membership inventory"],
+  [/^\/(?:me|users\/\{user-id\})\/oauth2PermissionGrants(?:\/|$)/, "oauth2permissiongrant", "Application consent grants"],
+  [/^\/(?:me|users\/\{user-id\})\/appRoleAssignedResources(?:\/|$)/, "approleassignment", "Application role assignments"],
+  [/^\/(?:me|(?:users|groups|contacts)\/\{[^/]+\})\/serviceProvisioningErrors(?:\/|$)/, "serviceprovisioningerror", "Directory provisioning errors"],
+  [/^\/security\/triggers\/retentionEvents(?:\/|$)/, "security-retentionevent", "Retention label event administration"],
+  [/^\/security\/triggerTypes\/retentionEventTypes(?:\/|$)/, "security-retentioneventtype", "Retention event type configuration"],
+  [/^\/security\/(?:rules|collaboration|automation|agenticSecurity|contentManagement|dataDiscovery|alerts_V2|workbooks|zones|huntingSavedFunctions|securityActions|cloudAppSecurityProfiles|domainSecurityProfiles|fileSecurityProfiles|hostSecurityProfiles|ipSecurityProfiles|providerTenantSettings|userSecurityProfiles)(?:\/|$)/,
+    "security", "Security operations, investigation and policy administration"],
+  [/^\/security\/(?:microsoft\.graph\.security\.)?(?:runHuntingQuery|getHuntingSchema|getHuntingSchemaTables|getRunHuntingQuery)(?:\(|$)/,
+    "security", "Security threat hunting"],
+  [/^\/(?:external\/)?connections(?:$|\/\$count$|\/\{externalConnection-id\}(?:$|\/(?:groups|operations|schema|quota)(?:\/|$)))/,
+    "externalconnectors-externalconnection", "Search connector provisioning, indexing configuration and access lists"],
+];
+
+const betaAdministration: Boundary[] = [
+  [/^\/(?:programs|programControls|programControlTypes)(?:\/|$)/, "program", "Entra access review administration"],
+  [/^\/agentRegistry(?:\/|$)/, "agentregistry", "Organization agent registry management"],
+  [/^\/settings(?:\/|$)/, "directorysetting", "Directory configuration"],
+  [/^\/(?:me|users\/\{user-id\})\/cloudPcPools(?:\/|$)/, "cloudpcpool", "Cloud PC pool management"],
+  [/^\/(?:me|(?:users|groups|contacts)\/\{[^/]+\})\/onPremisesSyncBehavior(?:\/|$)/, "onpremisessyncbehavior", "Directory synchronization settings"],
+  [/^\/workplace\/sensorDevices(?:\/|$)/, "workplacesensordevice", "Workplace sensor fleet management"],
+  [/^\/(?:me|users\/\{user-id\})\/managedAppLogCollectionRequests(?:\/|$)/, "intune-mam-managedapplogcollectionrequest", "Managed app diagnostic log collection"],
+  [/^\/(?:me|users\/\{user-id\})\/mobileAppIntentAndStates(?:\/|$)/, "intune-troubleshooting-mobileappintentandstate", "Mobile app deployment diagnostics"],
+  [/^\/(?:me|users\/\{user-id\})\/windowsInformationProtectionDeviceRegistrations(?:\/|$)/, "intune-mam-windowsinformationprotectiondeviceregistration", "Windows device registration"],
+  [/^\/(?:me|users\/\{user-id\})\/identityVerificationStatus(?:\/|$)/, "identityverificationstatus", "Directory identity verification records"],
+  [/^\/(?:me|users\/\{\})\/cloudLicensing(?:\/|$)/, "cloudlicensing-usercloudlicensing", "User licensing administration"],
+  [/^\/groups\/\{\}\/cloudLicensing(?:\/|$)/, "cloudlicensing-groupcloudlicensing", "Group licensing administration"],
+];
+const betaBoundaries = [...administrative, ...betaAdministration];
+
+function resourceLimit({ path, version, method }: { path: string; version: string; method: string }) {
+  const resource = (slug: string, reason: string) => exclude(version + ":resources/" + slug + ".md", reason);
+  if (method === "GET") {
+    if (path === "/drives/{drive-id}/items/{driveItem-id}/workbook/operations") {
+      return resource("workbook", "Excel supports tracking a specific long-running operation but forbids listing operations.");
+    }
+    if (/^\/(?:me|users\/\{user-id\}|groups\/\{group-id\}(?:\/sites\/\{site-id\})?|sites\/\{site-id\})\/onenote\/(?:operations|resources(?:\/\{onenoteResource-id\})?)$/.test(path)) {
+      if (path.endsWith("/{onenoteResource-id}")) {
+        return resource(version === "beta" ? "onenoteresource" : "resource",
+          "OneNote supports resource bytes but explicitly rejects JSON resource retrieval.");
+      }
+      return resource("onenote", "OneNote explicitly rules out listing this collection.");
+    }
+    if (/^\/(?:external\/)?connections\/\{externalConnection-id\}\/items\/\{externalItem-id\}\/activities$/.test(path)) {
+      return resource("externalconnectors-externalitem", "The external item activities relationship is explicitly write-only.");
+    }
+    if (path === "/shares/{sharedDriveItem-id}/items") {
+      return resource("shareddriveitem", "The items collection of a sharing root cannot be enumerated.");
+    }
+    if (/^\/(?:groups\/\{group-id\}\/)?sites\/\{site-id\}(?:\/getByPath\(path='\{path\}'\))?\/items$/.test(path)) {
+      return resource("site", "The site items relationship supports addressing individual items but forbids enumeration.");
+    }
+    if (version === "beta" && path === "/planner/goals/{plannerGoal-id}/tasks") {
+      return resource("plannergoal", "The goal tasks relationship explicitly disallows direct retrieval.");
+    }
+  }
+  if (version === "beta" && (method === "POST" && path === "/planner/goals" ||
+      (method === "PATCH" || method === "DELETE") && path === "/planner/goals/{plannerGoal-id}")) {
+    return resource("plannergoal", "Third-party applications may read Planner goals but cannot create, update or delete them.");
+  }
+  if (method === "POST" && /^\/groups\/\{group-id\}\/(?:calendar\/)?events\/\{event-id\}\/(?:accept|tentativelyAccept|decline|dismissReminder|snoozeReminder|attachments(?:\/createUploadSession)?)$/.test(path)) {
+    return resource("event", "Graph restricts invitation responses, reminders and adding attachments to user calendars.");
+  }
+  const management = deviceAdministration(version, method, path);
+  if (management) {
+    return resource("intune-" + management + "-user", "Intune device and application administration is outside productivity scope.");
+  }
+  for (const [route, slug, target] of version === "beta" ? betaBoundaries : administrative) {
+    if (route.test(path)) return resource(slug, "Excluded from the productivity catalog (" + target + ").");
+  }
+}
+
+function assess(row: Source, input: Inputs): Finding {
+  const { version, method, path, scopes } = row;
+  const metadata = row.kind === "operation" ? input.operationEvidence?.get(row.id) : undefined;
+  const page = (slug: string) => version + ":api/" + slug + ".md";
+  const pages = (row.kind === "operation" ? row.documentation : [row.documentation]).map(page);
+  const linked = /^https:\/\/learn\.microsoft\.com\/graph\/api\/([\w.-]+)\?view=graph-rest-(1\.0|beta)$/.exec(metadata?.url ?? "");
+  const hint = linked?.[1] && linked[2] === (version === "beta" ? version : "1.0") ? page(linked[1]) : undefined;
+  const denied = (id: string) => input.unsupported?.has(id) && input.pageScopes.get(id)?.length === 0;
+  if (!method || !path) return { kind: "pending", reason: "No unambiguous request template to evaluate." };
+  const retired = withdrawn(row, metadata);
+  if (retired) return retired;
+  if (!scopes.length && (!hint || denied(hint))) {
+    if (pages.length && pages.every(denied)) {
+      return exclude(pages.join(", "), "All matching request pages explicitly deny work or school delegated access.");
+    }
+    const slug = row.kind === "operation" && method === "GET" && !pages.length && deniedFunctions.get(path);
+    if (slug && denied(page(slug))) {
+      return exclude(page(slug), "The documented GET function without trailing () explicitly denies work or school delegation.");
+    }
+  }
+  const limit = resourceLimit({ path, version, method });
+  if (limit) return limit;
+  if (pages.length) {
+    return { kind: "pending", evidence: pages.join(", "), reason: scopes.length
+      ? "Check the delegated alternative, target and effects against a reviewed contract."
+      : "The exact request lacks an unambiguous work-account permission decision across its references." };
+  }
+  if (hint && input.pageScopes.has(hint)) {
+    return { kind: "pending", evidence: hint, reason: input.pageScopes.get(hint)?.length
+      ? "OpenAPI links a delegated candidate, but its documented request differs. Verify the exact target and overload."
+      : "A related API page does not establish a work-account decision for this generated request." };
+  }
+  if (path.endsWith("/$count")) {
+    return { kind: "pending", reason: "Verify count support and delegated permission separately from listing the collection." };
+  }
+  if (row.kind === "operation" && row.grouped.length) {
+    return { kind: "pending", reason: "Grouped navigation does not prove equivalent targets or delegated authority for this path." };
+  }
+  return { kind: "pending", reason: "No matching documented request. Verify delegated support for this specific method and path." };
+}
+
+// Run only on the unresolved subset of the pinned source inventory. This pass
+// cannot select a transport, propagate a permission, or merge two routes.
+export function eligibility(input: Inputs) {
+  const seen = new Set<string>();
+  return input.sources.map(row => {
+    assert(!seen.has(row.id), "duplicate eligibility source " + row.id);
+    seen.add(row.id);
+    const name = row.kind === "operation" ? row.operationId : "api/" + row.documentation + ".md#" + row.request;
+    assert((row.version === "v1.0" || row.version === "beta") && row.id === row.version + ":" + name,
+      "invalid eligibility version or identity " + row.id);
+    return { sourceId: row.id, ...assess(row, input) };
+  });
+}

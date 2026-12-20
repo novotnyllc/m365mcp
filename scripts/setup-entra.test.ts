@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { setup } from "./setup-entra.ts";
+import { delegatedScopes } from "@m365mcp/graph/src/catalog.ts";
+import { reviewedAdditions, setup } from "./setup-entra.ts";
 
 const id = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
 const subscription = id(1), tenant = id(2), operator = id(3), graph = "00000003-0000-0000-c000-000000000000";
 const flags = ["--subscription", subscription, "--tenant", tenant, "--operator", operator];
 const worker = ["--issuer", "https://oidc.cloudflare.com/accounts/" + "a".repeat(32), "--subject", "worker:" + id(9)];
 const readScopes = ["openid", "profile", "offline_access", "User.Read", "Mail.Read"];
-const graphScopes = [...readScopes, "Mail.ReadWrite", "Mail.Send"];
+const mailScopes = [...readScopes, "Mail.ReadWrite", "Mail.Send"];
+const graphScopes = [...readScopes.slice(0, 3), ...delegatedScopes];
 const fixtureScopes = ["Fixture.Read", "Fixture.Write"];
 type Row = Record<string, unknown>;
 
@@ -16,6 +18,7 @@ function directory() {
   const credentials: Row[] = [], grants: Row[] = [], roles: Row[] = [];
   const account = { id: subscription, tenantId: tenant, environmentName: "AzureCloud", user: { type: "user" }, state: "Enabled" };
   const me = { id: operator, userType: "Member" };
+  const organizations: Row[] = [{ id: tenant, displayName: "North Example" }];
   const token = { subscription, tenant, tokenType: "Bearer", accessToken: "synthetic-credential" };
   const exposed = graphScopes.map((value, i) => ({ value, id: id(i + 100), isEnabled: true }));
   function run(args: string[]): unknown {
@@ -45,16 +48,24 @@ function directory() {
       if (path === "servicePrincipals") {
         const web = applications[0]!.web;
         assert.ok(web && typeof web === "object" && "redirectUris" in web);
-        principals.push({ ...body, id: id(21), replyUrls: web.redirectUris, appOwnerOrganizationId: tenant, servicePrincipalType: "Application",
+        principals.push({ ...body, displayName: applications[0]!.displayName, id: id(21), replyUrls: web.redirectUris, appOwnerOrganizationId: tenant, servicePrincipalType: "Application",
           accountEnabled: true, keyCredentials: [], passwordCredentials: [], appRoles: [] });
       } else if (path === "applications/" + id(10)) {
         assert.equal(init.method, "PATCH");
         Object.assign(applications[0]!, body);
+      } else if (path === "servicePrincipals/" + id(21)) {
+        assert.equal(init.method, "PATCH");
+        assert.deepEqual(Object.keys(body), ["displayName"]);
+        Object.assign(principals[0]!, body);
       } else {
         assert.equal(path, "applications/" + id(10) + "/federatedIdentityCredentials");
         credentials.push(body);
       }
       return null;
+    }
+    if (path === "organization") {
+      assert.equal(url.search, "?$select=id,displayName");
+      return { value: organizations };
     }
     if (path === "me") return url.searchParams.get("$select") === "id,userType" ? me : { id: me.id };
     if (path === "applications") return { value: applications };
@@ -79,7 +90,7 @@ function directory() {
     if (path.endsWith("/oauth2PermissionGrants")) return { value: grants };
     assert.fail(path);
   }
-  return { run, send, account, me, token, exposed, applications, principals, credentials, grants, roles, writes };
+  return { run, send, account, me, organizations, token, exposed, applications, principals, credentials, grants, roles, writes };
 }
 
 async function provision(kind: string) {
@@ -174,7 +185,7 @@ test("reject account, operator, callback, preview and scope drift before writes"
   d.account.tenantId = id(42);
   await assert.rejects(setup(args, d), /Wrong Azure/);
   d.account.tenantId = tenant;
-  d.exposed[4]!.isEnabled = false;
+  d.exposed.find(scope => scope.value === "Mail.Read")!.isEnabled = false;
   await assert.rejects(setup(args, d), /Mail.Read/);
   assert.deepEqual(d.writes, []);
 });
@@ -265,26 +276,29 @@ test("recheck grants between service principal creation and attaching trust", as
   assert.equal(d.credentials.length, 0);
 });
 
-async function existingMailRead() {
+async function existingMail(scopes = readScopes) {
   const d = await provision("m365");
   const app = d.applications[0]!;
   const expanded = app.requiredResourceAccess;
   const grant = { id: "old-grant", clientId: id(21), consentType: "AllPrincipals", principalId: null,
-    resourceId: id(4), scope: readScopes.join(" ") };
-  app.requiredResourceAccess = [{ resourceAppId: graph, resourceAccess: readScopes.map((_, i) => ({ id: id(i + 100), type: "Scope" })) }];
+    resourceId: id(4), scope: scopes.join(" ") };
+  app.requiredResourceAccess = [{ resourceAppId: graph, resourceAccess: scopes.map(value => ({
+    id: d.exposed.find(scope => scope.value === value)!.id, type: "Scope",
+  })) }];
   d.grants.push(grant);
   d.writes.length = 0;
   return { ...d, app, expanded, grant, upgrade: [...d.finalize, "--upgrade-from", "mail-read", "--consent", "tenant"] };
 }
 
 test("mail-read upgrade changes only the registration and requires separate tenant approval", async () => {
-  const d = await existingMailRead();
+  const d = await existingMail();
   const original = structuredClone(d.grants);
   await assert.rejects(setup(d.finalize, d), /drift/);
   const plan = await setup(d.upgrade, d);
   assert.ok("digest" in plan);
   assert.deepEqual(plan.previous, readScopes);
-  assert.deepEqual(plan.additions, ["Mail.ReadWrite", "Mail.Send"]);
+  assert.deepEqual(plan.additions, graphScopes.filter(scope => !readScopes.includes(scope)));
+  assert.deepEqual(plan.resources, [{ appId: graph, scopes: graphScopes }]);
   assert.deepEqual(plan.changes, [{ method: "PATCH", path: "applications/" + id(10), body: { requiredResourceAccess: d.expanded } }]);
   assert.deepEqual(d.writes, []);
   const applied = await setup([...d.upgrade, "--apply", plan.digest], d);
@@ -301,7 +315,7 @@ test("mail-read upgrade changes only the registration and requires separate tena
 });
 
 test("upgrade rejects unknown manifests, stale grants, partial consent, missing trust and scope drift", async () => {
-  const d = await existingMailRead();
+  const d = await existingMail();
   await assert.rejects(setup([...d.finalize, "--upgrade-from", "unknown"], d), /pinned M365/);
   await assert.rejects(setup([...d.create, "--upgrade-from", "mail-read"], d), /pinned M365/);
   await assert.rejects(setup([...d.verify, "--upgrade-from", "mail-read"], d), /pinned M365/);
@@ -325,7 +339,7 @@ test("upgrade rejects unknown manifests, stale grants, partial consent, missing 
 });
 
 test("upgrade refuses to report success if the original grant changed during the PATCH", async () => {
-  const d = await existingMailRead();
+  const d = await existingMail();
   const plan = await setup(d.upgrade, d);
   assert.ok("digest" in plan);
   const send = async (url: string, init: RequestInit) => {
@@ -345,7 +359,7 @@ function individual(args: string[], catalog = false) {
 const userGrant = { clientId: id(21), resourceId: id(4), scope: readScopes.join(" "), consentType: "Principal", principalId: operator };
 
 test("consent verification and upgrade require explicit reviewed modes", async () => {
-  const d = await existingMailRead();
+  const d = await existingMail();
   for (const args of [d.upgrade, d.verify]) {
     await assert.rejects(setup(args.slice(0, -2), d), /explicit --consent/);
     await assert.rejects(setup([...args.slice(0, -1), "Mail.Read"], d), /explicit --consent/);
@@ -412,7 +426,7 @@ test("individual Ferry read consent separates Graph identity from the fixture gr
 });
 
 test("an individual mail upgrade preserves the member grant and rejects tenant or mixed approval", async () => {
-  const d = await existingMailRead();
+  const d = await existingMail();
   const args = individual(d.upgrade);
   await assert.rejects(setup(args, d), /Unexpected consent principal/);
   d.grants[0] = userGrant;
@@ -476,7 +490,7 @@ test("prepare only in private for an exact unapproved app, and read back matchin
 });
 
 test("admin preparation pins the deployed manifest, including the mail-read to catalog transition", async () => {
-  const d = await existingMailRead();
+  const d = await existingMail();
   const terminal = { ...d, interactive: true };
   const startup = [...d.finalize, "--prepare-admin-consent", "--manifest", "mail-read"];
   const expanded = [...d.finalize, ...admin];
@@ -513,4 +527,183 @@ test("no admin link for wrong tenant, app, fixture, trust, roles or nonfinal reg
   d.applications[0]!.appRoles = [{}];
   await assert.rejects(setup(args, terminal), /roles/);
   assert.deepEqual(d.writes, []);
+});
+
+test("enroll client display names only with one safe directory name and leave the label out of plans", async () => {
+  const d = directory();
+  for (const [kind, name, extra] of [
+    ["m365", "Productivity Connector (Stage)", []],
+    ["ferry", "Sample Workspace (Stage)", ["--backend-app-id", id(40)]],
+  ] as const) {
+    const args = [...flags, "--kind", kind, "--name", name, "--origin", "https://broker.example.org", ...extra];
+    const plan = await setup(args, d);
+    assert.ok("digest" in plan);
+    assert.equal(plan.name, name);
+    assert.ok(!JSON.stringify(plan).includes("North Example"));
+    for (const displayName of [undefined, "", " ", "...", "x".repeat(129), tenant, id(77).toUpperCase(),
+      "x\u0000y", "x\u202ey", "x\u2066y", "x\u2028y", "x\u2029y", "x\ud800"]) {
+      d.organizations[0] = { id: tenant, displayName };
+      await assert.rejects(setup([...args, "--apply", plan.digest], d), { message: "Missing or unsafe tenant display name" });
+    }
+    d.organizations[0] = { id: id(91), displayName: "Wrong Example" };
+    await assert.rejects(setup(args, d), /Wrong or ambiguous tenant/);
+    d.organizations.unshift({ id: tenant, displayName: "North Example" });
+    await assert.rejects(setup(args, d), /Wrong or ambiguous tenant/);
+    d.organizations.pop();
+  }
+  assert.deepEqual(d.writes, []);
+});
+
+test("reveal the pinned directory label only in an explicit private readback after approval", async () => {
+  const d = await provision("m365");
+  d.writes.length = 0;
+  const args = [...d.verify, "--show-tenant-label"];
+  const terminal = { ...d, interactive: true };
+  await assert.rejects(setup(args, terminal), /Missing tenant consent/);
+  d.grants.push({ ...tenantGrant, scope: graphScopes.join(" ") });
+  await assert.rejects(setup(args, d), /private terminal/);
+  await assert.rejects(setup(args, { ...terminal, ci: true }), /private terminal/);
+  await assert.rejects(setup([...d.finalize, "--show-tenant-label"], terminal), /private terminal/);
+  const north = await setup(args, terminal);
+  assert.ok("tenantLabel" in north && north.tenantLabel === "North Example");
+  const other = id(99);
+  d.account.tenantId = other;
+  d.token.tenant = other;
+  const second = args.map(arg => arg === tenant ? other : arg);
+  await assert.rejects(setup(second, terminal), /Wrong or ambiguous tenant/);
+  d.organizations[0] = { id: other, displayName: "南の組織" };
+  const south = await setup(second, terminal);
+  assert.ok("tenantLabel" in south && south.tenantLabel === "南の組織" && south.tenant === other);
+  d.organizations.length = 0;
+  await assert.rejects(setup(second, terminal), /Wrong or ambiguous tenant/);
+  const plain = await setup(second.slice(0, -1), terminal);
+  assert.ok("verifiedConsent" in plain && plain.verifiedConsent && !("tenantLabel" in plain));
+  assert.deepEqual(d.writes, []);
+});
+
+test("catalog additions preserve prior scopes and stay within Graph limits", () => {
+  const additions = Array.from({ length: 30 }, (_, i) => "Sample." + i);
+  assert.deepEqual(reviewedAdditions(mailScopes, [...additions, ...mailScopes.toReversed()]), additions);
+  assert.throws(() => reviewedAdditions(mailScopes, readScopes), /remove/);
+  assert.throws(() => reviewedAdditions(mailScopes, [...mailScopes, "Mail.Read"]), /Duplicate/);
+  assert.throws(() => reviewedAdditions([], Array.from({ length: 401 }, (_, i) => "A" + i)), /limits/);
+  assert.throws(() => reviewedAdditions([], ["A".repeat(3851)]), /limits/);
+});
+
+test("the complete previous mail-only registration can be verified or upgraded from a fixed baseline", async () => {
+  const d = await existingMail(mailScopes);
+  const manifest = ["--manifest", "mail"];
+  const readback = await setup([...d.finalize, "--prepare-admin-consent", ...manifest], d);
+  assert.ok("adminConsent" in readback && readback.adminConsent === "already-approved");
+  assert.deepEqual(readback.resources, [{ appId: graph, scopes: mailScopes }]);
+  assert.ok("verifiedConsent" in await setup([...d.verify, ...manifest], d));
+  const args = [...d.finalize, "--upgrade-from", "mail", "--consent", "tenant"];
+  const plan = await setup(args, d);
+  assert.ok("changes" in plan);
+  assert.deepEqual(plan.previous, mailScopes);
+  assert.deepEqual(plan.additions, graphScopes.filter(s => !mailScopes.includes(s)));
+  assert.deepEqual(plan.resources, [{ appId: graph, scopes: graphScopes }]);
+  assert.deepEqual(plan.changes, plan.additions?.length
+    ? [{ method: "PATCH", path: "applications/" + id(10), body: { requiredResourceAccess: d.expanded } }] : []);
+  await assert.rejects(setup(individual(args), d), /explicit --consent/);
+  d.grants[0] = { ...userGrant, scope: mailScopes.join(" ") };
+  assert.ok("verifiedConsent" in await setup([...individual(d.verify, true), ...manifest], d));
+  assert.ok("changes" in await setup(individual(args, true), d));
+  d.exposed[1]!.id = d.exposed[0]!.id;
+  await assert.rejects(setup(args, d), /Ambiguous delegated permission/);
+  assert.deepEqual(d.writes, []);
+});
+
+const stageNames = {
+  m365: ["M365 MCP Cloudflare Stage", "Productivity Connector (Stage)"],
+  ferry: ["Scope Ferry Cloudflare Stage", "Sample Workspace (Stage)"],
+  backend: ["Scope Ferry Fixture Stage", "Sample Workspace API (Stage)"],
+} as const;
+
+async function stage(kind: keyof typeof stageNames) {
+  const d = kind === "m365" ? await existingMail() : await provision(kind);
+  const [name, displayName] = stageNames[kind];
+  const app = d.applications[0]!, sp = d.principals[0]!;
+  app.displayName = sp.displayName = name;
+  if (kind === "ferry") d.grants.push({ ...userGrant, scope: readScopes.slice(0, 3).join(" ") },
+    { ...userGrant, resourceId: id(41), scope: "Fixture.Read" });
+  const args = [...d.finalize.map(s => s === "Test" ? name : s), "--rename-stage",
+    "--application-object-id", id(10), "--principal-object-id", id(21),
+    ...(kind === "backend" ? [] : ["--manifest", kind === "m365" ? "mail-read" : "catalog"])];
+  d.writes.length = 0;
+  return { ...d, app, sp, args, displayName };
+}
+
+test("stage names change only on the pinned registration and home service principal", async () => {
+  for (const kind of ["m365", "ferry", "backend"] as const) {
+    const d = await stage(kind);
+    const before = structuredClone({ app: d.app, sp: d.sp, grants: d.grants, credentials: d.credentials });
+    const plan = await setup(d.args, d);
+    assert.ok("digest" in plan);
+    const paths = ["applications/" + id(10), "servicePrincipals/" + id(21)];
+    assert.deepEqual(plan.changes, paths.map(path => ({ method: "PATCH", path, body: { displayName: d.displayName } })));
+    assert.deepEqual(d.writes, []);
+    await setup([...d.args, "--apply", plan.digest], d);
+    assert.deepEqual(d.writes, paths);
+    const repeated = await setup(d.args, d);
+    assert.ok("changes" in repeated && !repeated.changes.length && !("digest" in repeated));
+    assert.deepEqual(d.app, { ...before.app, displayName: d.displayName });
+    assert.deepEqual(d.sp, { ...before.sp, displayName: d.displayName });
+    assert.deepEqual(d.grants, before.grants);
+    assert.deepEqual(d.credentials, before.credentials);
+  }
+});
+
+test("stage rename stops for ID, name, permissions, consent or trust drift", async () => {
+  const d = await stage("m365");
+  const plan = await setup(d.args, d);
+  assert.ok("digest" in plan);
+  const apply = [...d.args, "--apply", plan.digest];
+  for (const pin of [id(10), id(21), id(11)]) {
+    await assert.rejects(setup(apply.map(s => s === pin ? id(88) : s), d), /stage|Missing app/);
+  }
+  await assert.rejects(setup(d.args.slice(0, -2), d), /manifest/);
+  await assert.rejects(setup([...d.args, "--prepare-admin-consent"], d), /legacy stage/);
+  await assert.rejects(setup([...d.args, "--upgrade-from", "mail-read"], d), /legacy stage/);
+  await assert.rejects(setup(d.args.map(s => s === "mail-read" ? "catalog" : s), d), /drift/);
+  d.grants[0]!.id = "replacement";
+  await assert.rejects(setup(apply, d), /digest mismatch/);
+  d.grants.push({ ...userGrant, principalId: id(88) });
+  await assert.rejects(setup(d.args, d), /stage member/);
+  d.grants.pop();
+  d.credentials.length = 0;
+  await assert.rejects(setup(d.args, d), /trust/);
+  d.sp.displayName = "Unrelated";
+  await assert.rejects(setup(d.args, d), /stage service principal/);
+  d.app.displayName = "Unrelated";
+  await assert.rejects(setup(d.args, d), /stage registration/);
+  await assert.rejects(setup(d.args.map(s => s === stageNames.m365[0] ? "Unrelated" : s), d), /legacy stage/);
+  assert.deepEqual(d.writes, []);
+
+  const ferry = await stage("ferry");
+  ferry.grants.push({ ...tenantGrant, scope: readScopes.slice(0, 3).join(" ") });
+  await assert.rejects(setup(ferry.args, ferry), /Partial tenant consent/);
+  assert.deepEqual(ferry.writes, []);
+});
+
+test("stage rename rechecks grants between writes and accepts automatic name synchronization", async () => {
+  for (const sync of [true, false]) {
+    const d = await stage("ferry");
+    const plan = await setup(d.args, d);
+    assert.ok("digest" in plan);
+    const send = async (url: string, init: RequestInit) => {
+      const response = await d.send(url, init);
+      if (init.method === "PATCH") {
+        if (sync) d.sp.displayName = d.app.displayName;
+        else d.grants[0]!.id = "replacement";
+      }
+      return response;
+    };
+    const apply = setup([...d.args, "--apply", plan.digest], { ...d, send });
+    if (sync) await apply;
+    else await assert.rejects(apply, /before write/);
+    assert.deepEqual(d.writes, ["applications/" + id(10)]);
+    const pending = await setup(d.args, d);
+    assert.ok("changes" in pending && pending.changes.length === (sync ? 0 : 1));
+  }
 });

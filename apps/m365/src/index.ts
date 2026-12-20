@@ -4,12 +4,12 @@ import { Keyring } from "@m365mcp/broker/src/state.ts";
 import { baseScopes, rights } from "@m365mcp/graph/src/catalog.ts";
 import { signInProfile } from "@m365mcp/graph/src/profile.ts";
 import { MailReader } from "@m365mcp/graph/src/transport.ts";
-import { renderChoices } from "./consent.ts";
+import { acceptedSummary, choiceAssets, describeChoice, renderChoices, review, startSummary, subtitle } from "./consent.ts";
 import { cursors } from "./cursors.ts";
 import { effects } from "./effects.ts";
 import { programs, type ProgramEnv } from "./loader.ts";
 import { programRight } from "./program-policy.ts";
-import { mcp } from "./mcp.ts";
+import { mcp, serverInfo } from "./mcp.ts";
 
 type Env = BrokerEnv & ProgramEnv;
 const audience = "https://graph.microsoft.com";
@@ -26,9 +26,11 @@ export class M365Broker extends DurableObject<Env> {
     const changes = effects(sql, keys, mail);
     const runtime = programs(sql, env, mail);
     this.#broker = new Broker(ctx.storage, env, {
-      name: "Microsoft 365", audience, baseScopes, renderChoices,
+      name: serverInfo.title, subtitle, startSummary,
+      audience, baseScopes, renderChoices, choiceAssets, describeChoice, review,
       rights: runtime.enabled ? [...rights, programRight] : rights,
-      profile: signInProfile, approval: changes.approval,
+      profile: signInProfile,
+      approval: { ...changes.approval, acceptedSummary },
       expire(now) {
         pages.expire(now);
         mail.expire(now);

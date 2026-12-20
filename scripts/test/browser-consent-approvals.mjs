@@ -4,7 +4,7 @@ import { Response } from "miniflare";
 const recipient = address => ({ emailAddress: { address } });
 const message = {
   to: ["alex@example.test"], cc: ["cc@example.test"], bcc: ["bcc@example.test"],
-  subject: "Review <proposal>", body: "First line\n<img src=x> & text",
+  subject: "Review <proposal>", body: "First line\n<img src=x> & text\n" + "LongField".repeat(35),
 };
 const draft = {
   id: "draft", changeKey: "initial", isDraft: true, subject: "Original",
@@ -18,7 +18,7 @@ export function mailbox() {
   const writes = [];
   const current = structuredClone(draft);
   return {
-    writes, current, calls: 0,
+    writes, current, calls: 0, sendStatus: 202,
     async fetch(request, scopes) {
       this.calls++;
       const { method } = request;
@@ -31,13 +31,23 @@ export function mailbox() {
       }
       const body = await request.json();
       writes.push({ method, pathname, body });
-      if (pathname === sendPath) return new Response(null, { status: 202 });
+      if (pathname === sendPath) return new Response(null, { status: this.sendStatus });
       assert.equal(pathname, draftPath);
       assert.equal(method, "PATCH");
       Object.assign(current, body, { changeKey: crypto.randomUUID() });
       return Response.json(current);
     },
   };
+}
+
+async function consequence(page, name, expected) {
+  const action = page.getByRole("button", { name, exact: true });
+  assert.ok(await action.isVisible());
+  const warning = await action.evaluate(button => {
+    const element = document.getElementById(button.getAttribute("aria-describedby"));
+    return element?.checkVisibility() && element.innerText;
+  });
+  assert.match(warning, expected);
 }
 
 async function fields(page) {
@@ -67,10 +77,11 @@ export async function approvalChecks({ mail, call, sender, sibling, editor, read
     return receipt;
   }
   async function verifySend(page) {
-    assert.equal(await page.locator("h2").innerText(), "Send new message");
+    assert.ok(await page.getByRole("heading", { name: "Send new message" }).isVisible());
     const details = await fields(page);
     assert.ok(details.TO === message.to[0] && details.CC === message.cc[0] && details.BCC === message.bcc[0]);
     assert.ok(details.Subject === message.subject && details["Plain text"] === message.body);
+    await consequence(page, "Send message now", /Approving sends this message now.*To, Cc and Bcc/);
   }
 
   const send = await input(sender, "mail.send", message);
@@ -89,14 +100,28 @@ export async function approvalChecks({ mail, call, sender, sibling, editor, read
   await review(proposal, "switch");
   await status(sender, send, "Proposed");
   const reissued = await execute(sender, send);
-  assert.match(await review(reissued, "cancel", verifySend), /Canceled/);
+  assert.match(await review(reissued, "cancel", verifySend), /canceled/i);
   await status(sender, send, "NotSent");
   assert.equal((await execute(sender, send)).status, "NotSent");
+  for (const [locale, name, warning, canceled] of [
+    ["es-ES", "Enviar mensaje ahora", /Para, Cc y Cco/, /Revisión cancelada/],
+    ["ja-JP", "今すぐ送信", /宛先、Cc、Bcc/, /確認をキャンセルしました/],
+  ]) {
+    const preview = await input(sender, "mail.send", message);
+    const receipt = await review(await execute(sender, preview), "cancel", async page => {
+      await consequence(page, name, warning);
+      assert.ok(Object.values(await fields(page)).includes(message.body));
+    }, locale);
+    assert.match(receipt, canceled);
+    await status(sender, preview, "NotSent");
+  }
   assert.equal(mail.calls, 0);
 
   const fresh = await input(sender, "mail.send", message);
   const ready = await execute(sender, fresh);
-  assert.match(await review(ready, "allow", verifySend), /Accepted/);
+  const accepted = await review(ready, "allow", verifySend);
+  assert.match(accepted, /Accepted/);
+  assert.ok(accepted.includes("Microsoft accepted the message for sending. Delivery is unconfirmed."));
   await evict();
   await status(sender, fresh, "Accepted");
   await status(sibling, fresh, "Unavailable");
@@ -114,6 +139,7 @@ export async function approvalChecks({ mail, call, sender, sibling, editor, read
   const subject = await execute(editor, edit);
   assert.match(await review(subject, "allow", async page => {
     const details = await fields(page);
+    await consequence(page, "Update draft", /Simultaneous edits.*may be lost/);
     assert.equal(details["New subject"], edit.args.subject);
     assert.equal(details["Resulting BCC"], message.bcc[0]);
     assert.match(details["Concurrent edits"], /Outlook cannot be locked/);
@@ -141,4 +167,22 @@ export async function approvalChecks({ mail, call, sender, sibling, editor, read
   assert.deepEqual(mail.current, { ...draft, subject: edit.args.subject, body: updated, changeKey: "externalSave" });
   assert.equal(mail.writes.length, 3);
   assert.equal(mail.calls, 9); // Three writes and two version checks for each draft proposal.
+
+  // An uncertain write must not be retried. Native validation blocks the next approval, never Cancel.
+  mail.sendStatus = 502;
+  const uncertain = await input(sender, "mail.send", message);
+  const outcome = await review(await execute(sender, uncertain), "allow", verifySend);
+  assert.match(outcome, /Unknown/);
+  assert.match(outcome, /Outlook.*Never retry/);
+  await status(sender, uncertain, "Unknown");
+  assert.equal((await execute(sender, uncertain)).status, "Unknown");
+  const another = await input(sender, "mail.send", message);
+  assert.match(await review(await execute(sender, another), "cancel", async page => {
+    const check = page.getByRole("checkbox", { name: /checked the destination/ });
+    assert.ok(!await check.isChecked());
+    await page.locator('button[value="allow"]').click();
+    assert.ok(await check.evaluate(box => box.validity.valueMissing));
+  }), /canceled/i);
+  await status(sender, another, "NotSent");
+  assert.equal(mail.writes.length, 4);
 }

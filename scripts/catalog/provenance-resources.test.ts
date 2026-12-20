@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { classify } from "./families.ts";
+import { area } from "./areas/files.ts";
+import { calendarEvidence, resourceEvidence, siteEvidence } from "./provenance-resources.ts";
+import type { Source } from "./families.ts";
+
+const root = "/drives/{drive-id}/root/children";
+const locations = [
+  "/me/drive", "/me/drives", "/drives/{drive-id}", root, "/me/drive/items/{item-id}",
+  "/me/drive/special/{special-id}", "/users/{user-id}/drive", "/groups/{group-id}/drive", "/shares/{share-id}",
+];
+function fixture(version: "v1.0" | "beta") {
+  const paths = version === "beta" ? locations : [...locations, "/sites/{site-id}/drive", "/sites/{site-id}/drives"];
+  const rows = paths.map(path => "| `" + path + "` | " + (path === root
+    ? "Enumerate the **DriveItem** resources in the root of a specific **Drive**." : "Location") + " |");
+  const page = ["## Commonly accessed resources", "", "| Path | Resource |", "|---|---|", ...rows].join("\n");
+  const children: Source = {
+    kind: "operation", id: version + ":drives.items.ListChildren", version, operationId: "drives.items.ListChildren",
+    path: "/drives/{drive-id}/items/{driveItem-id}/children", method: "GET", topic: "Files", subgroup: "items",
+    documentation: ["driveitem-list-children"], scopes: ["Files.Read", "Files.ReadWrite"], grouped: [],
+    parameters: [], body: false, selector: "drives", unusual: false,
+  };
+  const sources = paths.filter(path => path !== root).map(path => ({ ...children, path, id: version + ":" + path }));
+  sources.push(children);
+  const pageScopes = new Map([[version + ":api/driveitem-list-children.md", ["Files.Read", "Files.ReadWrite"]]]);
+  return { page, sources, pageScopes };
+}
+
+test("only the documented specific-drive root gets a separate permission-bound route per version", () => {
+  for (const version of ["v1.0", "beta"] as const) {
+    const evidence = fixture(version);
+    const { page } = evidence;
+    const { source, aliases } = resourceEvidence(version, page, evidence);
+    assert.equal(aliases.length, version === "beta" ? 9 : 11);
+    assert.equal(source.id, version + ":resources/onedrive.md#GET /drives/{}/root/children");
+    assert.deepEqual(source.scopes, ["Files.Read"]);
+    assert.equal(classify(area, source)?.effect, "read");
+    assert.throws(() => resourceEvidence(version, page.replace(root, "/me/drive/root/children"), evidence));
+    assert.throws(() => resourceEvidence(version, page.replace("Enumerate", "Remove"), evidence));
+    assert.throws(() => resourceEvidence(version, page, { ...evidence, pageScopes: new Map() }));
+    assert.throws(() => resourceEvidence(version, page, { ...evidence, sources: evidence.sources.slice(0, -1) }));
+    assert.throws(() => resourceEvidence(version, page, { ...evidence, sources: [...evidence.sources, source] }));
+  }
+});
+
+test("site ID link requires the same operation, selector, documented key and delegated permission", () => {
+  const version = "v1.0";
+  const row: Source = {
+    kind: "operation", version, id: version + ":sites.site.GetSite", operationId: "sites.site.GetSite",
+    method: "GET", path: "/sites/{site-id}", topic: "SharePoint", subgroup: "sites", documentation: [],
+    scopes: [], grouped: [], parameters: [], body: false, selector: "sites", unusual: false,
+  };
+  const evidence = { sources: [row], pageScopes: new Map([["v1.0:api/site-get.md", ["Sites.Read.All"]]]) };
+  const resource = "| [Get site][] | site | Access a sharePoint site using the siteId.|\n[Get site]: ../api/site-get.md";
+  const key = "contoso.sharepoint.com" + ",00000000-0000-0000-0000-000000000000".repeat(2);
+  const api = '### Example 1: Get a site using the site ID\n"name": "get-site", "scopes": "sites.read.all", "sampleKeys": ["' +
+    key + '"]\nGET https://graph.microsoft.com/v1.0/sites/' + key;
+  assert.deepEqual(siteEvidence(version, resource, api, evidence).source.documentation, ["site-get"]);
+  assert.deepEqual(row.documentation, []);
+  assert.throws(() => siteEvidence(version, resource, api + "/pages", evidence));
+  assert.throws(() => siteEvidence(version, resource, api.replace(key, "root"), evidence));
+  assert.throws(() => siteEvidence(version, resource.replace("siteId", "path"), api, evidence));
+  assert.throws(() => siteEvidence(version, resource, api, { ...evidence, pageScopes: new Map() }));
+});
+
+test("calendar matrix never mixes a user's delegated permissions with a group's", () => {
+  const page = [
+    "| Calendar | Delegated (work or school account) | Application |",
+    "| user calendar | Calendars.ReadBasic, Calendars.Read, Calendars.ReadWrite | Other.Read |",
+    "| group calendar | Group.Read.All, Group.ReadWrite.All | Other.Read |",
+  ].join("\n");
+  const user: Source = {
+    id: "beta:me.GetCalendar", version: "beta", kind: "operation", operationId: "me.GetCalendar",
+    topic: "Calendar", subgroup: "calendar", method: "GET", path: "/me/calendar", documentation: ["calendar-get"],
+    grouped: [], selector: "me", parameters: [], body: false, unusual: false, scopes: [],
+  };
+  const group = { ...user, path: "/groups/{group-id}/calendar", id: "beta:groups.GetCalendar" };
+  const evidence = { sources: [user, group], pageScopes: new Map([["beta:api/calendar-get.md", []]]) };
+  const [a, b] = calendarEvidence("beta", "calendar-get", page, evidence);
+  assert.deepEqual(a?.scopes, ["Calendars.ReadBasic", "Calendars.Read", "Calendars.ReadWrite"]);
+  assert.deepEqual(b?.scopes, ["Group.Read.All", "Group.ReadWrite.All"]);
+  assert.notEqual(a?.page, b?.page);
+  assert.throws(() => calendarEvidence("beta", "calendar-get", page.replace("Delegated", "Other"), evidence));
+  assert.throws(() => calendarEvidence("beta", "calendar-get", page.replace("Calendars.ReadBasic", "Group.Read.All"), evidence));
+  assert.throws(() => calendarEvidence("beta", "calendar-get", page, { ...evidence, sources: [{ ...user, path: "/me/events" }] }));
+});
