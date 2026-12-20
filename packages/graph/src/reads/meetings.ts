@@ -247,6 +247,5 @@ function eventReads(kind: EventKind): ReadSpec[] {
 
 export const reads = specs.map(spec => defineRead(spec));
 
-// Build-only until the consent surface reviews the meetings.events topic and its
-// administrator-consented VirtualEvent.Read scope. Not part of the registry.
+// Keep event reads separate so evidence and release selection can be reviewed independently.
 export const eventReadContracts = [...eventReads("webinars"), ...eventReads("townhalls")].map(spec => defineRead(spec));
