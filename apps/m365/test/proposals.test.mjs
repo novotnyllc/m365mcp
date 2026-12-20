@@ -80,10 +80,19 @@ test("each change has its own consent, localized discovery and validated example
       assert.equal(normalize(example.op, example.args).op, operation.op);
     }
   }
-  for (const [locale, task] of [["en", "Send the prepared reply"], ["ja", "返信を送信"], ["es", "Enviar el borrador"]]) {
+  for (const task of ["Shorten the opening of a draft already in Outlook", "Revise the opening of my draft",
+    "Acortar el inicio de mi borrador", "下書きの冒頭を短くして"]) {
+    const matches = await invoke(all, discover, { task });
+    assert.match(matches, /mail\.editDraft\(/);
+    assert.doesNotMatch(matches, /mail\.createDraft|mail\.createReply|mail\.send/);
+  }
+  for (const [locale, task] of [
+    ["en", "Send the prepared reply"], ["en", "Send the prepared response"],
+    ["ja", "返信を送信"], ["ja", "返事を送って"], ["es", "Enviar el borrador"], ["es", "Enviar mi contestación"],
+  ]) {
     const manual = await invoke(all, discover, { task, locale });
     assert.match(manual, /Outlook/);
-    assert.doesNotMatch(manual, /mail\.send|intentId/);
+    assert.doesNotMatch(manual, /mail\.|intentId/);
   }
   const drafts = grant("mail.createDraft");
   const list = await invoke(drafts);

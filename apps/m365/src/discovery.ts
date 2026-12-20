@@ -52,7 +52,7 @@ const effectTerms: Record<string, string> = {
   'mail.move': 'move file relocate mover archivar trasladar 移動 仕分け',
   'mail.createDraft': 'create_draft create_a_draft new_draft draft_message draft_an_email compose crear_borrador nuevo_borrador redactar 下書きを作成 新規下書き',
   'mail.createReply': 'reply respond response respuesta responder contestar 返信 返事',
-  'mail.editDraft': 'edit update modify change editar modificar cambiar actualizar 編集 修正 変更',
+  'mail.editDraft': 'edit update modify change revise shorten rewrite trim reword redact editar modificar cambiar actualizar revisar acortar reescribir resumir 編集 修正 変更 書き直 短く 推敲',
   'mail.send': 'send enviar envía enviar_correo 送信 送って',
 };
 
@@ -123,7 +123,7 @@ function rank(task: string, choices: Choice[], lang: Language): string {
       ? `_${words}_`.includes(`_${term}_`) : text.includes(term))).length;
   }
   if (choices.some(c => c.right.id === 'mail.send' || c.right.id === 'mail.createReply') &&
-      score('', 'send enviar envía 送信 送って') && score('', 'draft drafts reply replies borrador borradores respuesta respuestas 下書き 返信')) {
+      score('', 'send enviar envía 送信 送って') && score('', 'draft drafts reply replies response responses borrador borradores respuesta respuestas contestación contestaciones 下書き 返信 返事 回答')) {
     return guidance[lang].send;
   }
   const matches = choices.flatMap(choice => {
