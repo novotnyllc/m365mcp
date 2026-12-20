@@ -2,6 +2,7 @@ import type { ChangeContract } from "@m365mcp/graph/src/change.ts";
 import { changes as mail } from "@m365mcp/graph/src/changes/mail.ts";
 import { actions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { changes as tasks } from "@m365mcp/graph/src/changes/tasks.ts";
+import { teamsApproval } from "./approval-teams.ts";
 import { changes as teams } from "@m365mcp/graph/src/changes/teams.ts";
 import { changes as calendar } from "@m365mcp/graph/src/changes/calendar.ts";
 import { calendarApproval } from "./approval-calendar.ts";
@@ -177,31 +178,6 @@ const text = new Map<string, Wording>([
       "プランからタスクと担当者の割り当て、チェックリストを削除します。"],
   }],
 ]);
-
-function teamsApproval(change: ChangeContract): ApprovedChange {
-  const { label, op } = change.operation;
-  const mention = op.startsWith("teams.mention");
-  const forward = op.startsWith("teams.forward");
-  const es = mention ? "Se publicará el mensaje y se notificará a la persona mencionada."
-    : forward ? "El mensaje seleccionado se compartirá con los participantes del chat de destino." : label.es + ".";
-  const ja = mention ? "メッセージを投稿し、メンションした相手に通知します。"
-    : forward ? "選択したメッセージを転送先のチャット参加者と共有します。" : label.ja + "。";
-  return {
-    change, scope: "shared", submitLabel: label,
-    translations: {
-      es: {
-        consequence: es + " Quienes tengan acceso al destino podrán verlo y recibir notificaciones.",
-        changed: "Revisa la conversación, el mensaje y los destinatarios actuales en Teams antes de solicitar otra aprobación.",
-        reconcile: "Comprueba el destino en Teams. No repitas la acción si el resultado sigue siendo incierto.",
-      },
-      ja: {
-        consequence: ja + "送信先にアクセスできる人に表示され、通知が届く場合があります。",
-        changed: "Teams で現在の会話、メッセージ、公開範囲を確認してから、改めて承認を依頼してください。",
-        reconcile: "Teams で送信先を確認してください。結果が不明な間は操作を繰り返さないでください。",
-      },
-    },
-  };
-}
 
 // Only the reviewed instance can use an action's translated instructions.
 export function approvedChange(change: ChangeContract): ApprovedChange {

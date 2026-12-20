@@ -1,4 +1,5 @@
 import { documentField } from "./approval-documents.ts";
+import { chatVisibility, visibilityField } from "./approval-teams.ts";
 import { siteField } from "./approval-sharepoint.ts";
 import { notesField } from "./approval-onenote.ts";
 import { calendarField } from "./approval-calendar.ts";
@@ -249,6 +250,7 @@ export function renderApproval(
   const { title, submitLabel, consequence } = copy[locale];
   function localize(field: EffectReview["fields"][number]) {
     if (mailApprovals.has(op)) return mailField(field.label, field.value, locale);
+    if (chatVisibility(op)) return visibilityField(field, locale);
     if (op.startsWith("files.")) return documentField(field, locale);
     if (op.startsWith("sharepoint.")) return siteField(field, locale);
     if (op.startsWith("onenote.")) return notesField(field, locale);

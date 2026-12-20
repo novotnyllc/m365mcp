@@ -8,11 +8,11 @@ import { setup } from "./effect-fixture.mjs";
 async function fixture(t) {
   const ops = ["onenote.notebooks", "onenote.notebookSections", "onenote.pages"];
   const selected = changes.map(approvedChange);
-  assert.ok(selected.every(item => item.scope === "shared"));
+  assert.deepEqual(selected.filter(item => item.scope === "personal").map(item => item.change.right.id), ["onenote.createNotebook"]);
   const state = setup(t, reads.filter(read => ops.includes(read.right.id)), selected);
   const account = await state.connect([...ops, ...changes.map(c => c.right.id)]);
-  const notebook = { id: "1-book", displayName: "Travel", userRole: "Owner", isShared: true, isDefault: false };
   const lastModifiedDateTime = "2026-04-21T03:00:00Z";
+  const notebook = { id: "1-book", displayName: "Travel", userRole: "Owner", isShared: true, isDefault: false, lastModifiedDateTime };
   const section = { id: "1-section", displayName: "Plans", parentNotebook: notebook, lastModifiedDateTime, isDefault: false };
   const page = { id: "1-page", title: "Day trip", parentSection: section, parentNotebook: notebook, lastModifiedDateTime };
   async function reference(op, args, item) {
@@ -24,10 +24,10 @@ async function fixture(t) {
   const pageId = await reference(ops[2], { sectionId }, page);
   state.f.graph = request => {
     if (request.method !== "GET") throw Error("response lost");
-    return Response.json(request.url.includes("/pages/") ? page : section);
+    return Response.json(request.url.includes("/pages/") ? page : request.url.includes("/notebooks/") ? notebook : section);
   };
   const common = { notebookId, sectionId, text: "Bring <button>tea</button>" };
-  return { ...state, account, notebook,
+  return { ...state, account, notebook, notebookId,
     create: { op: "onenote.createPage", args: { ...common, title: "Picnic" } },
     append: { op: "onenote.appendPage", args: { ...common, pageId } } };
 }
@@ -60,3 +60,55 @@ test("a lost append is never repeated and an independent creation requires recon
   assert.equal((await f.consent(separate)).status, 400);
   assert.deepEqual(calls.filter(r => r.method !== "GET").map(r => r.method), ["PATCH"]);
 });
+
+test("a notebook can only be created by name in the signed-in account's default location", async t => {
+  const op = "onenote.createNotebook";
+  const { connect, f, calls, preview, restart } = setup(t, [], changes.map(approvedChange));
+  const account = await connect([op]);
+  const args = { displayName: "Trip notes" };
+  for (const extra of [{ isShared: true }, { userRole: "Owner" }, { notebookId: "1-other" }, { destination: "/groups" }]) {
+    await assert.rejects(account.propose({ op, args: { ...args, ...extra } }), /invalid_arguments/);
+  }
+  await assert.rejects(account.propose({ op: "onenote.createSection", args }), /unavailable/);
+  const proposal = await account.propose({ op, args });
+  for (const lang of ["es", "ja", "en"]) {
+    const page = await preview(await account.propose({ op, args }, proposal.intentId), {}, lang);
+    const html = await page.clone().text();
+    assert.match(html, /&lt;signed&gt;/);
+    assert.match(html, /\/me\/onenote\/notebooks/);
+    assert.match(html, /Trip notes/);
+    assert.ok(html.includes({ en: "does not change sharing", es: "No se cambiarán los permisos", ja: "共有設定は変更しません" }[lang]));
+    assert.ok(html.includes({ en: "default OneNote location", es: "ubicación predeterminada", ja: "既定の保存先" }[lang]));
+    if (lang === "en") {
+      assert.equal(calls.length, 0);
+      f.graph = () => Response.json({ ...args, id: "1-book", userRole: "Owner", isShared: true }, { status: 201 });
+      assert.match(await (await f.consent(page)).text(), /Unknown.*OneNote/);
+    }
+  }
+  restart();
+  assert.equal((await account.propose({ op, args }, proposal.intentId)).status, "Unknown");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://graph.microsoft.com/v1.0/me/onenote/notebooks");
+  assert.deepEqual(await calls[0].json(), args);
+});
+
+for (const op of ["onenote.createSection", "onenote.createSectionGroup"]) {
+  test(op + " identifies the shared target and rejects changes in ownership or visibility", async t => {
+    const { f, calls, preview, account, notebookId, notebook } = await fixture(t);
+    const args = { notebookId, displayName: "Ideas" };
+    for (const lang of ["es", "ja", "en"]) {
+      const page = await preview(await account.propose({ op, args }), {}, lang);
+      const html = await page.clone().text();
+      assert.match(html, /Travel.*1-book.*Ideas/);
+      assert.match(html, /Everyone with access|Quienes tengan acceso|アクセスできる人/);
+      if (op.endsWith("Group")) assert.match(html, /New section group name|Nombre del nuevo grupo de secciones|新しいセクション グループ名/);
+      else assert.match(html, /New section name|Nombre de la nueva sección|新しいセクション名/);
+      if (lang === "es") notebook.isShared = false;
+      else if (lang === "ja") notebook.userRole = "Contributor";
+      else notebook.displayName = "Another notebook";
+      assert.match(await (await f.consent(page)).text(), /Not sent.*OneNote/);
+      Object.assign(notebook, { isShared: true, userRole: "Owner", displayName: "Travel" });
+    }
+    assert.ok(calls.every(r => r.method === "GET"));
+  });
+}

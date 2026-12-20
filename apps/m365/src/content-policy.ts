@@ -7,7 +7,7 @@ const metadata = new Set(`
   companyName completedDateTime completedDateTime.dateTime completedDateTime.timeZone contentType
   contentType.name createdDateTime dateFormat daysOfWeek defaultLanguageTag deletedDateTime deletedTime
   displayName driveType dueDateTime dueDateTime.dateTime dueDateTime.timeZone emailAddresses.address
-  emphasis end.dateTime end.timeZone endDateTime endTime entityType error eventType finishDate flag.flagStatus
+  emphasis end.dateTime end.timeZone endDateTime endTime entityType error eventType file.mimeType finishDate flag.flagStatus
   format identity.displayName importance jobTitle labels.languageTag labels.name language.locale languageTag
   languageTags lastActionDateTime lastModifiedDateTime lastUpdatedDateTime layout list.template
   localizedNames.languageTag localizedNames.name mail mediaType meetingEndDateTime meetingStartDateTime
@@ -28,6 +28,7 @@ const content = new Map<string, string[]>([
   ["tasks.planner.details", ["description", "checklist.title", "references.alias"]],
   ["tasks.planner.comments", ["text"]],
   ["onenote.text", ["text"]],
+  ["onenote.sharedText", ["text"]],
   ["meetings.transcripts.content", ["text"]],
   ["files.document.docx", ["text"]],
   ["files.document.pptx", ["text"]],

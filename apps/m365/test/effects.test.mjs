@@ -9,6 +9,7 @@ import { defineChange } from "@m365mcp/graph/src/change.ts";
 import { changes as mailChanges } from "@m365mcp/graph/src/changes/mail.ts";
 import { actions as mailActions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
+import { changes as notesChanges } from "@m365mcp/graph/src/changes/onenote.ts";
 import { changes as taskChanges } from "@m365mcp/graph/src/changes/tasks.ts";
 import { changes as teamChanges } from "@m365mcp/graph/src/changes/teams.ts";
 import { reads as mailReads } from "@m365mcp/graph/src/reads/mail.ts";
@@ -541,7 +542,7 @@ test("offline action copy is tied to the reviewed descriptor, never to the propo
   assert.equal(mailChanges.length, 7);
   assert.equal(mailActions.length, 3);
   assert.equal(taskChanges.length, 18);
-  assert.equal(teamChanges.length, 16);
+  assert.equal(teamChanges.length, 18);
   assert.throws(() => approvedChange(rename), /Unreviewed/);
   assert.throws(() => approvedChange({ ...mailChanges[0] }), /Unreviewed/);
   const selected = all.map(approvedChange);
@@ -553,7 +554,11 @@ test("offline action copy is tied to the reviewed descriptor, never to the propo
     for (const lang of ["en", "es", "ja"]) {
       const guidance = lang === "en" ? change.guidance : translations[lang];
       assert.ok(guidance.reconcile.includes(change.operation.source));
-      if (scope === "shared") {
+      const visibility = op === "teams.hideChat" || op === "teams.unhideChat";
+      if (visibility) {
+        assert.match(guidance.consequence, /your chat list|tu lista de chats|自分のチャット一覧/);
+        assert.doesNotMatch(guidance.consequence, /notifications|notificaciones|通知/);
+      } else if (scope === "shared") {
         assert.match(guidance.consequence, /notifications|notificaciones|通知/);
         assert.doesNotMatch(JSON.stringify(guidance), /Outlook/);
       }
@@ -563,7 +568,7 @@ test("offline action copy is tied to the reviewed descriptor, never to the propo
       }
       const copy = { [lang]: { ...guidance, submitLabel: submitLabel[lang], title: label[lang] } };
       const title = 'Send message now</bdi></pre><button name="decision">Send</button>';
-      const review = { title, fields: [{ label: "New title", value: title }] };
+      const review = { title, fields: [{ label: visibility ? "Destination" : "New title", value: title }] };
       const result = renderApproval({ clientId: "client" }, { intentId: "id", op, review }, undefined, lang, copy);
       assert.equal(result.submitLabel, submitLabel[lang]);
       assert.equal(result.consequence, guidance.consequence);
@@ -586,17 +591,19 @@ test("a missing proof expiry fails closed on referenced targets", async t => {
   assert.ok(calls.every(request => request.method === "GET"));
 });
 
-test("only the three personal collection creates use a ten-minute review without a resource proof", async t => {
+test("only the four personal collection creates use a ten-minute review without a resource proof", async t => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
-  const creates = [...mailChanges, ...mailActions, ...taskChanges, ...teamChanges].filter(c => !c.requiresProof);
+  const creates = [...mailChanges, ...mailActions, ...taskChanges, ...teamChanges, ...notesChanges].filter(c => !c.requiresProof);
   assert.deepEqual(creates.map(c => [c.right.id, c.transport.method, c.transport.path, c.transport.scope]), [
     ["mail.folders.create", "POST", "/me/mailFolders", "Mail.ReadWrite"],
     ["mail.categories.create", "POST", "/me/outlook/masterCategories", "MailboxSettings.ReadWrite"],
     ["tasks.todo.createList", "POST", "/me/todo/lists", "Tasks.ReadWrite"],
+    ["onenote.createNotebook", "POST", "/me/onenote/notebooks", "Notes.Create"],
   ]);
   const { connect, f, calls, preview, row } = setup(t, [], creates.map(approvedChange));
-  f.graph = async request => Response.json({ ...await request.clone().json(), id: "created" }, { status: 201 });
+  f.graph = async request => Response.json({ ...await request.clone().json(), id: "created",
+    ...(request.url.endsWith("/me/onenote/notebooks") && { userRole: "Owner", isShared: false }) }, { status: 201 });
   for (const change of creates) {
     const { op, example } = change.operation;
     const account = await connect([op]);
@@ -616,6 +623,7 @@ test("only the three personal collection creates use a ten-minute review without
   }
   assert.deepEqual(calls.map(r => [r.method, new URL(r.url).pathname]), [
     ["POST", "/v1.0/me/mailFolders"], ["POST", "/v1.0/me/outlook/masterCategories"], ["POST", "/v1.0/me/todo/lists"],
+    ["POST", "/v1.0/me/onenote/notebooks"],
   ]);
 });
 
