@@ -21,11 +21,12 @@ type People = Record<typeof groups[number], string[]>;
 type Field = { label: string; value: string };
 type FolderContext = { root: string; deleted: string; source: string[]; destination: string[] };
 export type MailReview = {
-  title: string; fields: readonly Field[]; changeKey?: string; removal?: true; preconditions?: FolderContext;
+  title: string; fields: readonly Field[]; changeKey?: string; etag?: string; removal?: true; preconditions?: FolderContext;
 };
 export type MailOutcome = { status: "Completed" | "Accepted" | "Rejected" | "Unknown"; id?: string; conflict?: boolean };
 type State = {
   review: string;
+  etag?: string;
   removal: boolean;
   route: Exclude<typeof effectRoutes[number], typeof folder>;
   body: string;
@@ -89,9 +90,23 @@ function url(route: typeof effectRoutes[number] | typeof detail, target?: string
   return new URL(`https://graph.microsoft.com/${route.version}${route.path.replace(/\{[^}]+\}/, encodeURIComponent(target ?? ""))}`);
 }
 
+// Keep the provider's opaque validator exactly as returned. Never construct one
+// from changeKey or accept a wildcard, list of validators or conflicting sources.
+function draftTag(data: Record<string, unknown>, headers: Headers) {
+  const header = headers.get("ETag");
+  const tag = Object.hasOwn(data, "@odata.etag") ? data["@odata.etag"] : header;
+  verified(typeof tag === "string" && /^(?:W\/)?"[A-Za-z0-9+/_=.:~-]{1,512}"$/.test(tag) &&
+    (header === null || header === tag));
+  return tag;
+}
+
 function request(target: URL, bearer: string, controller: AbortController, state?: State, sourceBody?: boolean) {
   const headers = new Headers({ Authorization: "Bearer " + bearer, Accept: "application/json" });
   if (state) headers.set("Content-Type", "application/json");
+  if (state?.route.method === "PATCH") {
+    verified(state.etag);
+    headers.set("If-Match", state.etag);
+  }
   if (sourceBody) headers.set("Prefer", "outlook.allow-unsafe-html");
   return new Request(target, {
     method: state?.route.method ?? "GET", headers, body: state?.body, redirect: "manual",
@@ -124,6 +139,9 @@ async function outcome(wire: Request, state: State, throttle: (wait: number) => 
       if (status === 202 && empty) return { status: "Accepted" };
     } else {
       const data = await graphObject(response, state.route === edit ? 200 : 201);
+      if (state.route === edit && (Object.hasOwn(data, "@odata.etag") || response.headers.has("ETag"))) {
+        verified(draftTag(data, response.headers) !== state.etag);
+      }
       if (!Object.hasOwn(data, "@odata.nextLink") && typeof data.id === "string" && id.test(data.id) && state.validate?.(data)) {
         return { status: "Completed", id: data.id };
       }
@@ -135,10 +153,13 @@ async function outcome(wire: Request, state: State, throttle: (wait: number) => 
 }
 
 export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader: MailReader) {
-  grant.recheck();
   const right = effectRights.find(item => item.id === op);
-  if (!right || !grant.rights.some(r => r.id === op && r.revision === right.revision && r.effect === right.effect &&
-    right.scopes.every(scope => r.scopes.includes(scope)))) throw new GraphError("unavailable");
+  function authorize() {
+    grant.recheck();
+    if (!right || !grant.rights.some(r => r.id === op && r.revision === right.revision && r.effect === right.effect &&
+      right.scopes.every(scope => r.scopes.includes(scope)))) throw new GraphError("unavailable");
+  }
+  authorize();
   const action = normalize(op, args);
   const lock = "id" in action.args ? action.args.id : undefined;
   let state: State | undefined;
@@ -150,11 +171,13 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       const controller = new AbortController();
       const wire = request(resource, bearer, controller, undefined, select.split(",").includes("body"));
       return reader.prepareMail(grant, controller, async throttle => {
-        const data = await graphObject(await once(wire, throttle), 200);
+        const response = await once(wire, throttle);
+        const data = await graphObject(response, 200);
         const lookup = route === folder && (target === "deleteditems" || target === "msgfolderroot") && select === "id";
         verified((lookup ? typeof data.id === "string" && id.test(data.id) : data.id === target) &&
           !Object.hasOwn(data, "@odata.nextLink"));
-        return data;
+        const etag = route === detail && action.op === "mail.editDraft" ? draftTag(data, response.headers) : undefined;
+        return { data, etag };
       });
     });
   }
@@ -162,8 +185,8 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
   // Resolve aliases independently of localized folder names. Share ancestor
   // reads within one review only and reject partial paths or parent cycles.
   async function folderPaths(source: string, destination: string) {
-    const root = (await inspect(folder, "msgfolderroot", "id")).id;
-    const deleted = (await inspect(folder, "deleteditems", "id")).id;
+    const root = (await inspect(folder, "msgfolderroot", "id")).data.id;
+    const deleted = (await inspect(folder, "deleteditems", "id")).data.id;
     verified(typeof root === "string" && typeof deleted === "string" && root !== deleted);
     const seen = new Map<string, { name: string; parent: string }>();
     async function path(start: string) {
@@ -175,7 +198,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
         if (!item) {
           // Up to 15 GETs per review including message and special folders.
           verified(seen.size < 12);
-          const { displayName, parentFolderId } = await inspect(folder, cursor, "id,displayName,parentFolderId");
+          const { displayName, parentFolderId } = (await inspect(folder, cursor, "id,displayName,parentFolderId")).data;
           verified(typeof displayName === "string" && displayName.isWellFormed() && displayName.trim() &&
             displayName.length <= 1024 && !/[\p{Cc}\p{Cf}]/u.test(displayName) &&
             typeof parentFolderId === "string" && id.test(parentFolderId));
@@ -199,16 +222,17 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
   }
 
   async function review(): Promise<MailReview> {
-    grant.recheck();
     state = undefined;
+    authorize();
     const fields: Field[] = [];
     let changeKey: string | undefined;
+    let etag: string | undefined;
     let removal = false;
     let preconditions: FolderContext | undefined;
     function finish(title: string, route: State["route"], body: object, validate?: State["validate"]) {
-      const review: MailReview = { title, fields, changeKey, ...(removal && { removal: true }), ...(preconditions && { preconditions }) };
-      grant.recheck();
-      state = { review: JSON.stringify(review), removal, route, body: JSON.stringify(body), validate };
+      const review: MailReview = { title, fields, changeKey, ...(etag && { etag }), ...(removal && { removal: true }), ...(preconditions && { preconditions }) };
+      authorize();
+      state = { review: JSON.stringify(review), etag, removal, route, body: JSON.stringify(body), validate };
       return review;
     }
     if (action.op === "mail.send" || action.op === "mail.createDraft") {
@@ -226,7 +250,9 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       action.op === "mail.createReply" ?
         "sender,from,replyTo,toRecipients,ccRecipients,bccRecipients,conversationId,hasAttachments" :
         "toRecipients,ccRecipients,bccRecipients" + (action.args.body ? ",body" : "");
-    const current = await inspect(detail, target, "id,changeKey,isDraft,subject," + select);
+    const inspected = await inspect(detail, target, "id,changeKey,isDraft,subject," + select);
+    const current = inspected.data;
+    etag = inspected.etag;
     verified(typeof current.changeKey === "string" && base64Id.test(current.changeKey) &&
       typeof current.isDraft === "boolean" && (current.subject === null ||
       typeof current.subject === "string" && current.subject.isWellFormed()));
@@ -287,7 +313,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
       patch.body = updatedBody;
     }
     fields.push({ label: "Concurrent edits", value:
-      "Outlook cannot be locked. A simultaneous or unsynced save to the same field may be lost after the final version check." });
+      "This request checks the reviewed version. Outlook rejected stale subject changes in testing. Body and recipient changes remain unverified, and an unsynced Outlook save may still overwrite an edit." });
     return finish("Edit existing draft in place", edit, patch, data => data.id === target && matches(data, after, updatedBody) &&
       typeof data.changeKey === "string" && base64Id.test(data.changeKey) && data.changeKey !== changeKey &&
       data.subject === (subject ?? current.subject));
@@ -296,13 +322,14 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
   function prepare(approved: MailReview, bearer: string) {
     const step = state;
     state = undefined;
-    grant.recheck();
+    authorize();
     if (!step || JSON.stringify(approved) !== step.review) throw new GraphError("unavailable");
     const { removal } = step;
     if (removal) requireRemoval(grant);
     const controller = new AbortController();
     const wire = request(url(step.route, lock), bearer, controller, step);
     return reader.prepareMail(grant, controller, throttle => {
+      authorize();
       if (removal) requireRemoval(grant);
       return outcome(wire, step, throttle);
     });
@@ -310,7 +337,7 @@ export function mailEffect(grant: GraphGrant, op: string, args: unknown, reader:
 
   return {
     right: op, transportRevision: JSON.stringify(op === "mail.move" ? [4, effectRoutes, detail, "msgfolderroot", "deleteditems", removalRight] :
-      [op === "mail.createReply" || op === "mail.createDraft" ? 3 : 2, effectRoutes, detail]),
+      [op === "mail.createReply" || op === "mail.createDraft" || op === "mail.editDraft" ? 3 : 2, effectRoutes, detail]),
     args: structuredClone(action.args), lock, review, prepare,
   };
 }

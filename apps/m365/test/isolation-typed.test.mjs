@@ -17,13 +17,23 @@ const grant = { rights: [...direct, ...permissions] };
 const task = "tasks.todo.task";
 
 test("each topic needs its exact program opt-in, selected reads and reachable producers", () => {
-  assert.equal(selected.length, 190);
-  assert.equal(programSupported(extraReads.find(c => c.right.id === "files.drive.root.search")), false);
+  assert.equal(selected.length, 184);
+  const full = { rights: [...extraReads.map(c => c.right), ...permissions] };
+  assert.equal(permissions.some(r => r.id === "calendar.shared.programs"), false);
+  for (const op of [
+    "files.drive.root.search", "sharepoint.sites.search", "sharepoint.sites.get", "sharepoint.items.title",
+    "calendar.shared.calendars", "sharepoint.columns.listColumn", "sharepoint.columns.siteColumn",
+    "sharepoint.columns.listTypeColumn", "sharepoint.columns.siteTypeColumn", "sharepoint.pages.parts",
+    "sharepoint.pages.verticalParts", "sharepoint.pages.columnParts", "sharepoint.pages.part", "sharepoint.pages.position",
+  ]) {
+    assert.equal(programSupported(extraReads.find(c => c.right.id === op)), false);
+    assert.equal(canProgramRead(full, op, selected, extraReads), false);
+  }
   const offline = evidenceReads.find(c => c.right.id === "files.textDownload");
   assert.ok(offline);
   assert.equal(extraReads.includes(offline), false);
   assert.equal(programSupported(offline), false);
-  assert.equal(permissions.length, 48);
+  assert.equal(permissions.length, 47);
   assert.equal(canRun(grant), false);
   assert.equal(canRunPrograms(grant), false);
   assert.equal(canRunPrograms(grant, selected), true);
@@ -220,6 +230,9 @@ const rows = {
   "/drives": [{ id: "b!drive", driveType: "business", owner: { user: { id: "test" } }, name: "Drive" }],
   "/drives/b!drive/root/children": [file],
   "/drives/b!drive/items/item": file,
+  "/planner/plans": [{ id: "HiddenPlan", title: "Plan", createdDateTime: null }],
+  "/planner/plans/HiddenPlan/goals": [{ id: "HiddenGoal", planId: "HiddenPlan", displayName: "Goal",
+    status: "inProgress", priority: null, startDate: null, finishDate: null }],
   "/drives/b!drive/items/item/versions": [{ id: "2.0", size: 4 }],
   "/onlineMeetings/HiddenMeeting/attendanceReports": [{ id: "HiddenReport", meetingStartDateTime: null,
     meetingEndDateTime: null, totalParticipantCount: 1 }],
@@ -335,6 +348,22 @@ test("the disposable interpreter matches direct projected pages, including seale
   for (const reads of [[op], [op, "mail.unread"]]) {
     assert.ok((await run(reads, 'return {data:1,proposal:{op:"mail.send",args:{},intentId:"intent"}}')).error);
   }
+  assert.equal(requests.length, before);
+});
+
+test("Planner goal references are opaque and never enable guest goal detail", async t => {
+  const { run, direct, requests } = await setup(t);
+  const plannerPlanId = (await direct("tasks.planner.plans", {})).items[0].id;
+  const op = "tasks.planner.goals";
+  const call = 'return {data:await read("tasks.planner.goals",' + JSON.stringify({ plannerPlanId }) + ')}';
+  const result = await run([op], call);
+  const goal = result.data.items[0];
+  assert.match(goal.id, /^ref_/);
+  assert.equal(goal.displayName, "Goal");
+  const before = requests.length;
+  assert.ok((await run([op], call, { denied: "tasks.planner.plans" })).error);
+  assert.ok((await run(["tasks.planner.goal"],
+    'return {data:await read("tasks.planner.goal",' + JSON.stringify({ plannerGoalId: goal.id }) + ')}')).error);
   assert.equal(requests.length, before);
 });
 

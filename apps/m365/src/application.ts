@@ -4,7 +4,7 @@ import { Keyring } from "@m365mcp/broker/src/state.ts";
 import { baseScopes, rights } from "@m365mcp/graph/src/catalog.ts";
 import { signInProfile } from "@m365mcp/graph/src/profile.ts";
 import { MailReader } from "@m365mcp/graph/src/transport.ts";
-import { acceptedSummary, choiceAssets, describeChoice, renderChoices, review, startSummary, subtitle } from "./consent.ts";
+import { acceptedSummary, choiceAssets, describeChoice, groupChoice, renderChoices, review, startSummary, subtitle } from "./consent.ts";
 import { cursors } from "./cursors.ts";
 import { effects } from "./effects.ts";
 import type { Registration } from "./registration.ts";
@@ -27,7 +27,7 @@ export function createApplication(storage: DurableObjectStorage, env: Env,
   const choices = selected?.rights ?? rights;
   return new Broker(storage, env, {
     signals, name: serverInfo.title, subtitle, startSummary,
-    audience, baseScopes, renderChoices, choiceAssets, describeChoice, review,
+    audience, baseScopes, renderChoices, choiceAssets, describeChoice, groupChoice, review,
     rights: runtime.enabled ? [...choices, programRight, ...(selected?.programRights ?? [])] : choices,
     profile: signInProfile,
     approval: { ...changes.approval, acceptedSummary },

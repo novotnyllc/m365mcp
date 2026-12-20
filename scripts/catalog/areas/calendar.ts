@@ -203,30 +203,82 @@ function alternate(sourceId: string, reason: string): Resolution {
   return { ...transport, version: "beta", sourceId, transportId: transport.id, reason, kind: "alternate" };
 }
 
+// These three work-plan pages explicitly limit the delegated /users ID to
+// the signed-in user. Preserve the documented selector in the evidence only.
+function ownWorkPlan(version: "v1.0" | "beta", source: string, op: string): Resolution {
+  const read = reads.find(r => r.transport.id === "calendar.work." + op)?.transport;
+  assert(read && read.path.startsWith("/me/settings/workHoursAndLocations"));
+  return { ...read, kind: "alias", version, sourceId: version + ":" + source, target: "users",
+    path: read.path.replace("/me/", "/users/{user-id}/"), transportId: read.id,
+    reason: "Delegated requests require the signed-in user's ID. The matching /me work plan read fixes that identity and keeps the same fields and scope." };
+}
+
 function action(name: string, familyEffect: string, reason: string): SiblingProof {
   const contract = changes.find(c => c.operation.op === "calendar." + name);
   assert(contract);
   const preflights = contract.preflights.map(t => ({
     ...t, sourceId: t.version + ":" + t.operationId, transportId: t.id,
     reason: t.operationId === "me.GetCalendar" ? "Verify the default calendar reference, owner, sharing flags and edit permission."
+      : t.operationId === "me.GetCalendars" ? "Verify a non-default calendar with creator and edit rights and no shared-copy flag."
       : "Bind the event version, organizer, role, recipient list and occurrence to the approval.",
   }));
   const t = contract.transport;
   return { ...t, sourceId: t.version + ":" + t.operationId, transportId: t.id, kind: "selected", familyEffect, reason, preflights };
 }
 
+function calendarActions(named: boolean): Resolution[] {
+  const prefix = named ? "named." : "";
+  const target = named ? "additional calendar you created" : "default calendar";
+  return [
+    { ...action(prefix + "appointment", "create and potentially invite", "Create only an appointment without attendees on the verified " + target + "."),
+      siblings: [action(prefix + "invite", "create and potentially invite", "Require distinct send authority and approval for every required attendee and repeated meeting.")] },
+    { ...action(prefix + "rescheduleAppointment", "update and potentially notify", "Move a single timed item only when it has no attendees."),
+      siblings: [action(prefix + "rescheduleMeeting", "update and potentially notify", "Require organizer authority and separate approval of every notified attendee.")] },
+    action(prefix + "deleteAppointment", "delete and potentially notify", "Delete one personal appointment after confirming an empty attendee list."),
+    action(prefix + "accept", "respond and potentially notify", "Send an acceptance only to the organizer of a verified invitation."),
+    action(prefix + "tentativelyAccept", "respond and potentially notify", "Send a tentative response only for a verified attendee."),
+    action(prefix + "decline", "respond and potentially notify", "Decline one invitation and notify its organizer."),
+    action(prefix + "cancel", "cancel and notify", "Cancel a single meeting or occurrence as organizer and notify all current attendees."),
+  ];
+}
+
+// Only the literal typed examples carry these proofs. Neither the generic
+// place-list template nor the shorter generated casts identify this wire path.
+function placesProof(id: string, reason: string): Resolution[] {
+  const read = reads.find(r => r.transport.id === "calendar.places." + id)?.transport;
+  assert(read && read.operationId === "v1.0:api/place-list.md#GET " + read.path);
+  return [
+    { ...read, kind: "omission", sourceId: read.operationId, transportId: read.id, reason },
+    { ...read, version: "beta", kind: "alternate", sourceId: read.operationId.replace(/^v1\.0:/, "beta:"), transportId: read.id,
+      reason: "Same documented cast, Place.Read.All scope, projected fields and page controls. " + reason },
+  ];
+}
+
 export const resolutions: readonly Resolution[] = [
-  { ...action("appointment", "create and potentially invite", "Create only an appointment without attendees on the verified default calendar."),
-    siblings: [action("invite", "create and potentially invite", "Require distinct send authority and approval for every required attendee and repeated meeting.")] },
-  { ...action("rescheduleAppointment", "update and potentially notify", "Move a single timed item only when it has no attendees."),
-    siblings: [action("rescheduleMeeting", "update and potentially notify", "Require organizer authority and separate approval of every notified attendee.")] },
-  action("deleteAppointment", "delete and potentially notify", "Delete one personal appointment after confirming an empty attendee list."),
-  action("accept", "respond and potentially notify", "Send an acceptance only to the organizer of a verified invitation."),
-  action("tentativelyAccept", "respond and potentially notify", "Send a tentative response only for a verified attendee."),
-  action("decline", "respond and potentially notify", "Decline one invitation and notify its organizer."),
-  action("cancel", "cancel and notify", "Cancel a single meeting or occurrence as organizer and notify all current attendees."),
+  ...placesProof("rooms", "List room names, email addresses, capacities and wheelchair access only."),
+  ...placesProof("roomLists", "List room list names and addresses without expanding membership."),
+  ...placesProof("workspaces", "List workspace names, email addresses, capacities and wheelchair access only."),
+  ownWorkPlan("v1.0", "users.settings.GetWorkHoursAndLocations", "visibility"),
+  ownWorkPlan("beta", "users.settings.GetWorkHoursAndLocations", "visibility"),
+  ownWorkPlan("v1.0", "users.settings.workHoursAndLocations.ListRecurrences", "recurrences"),
+  ownWorkPlan("beta", "users.settings.workHoursAndLocations.ListRecurrences", "recurrences"),
+  ownWorkPlan("v1.0", "users.user.settings.workHoursAndLocations.occurrencesView", "occurrences"),
+  ownWorkPlan("beta", "users.user.settings.workHoursAndLocations.occurrencesView", "occurrences"),
+  ...calendarActions(false),
+  ...calendarActions(true),
   selected("v1.0:me.ListCalendarGroups", "Return group names and protected references in the signed-in mailbox."),
   selected("v1.0:me.GetCalendarGroups", "Check a listed group by ID under the same mailbox."),
+  selected("v1.0:me.calendarGroups.ListCalendars", "Issue group-bound references for non-default calendars with creator rights, excluding shared copies."),
+  selected("v1.0:me.calendarGroups.GetCalendars", "Check one additional calendar under its listed calendar group."),
+  selected("v1.0:me.calendarGroups.calendars.ListEvents", "Bind event summaries and references to both the calendar and its group."),
+  selected("v1.0:me.calendarGroups.calendars.GetEvents", "Match the event and both listed parents before returning recurrence details."),
+  selected("v1.0:me.calendarGroups.calendars.ListCalendarView", "Bound the range to 31 days under the listed group and its owned calendar."),
+  selected("v1.0:me.calendarGroups.calendars.events.ListInstances", "Require the series under both protected parents and an explicit bounded date range."),
+  selected("v1.0:me.settings.workHoursAndLocations.occurrencesView", "Return only work hours and location type over a bounded UTC interval."),
+  selected("v1.0:me.calendar.events.ListAttachments", "List metadata only under a protected default calendar event."),
+  selected("v1.0:me.calendars.events.ListAttachments", "Require both the named calendar and its event to list attachment metadata."),
+  selected("v1.0:me.calendarGroups.calendars.events.ListAttachments", "Require the group, owned calendar and event to list attachment metadata."),
+  selected("v1.0:me.settings.GetWorkHoursAndLocations", "Read only the maximum work location visibility under mailbox settings authority."),
   selected("v1.0:me.GetCalendar", "Read the name and color of the default user calendar directly."),
   selected("v1.0:me.ListCalendars", "Require creator sharing rights and exclude shared and default entries before issuing references."),
   selected("v1.0:me.GetCalendars", "Verify one named calendar from the creator-only collection against its protected ID."),
@@ -243,6 +295,13 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:me.settings.workHoursAndLocations.ListRecurrences", "Read recurring work hours and location types without place identifiers."),
   alternate("beta:me.ListCalendarGroups", "Same user group collection, basic scope, name and protected ID projection with identical page controls."),
   alternate("beta:me.GetCalendarGroups", "Same group ID, basic scope and single name lookup."),
+  alternate("beta:me.calendarGroups.GetCalendars", "Same group and owned calendar IDs, basic scope and name and color lookup."),
+  alternate("beta:me.calendarGroups.calendars.ListEvents", "Same group, calendar, basic scope, event summaries and page controls."),
+  alternate("beta:me.calendarGroups.calendars.GetEvents", "Same three protected references, basic scope and event detail fields."),
+  alternate("beta:me.calendarGroups.calendars.ListCalendarView", "Same group, owned calendar, basic scope, bounded range and paged occurrence fields."),
+  alternate("beta:me.calendarGroups.calendars.events.ListInstances", "Same three references, basic scope and bounded paged exception summaries."),
+  alternate("beta:me.settings.workHoursAndLocations.occurrencesView", "Same function path, UTC bounds, calendar read scope, page controls and location type."),
+  alternate("beta:me.settings.GetWorkHoursAndLocations", "Same user setting, mailbox settings scope and single visibility property."),
   alternate("beta:me.GetCalendar", "Same default calendar, basic scope and single name and color projection."),
   alternate("beta:me.ListCalendars", "Same basic scope, creator and non-default flags, name, color and paging. Extra sharing properties are unnecessary here."),
   alternate("beta:me.GetCalendars", "Same named calendar ID, basic scope and single name and color projection."),

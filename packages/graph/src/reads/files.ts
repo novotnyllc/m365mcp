@@ -184,9 +184,26 @@ export const rootSearch = defineRead({
   localItem: true, matchArgs: { "parentReference.driveId": "driveId" },
   fields: { name: "string", size: "number", file: { nullable: { mimeType: "string" } }, folder: { nullable: { childCount: "number" } } },
 });
+// Own business drive root for document evidence. Offline until m365 pins consent; the root id is protected as files.driveRoot.
+export const driveRootGet = defineRead({
+  op: "files.drive.root.get", topic: "files.drive", source: "Files",
+  label: { en: "Read own drive root", es: "Leer la raíz de mi unidad", ja: "自分のドライブのルートを読む" },
+  description: "Read the root of your business drive for document evidence.",
+  terms: "root drive raíz ルート", example: { driveId: drive },
+  revision: "1", scope: "Files.Read", target: "me", effect: "read",
+  version: "v1.0", method: "GET", path: "/me/drive/root",
+  operationId: "v1.0:api/driveitem-get.md#GET /me/drive/root", documentation: "driveitem-get",
+  paging: "single", rootEvidence: true, localItem: true,
+  args: { driveId: "driveId" }, consumes: { driveId: { kind: "files.drive", from: ["files.drives.list"] } },
+  matchArgs: { "parentReference.driveId": "driveId" },
+  produces: { field: "id", kind: "files.driveRoot" },
+  fields: { id: "driveItemId" },
+});
 export const reads = Object.freeze([listDrives, rootChildren, itemGet, itemChildren, itemVersions, textRange, textDownload, rootSearch]);
 
 // Build-only evidence: the unverified v1.0 redirect read is in the shared evidence array and is excluded from release selection by the registry.
 export const buildOnlyReads = Object.freeze([textDownload]);
 // Offline export: Office text reads are proved here but not yet registered. The integrator registers them only after the m365 choice topic and verified assembly.
 export const officeReads = Object.freeze([docxDocument, pptxDocument, xlsxDocument]);
+
+export const pendingRootReads = Object.freeze([driveRootGet]);

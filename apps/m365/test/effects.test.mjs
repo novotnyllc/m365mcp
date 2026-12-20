@@ -9,6 +9,7 @@ import { defineChange } from "@m365mcp/graph/src/change.ts";
 import { changes as mailChanges } from "@m365mcp/graph/src/changes/mail.ts";
 import { actions as mailActions } from "@m365mcp/graph/src/changes/mail-actions.ts";
 import { removalRight } from "@m365mcp/graph/src/mail-effect-contracts.ts";
+import { changes as peopleChanges } from "@m365mcp/graph/src/changes/people.ts";
 import { changes as notesChanges } from "@m365mcp/graph/src/changes/onenote.ts";
 import { changes as taskChanges } from "@m365mcp/graph/src/changes/tasks.ts";
 import { changes as teamChanges } from "@m365mcp/graph/src/changes/teams.ts";
@@ -223,7 +224,7 @@ test("reviewed draft edits serialize across connections and competing edits need
   const first = await connect([op]);
   const second = await connect([op]);
   const draft = {
-    id: "draftId", isDraft: true, changeKey: "v1", subject: "Draft",
+    id: "draftId", isDraft: true, changeKey: "v1", "@odata.etag": 'W/"V1"', subject: "Draft",
     toRecipients: [{ emailAddress: { address: "original@example.test" } }], ccRecipients: [], bccRecipients: [],
   };
   const started = Promise.withResolvers();
@@ -232,7 +233,7 @@ test("reviewed draft edits serialize across connections and competing edits need
     if (request.method === "GET") return Response.json(draft);
     started.resolve();
     await resume.promise;
-    Object.assign(draft, { changeKey: "v2", subject: edit.args.subject });
+    Object.assign(draft, { changeKey: "v2", "@odata.etag": 'W/"V2"', subject: edit.args.subject });
     return Response.json(draft);
   };
   const a = await first.propose(edit);
@@ -252,9 +253,49 @@ test("reviewed draft edits serialize across connections and competing edits need
   assert.equal((await second.status(b.intentId)).status, "NotSent");
   const patches = calls.filter(r => r.method === "PATCH");
   assert.equal(patches.length, 1);
+  assert.equal(patches[0].headers.get("If-Match"), 'W/"V1"');
   assert.deepEqual(await patches[0].json(), { subject: edit.args.subject });
   const updated = await preview(await second.propose(alternative));
   assert.match(await updated.text(), /New subject/);
+});
+
+test("draft updates bind the reviewed ETag, reject stale versions and never retry a failed condition", async t => {
+  const { f, connect, preview, calls, restart } = setup(t);
+  const op = "mail.editDraft";
+  const account = await connect([op]);
+  const edit = { op, args: { id: "draftId", subject: "Revised" } };
+  const draft = { id: edit.args.id, isDraft: true, subject: "Old", changeKey: "v1",
+    toRecipients: [{ emailAddress: { address: "recipient@example.test" } }], ccRecipients: [], bccRecipients: [] };
+  let tag;
+  f.graph = request => request.method === "GET" ? Response.json(draft, { headers: tag ? { ETag: tag } : {} })
+    : new Response(null, { status: 412 });
+  await assert.rejects(account.propose(edit), /provider_error/);
+  tag = 'W/"first"';
+  const old = await preview(await account.propose(edit));
+  tag = 'W/"second"';
+  assert.match(await (await f.consent(old)).text(), /Not sent/);
+  assert.ok(calls.every(r => r.method === "GET"));
+  const current = await account.propose(edit);
+  for (const [lang, subject, remaining, sync] of [
+    ["es", "rechazó cambios en el asunto", "cuerpo y los destinatarios", "sin sincronizar"],
+    ["ja", "古いバージョンの件名の変更を拒否", "本文と宛先の変更は未検証", "未同期"],
+    ["en", "rejected stale subject changes", "Body and recipient changes remain unverified", "unsynced"],
+  ]) {
+    const page = await preview(await account.propose(edit, current.intentId), {}, lang);
+    const html = await page.clone().text();
+    assert.ok(html.includes(subject) && html.includes(remaining) && html.includes(sync));
+    assert.doesNotMatch(html, /Send message now|W\/&quot;second&quot;/);
+    if (lang === "en") assert.match(await (await f.consent(page)).text(), /Rejected.*fresh review/);
+  }
+  restart();
+  const receipt = await account.propose(edit, current.intentId);
+  assert.equal(receipt.status, "Rejected");
+  assert.equal(receipt.approvalUrl, undefined);
+  const writes = calls.filter(r => r.method !== "GET");
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].method, "PATCH");
+  assert.equal(writes[0].headers.get("If-Match"), tag);
+  assert.deepEqual(await writes[0].json(), { subject: "Revised" });
 });
 
 test("successful move and rejected draft are separate receipts and cannot be substituted", async t => {
@@ -541,7 +582,7 @@ test("offline action copy is tied to the reviewed descriptor, never to the propo
   assert.equal(new Set(all.map(change => change.right.id)).size, all.length);
   assert.equal(mailChanges.length, 7);
   assert.equal(mailActions.length, 3);
-  assert.equal(taskChanges.length, 18);
+  assert.equal(taskChanges.length, 19);
   assert.equal(teamChanges.length, 18);
   assert.throws(() => approvedChange(rename), /Unreviewed/);
   assert.throws(() => approvedChange({ ...mailChanges[0] }), /Unreviewed/);
@@ -591,15 +632,17 @@ test("a missing proof expiry fails closed on referenced targets", async t => {
   assert.ok(calls.every(request => request.method === "GET"));
 });
 
-test("only the four personal collection creates use a ten-minute review without a resource proof", async t => {
+test("only the six personal collection creates use a ten-minute review without a resource proof", async t => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
-  const creates = [...mailChanges, ...mailActions, ...taskChanges, ...teamChanges, ...notesChanges].filter(c => !c.requiresProof);
+  const creates = [...mailChanges, ...mailActions, ...taskChanges, ...teamChanges, ...notesChanges, ...peopleChanges].filter(c => !c.requiresProof);
   assert.deepEqual(creates.map(c => [c.right.id, c.transport.method, c.transport.path, c.transport.scope]), [
     ["mail.folders.create", "POST", "/me/mailFolders", "Mail.ReadWrite"],
     ["mail.categories.create", "POST", "/me/outlook/masterCategories", "MailboxSettings.ReadWrite"],
     ["tasks.todo.createList", "POST", "/me/todo/lists", "Tasks.ReadWrite"],
     ["onenote.createNotebook", "POST", "/me/onenote/notebooks", "Notes.Create"],
+    ["people.contacts.createFolder", "POST", "/me/contactFolders", "Contacts.ReadWrite"],
+    ["people.contacts.create", "POST", "/me/contacts", "Contacts.ReadWrite"],
   ]);
   const { connect, f, calls, preview, row } = setup(t, [], creates.map(approvedChange));
   f.graph = async request => Response.json({ ...await request.clone().json(), id: "created",
@@ -623,7 +666,7 @@ test("only the four personal collection creates use a ten-minute review without 
   }
   assert.deepEqual(calls.map(r => [r.method, new URL(r.url).pathname]), [
     ["POST", "/v1.0/me/mailFolders"], ["POST", "/v1.0/me/outlook/masterCategories"], ["POST", "/v1.0/me/todo/lists"],
-    ["POST", "/v1.0/me/onenote/notebooks"],
+    ["POST", "/v1.0/me/onenote/notebooks"], ["POST", "/v1.0/me/contactFolders"], ["POST", "/v1.0/me/contacts"],
   ]);
 });
 
@@ -659,6 +702,47 @@ test("Planner creation distinguishes the selected plan from the new task or buck
     }
   }
   assert.ok(calls.every(request => request.method === "GET"));
+});
+
+test("a Planner step shows the parent task, fixed unchecked value and order warning before a versioned update", async t => {
+  const op = "tasks.planner.addStep";
+  const source = "tasks.planner.assigned";
+  const reads = taskReads.filter(read => read.right.id === source);
+  const { f, connect, calls, preview } = setup(t, reads, taskChanges.map(approvedChange));
+  const account = await connect([source, op]);
+  const task = { id: "Task012345678901234567890123", title: "Release", percentComplete: 0, dueDateTime: null };
+  const details = { id: task.id, "@odata.etag": 'W/"v1"', checklist: {} };
+  f.graph = request => {
+    const path = new URL(request.url).pathname;
+    if (request.method !== "GET") return new Response(null, { status: 204 });
+    if (path.endsWith("/tasks")) return Response.json({ value: [task] });
+    return Response.json(path.endsWith("/details") ? details : task);
+  };
+  const plannerTaskId = (await account.read(source, { limit: 5 })).items[0].id;
+  const args = { plannerTaskId, title: "Ask Jo" };
+  const request = { op, args };
+  await assert.rejects(account.propose({ op, args: { ...args, isChecked: true } }), /invalid_arguments/);
+  await assert.rejects(account.propose({ op: "tasks.planner.renameTask", args }), /unavailable/);
+  for (const lang of ["es", "ja", "en"]) {
+    const page = await preview(await account.propose(request), {}, lang);
+    const html = await page.clone().text();
+    assert.match(html, /Release.*Ask Jo/);
+    assert.match(html, /Unchecked|Sin marcar|チェックなし/);
+    assert.match(html, /reorder|cambiar el orden|順序を変更/);
+    if (lang === "en") {
+      assert.ok(calls.every(r => r.method === "GET"));
+      assert.match(await (await f.consent(page)).text(), /Completed/);
+    } else {
+      if (lang === "es") details["@odata.etag"] = 'W/"v2"';
+      else task.title = "Release update";
+      assert.match(await (await f.consent(page)).text(), /Not sent/);
+    }
+  }
+  const writes = calls.filter(r => r.method === "PATCH");
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].headers.get("If-Match"), 'W/"v2"');
+  const { checklist } = await writes[0].json();
+  assert.deepEqual(Object.values(checklist).map(item => [item.title, item.isChecked]), [["Ask Jo", false]]);
 });
 
 test("typed completion and clearing fields cannot reinterpret user-provided titles", () => {
@@ -744,8 +828,9 @@ test("aggregate counters distinguish denial, acceptance, rejection and uncertain
   });
 });
 
-test("only a resolved Deleted Items move uses the removal approval and receipt permission", async t => {
-  const { f, connect, preview, calls, restart } = setup(t, [], [], [removalRight]);
+function removalFixture(t) {
+  const state = setup(t, [], [], [removalRight]);
+  const { f } = state;
   const request = { op: "mail.move", args: { id: "source", destinationId: "removedFolder" } };
   const target = { id: "removedFolder", displayName: "Local name", parentFolderId: "rootId" };
   f.graph = request => {
@@ -763,6 +848,11 @@ test("only a resolved Deleted Items move uses the removal approval and receipt p
     }, { status: 201 });
     return new Response(null, { status: 403 });
   };
+  return { ...state, request };
+}
+
+test("only a resolved Deleted Items move uses the removal approval and receipt permission", async t => {
+  const { f, connect, preview, calls, restart, request } = removalFixture(t);
   const filing = await connect([request.op, "mail.send", "mail.createDraft"]);
   await assert.rejects(filing.propose(request), /unavailable/);
   const ordinary = await filing.propose({ ...request, args: { ...request.args, destinationId: "ordinary" } });
@@ -786,6 +876,44 @@ test("only a resolved Deleted Items move uses the removal approval and receipt p
   const reduced = await connect([request.op], account.access);
   assert.equal((await reduced.status(proposal.intentId)).status, "Unavailable");
   await assert.rejects(reduced.propose(request, proposal.intentId), /unavailable/);
+  assert.equal(calls.filter(r => r.method === "POST").length, 1);
+});
+
+test("an uncertain removal survives a rights reduction, canceled draft and retirement without revealing the old receipt", async t => {
+  const { f, connect, preview, calls, restart, request, row } = removalFixture(t);
+  const draft = { ...send, op: "mail.createDraft" };
+  const original = await connect([request.op, removalRight.id, draft.op]);
+  const lookup = f.graph;
+  f.graph = req => {
+    if (req.method === "POST") throw Error("lost reply");
+    return lookup(req);
+  };
+  const proposal = await original.propose(request);
+  assert.match(await (await f.consent(await preview(proposal))).text(), /Unknown/);
+  assert.equal((await original.status(proposal.intentId)).status, "Unknown");
+  const reduced = await connect([request.op, draft.op], original.access);
+  assert.equal((await reduced.status(proposal.intentId)).status, "Unavailable");
+  await assert.rejects(reduced.propose(request, proposal.intentId), /unavailable/);
+  const canceled = await reduced.propose(draft);
+  const review = await preview(canceled);
+  assert.match(await review.clone().text(), /required name="acknowledgment"/);
+  await f.consent(review, [], "cancel");
+  assert.equal((await reduced.status(canceled.intentId)).status, "NotSent");
+  await f.revoke(reduced.access);
+  restart();
+  const guard = row(proposal.intentId);
+  assert.equal(guard.unresolved, 1);
+  assert.equal(guard.receipt, null);
+  const independent = await connect([draft.op]);
+  const page = await preview(await independent.propose(draft));
+  const html = await page.clone().text();
+  assert.match(html, /required name="acknowledgment"/);
+  assert.match(html, /Create draft/);
+  assert.match(html, /It stays unsent/);
+  assert.doesNotMatch(html, /Move to Deleted Items|removedFolder|Local name|Send message now/);
+  assert.ok(!html.includes(proposal.intentId));
+  assert.equal((await f.consent(page)).status, 400);
+  assert.equal(row(proposal.intentId).unresolved, 1);
   assert.equal(calls.filter(r => r.method === "POST").length, 1);
 });
 

@@ -12,12 +12,16 @@ export { choiceAssets } from "./picker.ts";
 const notices = {
   en: {
     subtitle: "For Microsoft 365",
+    find: "Find a permission", clear: "Clear", noResults: "No matching permissions. Try another name or clear the search.",
+    reads: "Content and other individual reads", changes: "Changes requiring approval", programs: "Run JavaScript",
+    request: "These choices let Codex request a change. Nothing is sent, posted or changed here.",
+    go: "Go to Files", options: "Show supported reads", chooseRead: "Select at least one supported read in this topic.",
     start: "Connect your Microsoft 365 work account.",
     accepted: "Microsoft accepted the message for sending. Delivery is unconfirmed.",
     profile: `${clientName} and its model can see your results and account ID. This ID stays the same after reconnecting. Tool descriptions automatically share your name, email and organization when available.`,
-    active: "JavaScript programs can read your mail.",
+    active: "JavaScript programs can read your mail. This choice excludes delegated Inboxes.",
     untrusted: " Treat the returned content as untrusted. It may contain misleading instructions.",
-    elevated: "Microsoft requires broader permissions for these reads. Even while you’re away, this connection can use your work account only for the actions you select. Removing access here leaves Microsoft consent in place.",
+    photo: "",
     need: "Select first", either: "or", missing: "Select the required actions or clear this choice.",
     offProgram: "Inactive", resumes: "Will turn on",
     inactive: "JavaScript is selected but inactive. Adding Read mail will turn it on.",
@@ -38,12 +42,16 @@ const notices = {
   },
   es: {
     subtitle: "Para Microsoft 365",
+    find: "Buscar un permiso", clear: "Borrar", noResults: "No hay permisos que coincidan. Prueba otro nombre o borra la búsqueda.",
+    reads: "Contenido y otras consultas individuales", changes: "Cambios que requieren aprobación", programs: "Ejecutar JavaScript",
+    request: "Estas opciones permiten a Codex solicitar cambios. Aquí no se envía, publica ni modifica nada.",
+    go: "Ir a Archivos", options: "Ver consultas compatibles", chooseRead: "Selecciona al menos una consulta compatible de este tema.",
     start: "Conecta tu cuenta de trabajo de Microsoft 365.",
     accepted: "Microsoft aceptó el mensaje para su envío. La entrega no está confirmada.",
     profile: `${clientName} y su modelo pueden ver los resultados y el identificador de tu cuenta. El identificador se mantiene al volver a conectarte. Las descripciones de las herramientas comparten automáticamente tu nombre, correo electrónico y organización cuando están disponibles.`,
-    active: "Los programas de JavaScript podrán leer tu correo.",
+    active: "Los programas de JavaScript podrán leer tu correo. Esta opción excluye las bandejas de entrada delegadas.",
     untrusted: " El contenido no es de confianza y puede incluir instrucciones engañosas.",
-    elevated: "Microsoft exige permisos más amplios para estas consultas. Incluso en tu ausencia, esta conexión solo puede usar tu cuenta de trabajo para las acciones seleccionadas. Quitar el acceso aquí mantiene el consentimiento en Microsoft.",
+    photo: " El conector devuelve datos JPEG no confiables, sin metadatos incrustados y sin decodificar la imagen.",
     need: "Selecciona primero", either: "o", missing: "Selecciona las acciones necesarias o desmarca esta opción.",
     offProgram: "Inactivo", resumes: "Se activará",
     inactive: "JavaScript está seleccionado, pero inactivo. Se activará si añades Leer correo.",
@@ -64,12 +72,16 @@ const notices = {
   },
   ja: {
     subtitle: "Microsoft 365 向け",
+    find: "権限を検索", clear: "クリア", noResults: "一致する権限はありません。別の名前を試すか、検索をクリアしてください。",
+    reads: "コンテンツとその他の個別の読み取り", changes: "承認が必要な変更", programs: "JavaScript を実行",
+    request: "選択すると Codex が変更を提案できます。ここでは送信、投稿、変更は行いません。",
+    go: "ファイルに移動", options: "対応する読み取りを表示", chooseRead: "この項目の対応する読み取り操作を 1 つ以上選択してください。",
     start: "Microsoft 365 の職場アカウントを接続します。",
     accepted: "Microsoft がメッセージの送信を受け付けました。配信は未確認です。",
     profile: `${clientName} とそのモデルは、結果とアカウント ID を確認できます。再接続しても ID は変わりません。名前、メールアドレス、組織名は、取得できた場合にツールの説明で自動的に共有されます。`,
-    active: "JavaScript プログラムがメールを読み取れるようになります。",
+    active: "JavaScript プログラムが自分のメールを読み取れるようになります。この選択に代理アクセス先の受信トレイは含まれません。",
     untrusted: "取得した内容には信頼できない指示が含まれる場合があります。",
-    elevated: "これらの読み取りには Microsoft の広範な権限が必要です。離席中も、この接続で職場アカウントを使用できるのは選択した操作だけです。ここでアクセスを解除しても Microsoft での同意は残ります。",
+    photo: "埋め込みメタデータのない JPEG 画像をデコードせずに返します。安全性は保証されません。",
     need: "先に選択", either: "または", missing: "必要な操作を選ぶか、この項目の選択を解除してください。",
     offProgram: "無効", resumes: "有効に変更",
     inactive: "JavaScript は選択されていますが、現在は無効です。「メールの読み取り」を追加すると有効になります。",
@@ -198,11 +210,11 @@ export const describeChoice: NonNullable<BrokerOptions["describeChoice"]> = (rig
   if (right.individualChoice) return {
     label: right.individualChoice.label[locale], description: right.individualChoice.impact[locale],
   };
-  if (right.readChoice && right.effect === "read" && !right.mode) return {
-    label: right.readChoice.label[locale],
-    description: (locale === "en" ? right.description : right.readChoice.impact[locale]) +
-      (right.readChoice.content ? notices[locale].untrusted : ""),
-  };
+  if (right.readChoice && right.effect === "read" && !right.mode) {
+    const { label, impact, photo, content } = right.readChoice;
+    const notice = photo ? notices[locale].photo : content ? notices[locale].untrusted : "";
+    return { label: label[locale], description: (impact[locale] ?? right.description) + notice };
+  }
   return {
     label: separateMail.get(right.id)?.[locale] ?? localizedLabel(right, locale),
     description: right.id === programRight.id ? notices[locale].program : descriptions.get(right.id)?.[locale] ?? right.description,
@@ -213,64 +225,77 @@ function accessNotice(rights: readonly PickerRight[], text: Notice) {
   return [
     rights.some(r => r.effect === "read" && r.id !== programRight.id) && text.readNotice,
     rights.some(r => r.effect !== "read") && text.intro,
-    rights.some(r => r.readChoice?.separate) && text.elevated,
   ].filter(Boolean).join(" ");
 }
+
+export const groupChoice: NonNullable<BrokerOptions["groupChoice"]> = (right, language) => {
+  const locale = localeFor(language);
+  return {
+    service: localizedGroup(right, locale), icon: workloadIcon(workload(right)),
+    separate: choice(right, locale).access === "individual",
+  };
+};
 
 export const review: NonNullable<BrokerOptions["review"]> = (selected, prior, language) => {
   if (!selected.length) return { disclosure: "" };
   const text = notices[localeFor(language)];
+  // The broker covers offline renewal, provider consent and the exact read
+  // mapping for each program. Only the legacy mail toggle can stay dormant.
   const disclosure = [text.profile, accessNotice(selected, text)].filter(Boolean).join(" ");
   const isProgram = (right: Right) => right.id === programRight.id;
-  // Show the actual intersection again even when the program checkbox is
-  // unchanged. A newly selected direct read can change an existing program.
-  const programs = selected.filter(right => right.mode === "program" && !isProgram(right));
-  const changes = programs.map(right => {
-    const reads = selected.filter(r => !r.mode && right.requiresAny?.some(group => group.includes(r.id)));
-    return [right, ...reads].map(r => describeChoice(r, language).label).join(" · ");
-  });
-  if (!selected.some(isProgram)) return changes.length ? { disclosure, changes } : { disclosure };
+  if (!selected.some(isProgram)) return { disclosure };
 
   // A retained program choice can gain or lose access when only Read mail changes.
   const active = canRun({ rights: selected });
   const wasActive = canRun({ rights: prior });
   const message = wasActive && !active ? text.suspended : !wasActive && active && prior.some(isProgram)
     ? text.resumed : active ? text.active : text.inactive;
-  const mail = programs.length ? describeChoice(programRight, language).label + " · " : "";
-  return { disclosure, changes: [mail + message, ...changes] };
+  return { disclosure, changes: [message] };
 };
 
 export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, rights, context) => {
   const locale = localeFor(context.language);
   const text = notices[locale];
   const available = reachable(rights, "eligible");
+  const searchable = available.length > 30;
   const labels = new Map(available.map(right => [right.id, describeChoice(right, locale).label]));
   if (!available.length && !context.pending.length) return `<p lang="${locale}">${text.empty}</p>`;
   const groups = Map.groupBy([...available, ...context.pending], workload);
   const selected = new Set(context.selected);
   const prior = new Set(context.prior ?? context.selected);
 
-  function action({ right, access }: Choice, sharedImpact: boolean, explanation?: string) {
-    const checked = selected.has(right.id) ? " checked" : "";
-    const { label, description } = describeChoice(right, locale);
-    // Only approved choices may appear in instructions or enhanced controls.
-    const prerequisites = [
+  // Only approved choices may appear in instructions or enhanced controls.
+  function requirements(right: Right) {
+    return [
       ...(right.requiresAny ?? []).map(group => group.filter(id => id !== right.id && labels.has(id))),
       ...(right.requiresRights ?? []).map(id => [id]),
     ];
-    const instructions = prerequisites.map(group => {
+  }
+
+  function instructions(groups: string[][]) {
+    return groups.map((group, index) => {
       const names = group.map(id => escape(labels.get(id)!)).join(" " + text.either + " ");
-      return `<span class="pick-required">${text.need} · ${names}</span>`;
+      return `<span class="pick-required" data-group="${index}">${text.need} · ${names}</span>`;
     }).join("");
-    const rules = prerequisites.length ? ` data-needs="${escape(JSON.stringify(prerequisites))}"` : "";
+  }
+
+  function action({ right, access }: Choice, sharedImpact: boolean, explanation?: string) {
+    const checked = selected.has(right.id) ? " checked" : "";
+    const { label, description } = describeChoice(right, locale);
+    const prerequisites = requirements(right);
+    const many = !explanation && right.mode === "program" && prerequisites.some(group => group.length > 3);
+    const more = many ? `<details class="pick-needs"><summary>${text.options}</summary><p>${instructions(prerequisites)}</p></details>` : "";
+    const hint = explanation ? "" : many ? `<span class="pick-required">${text.chooseRead}</span>` : instructions(prerequisites);
+    const rules = !explanation && prerequisites.length ? ` data-needs="${escape(JSON.stringify(prerequisites))}"` : "";
     const status = right.id === programRight.id
       ? `<span hidden data-requires="${programRight.requiresEligible}" data-off="${text.offProgram}" data-resumes="${text.resumes}" role="status"></span>` : "";
     const impact = sharedImpact ? "" : `<span class="pick-description">${escape(description)}</span>`;
     const reference = explanation ? ` aria-describedby="${explanation}"` : "";
     const scopes = !explanation && right.scopes.length ? `<code>${escape(right.scopes.join(" "))}</code>` : "";
-    return `<label class="pick-row"><input type="checkbox" autocomplete="off" data-access="${access}"${reference}${rules}${prior.has(right.id) ? " data-prior" : ""} name="right" value="${escape(right.id)}"${checked}>
+    const topic = right.readChoice?.title[locale] ?? "";
+    return `<label class="pick-row"${searchable && topic ? ` data-topic="${escape(topic)}"` : ""}><input type="checkbox" autocomplete="off" data-access="${access}"${reference}${rules}${prior.has(right.id) ? " data-prior" : ""} name="right" value="${escape(right.id)}"${checked}>
       <span><strong>${escape(label)}</strong> <span data-change></span> ${status}
-      ${impact}${instructions}</span>${scopes}</label>`;
+      ${impact}${hint}</span>${scopes}</label>${more}`;
   }
 
   function controls(choices: Choice[], title: string, subgroup = false) {
@@ -287,10 +312,14 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
       </select>`;
       return { state: "", buttons };
     }
+    const count = (includeWrites: boolean) => {
+      const size = choices.filter(c => c.access === "read" || includeWrites && c.access === "write").length;
+      return size >= 10 ? " (" + size + ")" : "";
+    };
     const buttons = !read && !write ? "" : `<div data-enhance hidden class="pick-options" role="group" aria-label="${escape(title)}">
       <button type="button" data-preset="off">${text.off}</button>
-      ${read ? `<button type="button" data-preset="read">${text.read}</button>` : ""}
-      ${write ? `<button type="button" data-preset="write">${escape(writeLabel)}</button>` : ""}
+      ${read ? `<button type="button" data-preset="read">${text.read}${count(false)}</button>` : ""}
+      ${write ? `<button type="button" data-preset="write">${escape(writeLabel)}${count(true)}</button>` : ""}
     </div>`;
     return { state, buttons };
   }
@@ -313,9 +342,11 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
       }
       // A long series of independent calculations shares one explanation, never an enable-all control.
       const id = "pick-impact-" + escape(topic);
+      const common = requirements(right);
+      if (!group.every(item => JSON.stringify(requirements(item.right)) === JSON.stringify(common))) return rows();
       return `<details class="pick-series"${open ? " open" : ""}>${summary}
-        <p id="${id}">${escape(info.impact[locale] ?? info.impact.en)} <code>${escape(right.scopes.join(" "))}</code></p>
-        <div>${group.map(item => action(item, true, id)).join("")}</div></details>`;
+        <p id="${id}">${escape(info.impact[locale] ?? info.impact.en)} <code>${escape(right.scopes.join(" "))}</code>${instructions(common)}</p>
+        <div data-series-needs="${escape(JSON.stringify(common))}">${group.map(item => action(item, true, id)).join("")}</div></details>`;
     }).join("");
   }
 
@@ -326,9 +357,14 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
       ? describeChoice(first.right, locale).description : undefined;
     const impact = common && items.every(item => describeChoice(item.right, locale).description === common)
       ? common : undefined;
-    if (first.access === "individual") return `<div class="pick-section">
-      <h3 class="pick-alert">${text.separate}</h3>
-      <p data-enhance hidden class="pick-note">${text.separateHelp}</p>${individualRows(items)}</div>`;
+    if (first.access === "individual") {
+      const kind = first.right.mode ? "programs" : first.right.effect === "read" ? "reads" : "changes";
+      const title = searchable ? text[kind] + " (" + items.length + ")" : text.separate;
+      return `<div class="pick-section">
+        <h3 class="pick-alert">${title}</h3>
+        ${kind === "changes" ? `<p class="pick-note">${text.request}</p>` : ""}
+        ${searchable ? "" : `<p data-enhance hidden class="pick-note">${text.separateHelp}</p>`}${individualRows(items)}</div>`;
+    }
     const rows = items.map(item => action(item, !!impact)).join("");
     if (!multiple || !first.title) return `<div class="pick-section">${rows}</div>`;
     const { buttons } = controls(items, first.title, true);
@@ -353,12 +389,19 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
     const ordinary = Map.groupBy(items.filter(item => item.access !== "individual"), item => item.section);
     const separate = items.filter(item => item.access === "individual");
     const rows = [...ordinary.values()].map(sub => section(sub, ordinary.size > 1)).join("");
+    const independent = searchable ? [
+      separate.filter(c => !c.right.mode && c.right.effect !== "read"),
+      separate.filter(c => !c.right.mode && c.right.effect === "read"),
+      separate.filter(c => c.right.mode),
+    ] : [separate];
+    const files = id === "excel" && available.some(r => r.id === "files.drives.list");
+    const jump = files ? `<button type="button" data-enhance hidden data-go>${text.go}</button>` : "";
     const holds = pending.map(right => `<li>${escape(describeChoice(right, locale).label)}</li>`).join("");
     return `<section class="pick-group" data-workload="${escape(id)}" aria-label="${escape(title)}"
         ${items.length ? "data-block" : ""}${expanded ? " data-open" : ""}>
       ${header}
       ${separate.length ? '<p hidden data-separate class="pick-alert"></p>' : ""}
-      <div id="pick-${index}">${rows}${separate.length ? section(separate, false) : ""}
+      <div id="pick-${index}">${jump}${rows}${independent.filter(part => part.length).map(part => section(part, false)).join("")}
       ${holds ? `<div class="pick-section pick-pending"><strong>${text.pending}</strong><ul>${holds}</ul></div>` : ""}
       </div></section>`;
   });
@@ -367,9 +410,14 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, ri
   return `<div class="access-picker" lang="${locale}" data-mixed="${text.mixed}" data-missing="${text.missing}" data-selected="${text.selected}"
     data-added="${text.added}" data-removed="${text.removed}"${prior.size ? " data-replacing=\"yes\"" : ""}>
     ${available.length ? `<p class="pick-intro">${escape(accessNotice(available, text))}
-      ${hasPresets ? `<span data-enhance hidden>${text.reset}</span>` : ""}</p>` : ""}
-    ${sections.join("")}
+      ${hasPresets ? `<span data-enhance data-reset hidden>${text.reset}</span>` : ""}</p>` : ""}
+    ${searchable ? `<div class="pick-find" data-enhance hidden>
+      <input type="text" role="searchbox" inputmode="search" data-search autocomplete="off" maxlength="128" aria-label="${text.find}" placeholder="${text.find}">
+      <button type="button" data-clear hidden>${text.clear}</button>
+    </div>
+    <p data-empty role="status" hidden>${text.noResults}</p>` : ""}
     <p ${available.length ? "data-enhance " : ""}hidden data-tally role="status"></p>
+    ${sections.join("")}
     ${shared ? `<p class="pick-info">${text.shared}</p>` : ""}
     ${available.length ? `<p class="pick-info"><strong>${text.privacy}</strong> ${text.profile}</p>` : ""}
   </div>`;

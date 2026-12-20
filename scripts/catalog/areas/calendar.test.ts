@@ -51,20 +51,30 @@ test("new methods, actions and selectors require review", () => {
 
 test("calendar proofs preserve user selectors, delegated scope and independent authority", () => {
   const transports = trustedReads(reads);
-  assert.equal(transports.length, 16);
+  assert.equal(transports.length, 30);
   assert.equal(new Set(resolutions.map(proof => proof.sourceId)).size, resolutions.length);
   for (const transport of transports) {
     const { path, method, id, operationId } = transport;
+    if (id.startsWith("calendar.places.")) {
+      assert.match(path, /^\/places\/microsoft\.graph\.(room|roomlist|workspace)$/);
+      assert.equal(transport.scope, "Place.Read.All");
+      assert.equal(operationId, "v1.0:api/place-list.md#GET " + path);
+      assert.deepEqual(resolutions.filter(row => row.kind !== "excluded" && row.transportId === id)
+        .map(row => [row.kind, row.sourceId]), [["omission", operationId], ["alternate", "beta:api/place-list.md#GET " + path]]);
+      continue;
+    }
     assert.match(path, /^\/me\//);
     assert.equal(lookup(method + " " + path)?.effect, "read");
     assert.equal(transport.authority, id);
     const shared = id === "calendar.shared.calendars";
-    assert.equal(transport.scope, shared ? "Calendars.Read.Shared" :
-      id === "calendar.work.recurrences" ? "Calendars.Read" : "Calendars.ReadBasic");
+    const attachments = /attachments$/i.test(id);
+    assert.equal(transport.scope, id === "calendar.work.visibility" ? "MailboxSettings.Read" :
+      attachments ? "Calendars.Read" : shared ? "Calendars.Read.Shared" :
+      id.startsWith("calendar.work.") ? "Calendars.Read" : "Calendars.ReadBasic");
     assert.equal(transport.version, shared ? "beta" : "v1.0");
     assert.equal(method, id === "calendar.availability.schedule" ? "POST" : "GET");
-    const proofs = resolutions.filter(row => row.kind !== "excluded" && row.transportId === id);
-    assert.equal(proofs.length, shared ? 1 : 2);
+    const proofs = resolutions.filter(row => row.kind !== "excluded" && row.kind !== "alias" && row.transportId === id);
+    assert.equal(proofs.length, shared || id === "calendar.groups.calendars" || attachments ? 1 : 2);
     for (const row of proofs) {
       assert.ok(row.kind === "selected" || row.kind === "alternate");
       assert.equal(row.sourceId, row.version + ":" + operationId);
@@ -72,5 +82,23 @@ test("calendar proofs preserve user selectors, delegated scope and independent a
       for (const key of ["target", "method", "path", "scope", "authority", "projection", "paging", "effect", "preconditions"] as const)
         assert.equal(row[key], transport[key]);
     }
+  }
+});
+
+test("only the work plan reads have a signed-in-user alias and the wire remains fixed to me", () => {
+  const aliases = resolutions.filter(row => row.kind === "alias");
+  assert.equal(aliases.length, 6);
+  for (const row of aliases) {
+    assert.ok(row.kind === "alias");
+    assert.match(row.transportId, /^calendar\.work\.(visibility|occurrences|recurrences)$/);
+    assert.equal(row.target, "users");
+    assert.match(row.path, /^\/users\/\{user-id\}\/settings\/workHoursAndLocations/);
+    const anchor = resolutions.find(r => (r.kind === "selected" || r.kind === "alternate") &&
+      r.version === row.version && r.transportId === row.transportId);
+    assert.ok(anchor?.kind === (row.version === "v1.0" ? "selected" : "alternate"));
+    assert.equal(anchor.path, row.path.replace("/users/{user-id}/", "/me/"));
+    assert.equal(anchor.target, "me");
+    for (const key of ["method", "scope", "documentation", "authority", "projection", "paging", "effect", "preconditions"] as const)
+      assert.equal(row[key], anchor[key]);
   }
 });

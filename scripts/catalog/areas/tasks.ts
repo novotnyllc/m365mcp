@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { assertReadOnlyNavigation } from "../eligibility-readonly.ts";
 import { changes } from "../../../packages/graph/src/changes/tasks.ts";
 import { reads } from "../../../packages/graph/src/reads/tasks.ts";
 import type { Resolution } from "../resolution.ts";
-import type { Area, Family, Rule } from "../families.ts";
+import type { Area, Evidence, Family, Rule, Source } from "../families.ts";
 
 type Routes = Map<string, Family>;
 type Writes = { create?: string; update?: string; remove?: string };
@@ -230,16 +234,77 @@ const named = branch(scenario, "/solutions/businessScenarios(uniqueName='{}')/pl
 named.add("PATCH", "/planConfiguration", "update plan configuration", "update");
 named.add("GET", "/planConfiguration/localizations", "list plan localizations", "read");
 
+// A read-only navigation alone does not rule out a supported mutation on its
+// target. Each exclusion also needs the target's complete method table, a
+// matching parent model and no contradictory API, parameter or permission pin.
+const formats = new Map([
+  ["assignedToTaskBoardFormat", "plannerAssignedToTaskBoardTaskFormat"],
+  ["bucketTaskBoardFormat", "plannerBucketTaskBoardTaskFormat"],
+  ["progressTaskBoardFormat", "plannerProgressTaskBoardTaskFormat"],
+  ["details", "plannerTaskDetails"],
+]);
+
+function generatedNavigation(row: Source, key: string) {
+  if (row.kind !== "operation" || row.topic !== "Tasks" || row.documentation.length || row.scopes.length ||
+      row.id !== row.version + ":" + row.operationId || !planner.has(key)) return;
+  if (row.version === "beta" &&
+      (row.method === "POST" && key.endsWith("/plans/{}/historyItems") && row.operationId.endsWith(".CreateHistoryItems") ||
+       row.method === "PATCH" && key.endsWith("/plans/{}/historyItems/{}") && row.operationId.endsWith(".UpdateHistoryItems") ||
+       row.method === "DELETE" && key.endsWith("/plans/{}/historyItems/{}") && row.operationId.endsWith(".DeleteHistoryItems"))) {
+    return { parent: "plannerPlan", property: "historyItems", resource: "plannerHistoryItem", methods: ["plannerplan-list-historyitems"] };
+  }
+  if (row.method !== "DELETE" || !["v1.0", "beta"].includes(row.version)) return;
+  const property = key.split("/").at(-1);
+  if (!property || !row.operationId.endsWith(".Delete" + property[0]?.toUpperCase() + property.slice(1))) return;
+  const plan = key.endsWith("/plans/{}/details");
+  const resource = plan ? "plannerPlanDetails" : key.endsWith("/tasks/{}/" + property) && formats.get(property);
+  if (!resource) return;
+  const slug = resource.toLowerCase();
+  return { parent: plan ? "plannerPlan" : "plannerTask", property, resource, methods: [slug + "-get", slug + "-update"] };
+}
+
+function routeKey(row: Source) {
+  return row.method + " " + row.path?.replace(/\{[\w-]*\}/g, "{}");
+}
+
+export function assertEvidence(evidence: Evidence) {
+  const pins = JSON.parse(readFileSync(join(import.meta.dirname, "../../../packages/graph/openapi.lock"), "utf8"));
+  assert.equal(pins.docs.sha256, "5f9947f3960628796f9ca54fb3b0f84f9e4bd89fe1e78f0d4a5536f078eb0f96",
+    "review Planner relationship and method evidence for the new documentation archive");
+  assert.equal(pins.metadata.commit, "3b4f454d217534ce29fe01d4132dd17a3ce3f415",
+    "review Planner generated routes for the new metadata revision");
+  const reviewed: string[] = [];
+  for (const row of evidence.sources) {
+    if (row.kind !== "operation" || row.topic !== "Tasks") continue;
+    const expected = generatedNavigation(row, routeKey(row));
+    if (!expected) continue;
+    assertReadOnlyNavigation(evidence, row, expected);
+    reviewed.push(JSON.stringify([row.id, row.version, row.operationId, row.method, row.path, row.parameters, row.documentation, row.scopes]));
+  }
+  assert.equal(reviewed.length, 188, "Planner generated navigation count changed");
+  assert.equal(createHash("sha256").update(JSON.stringify(reviewed.sort())).digest("hex"),
+    "d25c900d1509d97784bacc857275209280c41a23c67130f7060b53850716245f", "Planner navigation evidence changed");
+}
+
 function rule(id: string, routes: Routes): Rule {
   return { id, classify(row) {
     if (!row.method || !row.path) return;
-    const key = row.method + " " + row.path.replace(/\{[\w-]*\}/g, "{}");
+    const key = routeKey(row);
     const family = routes.get(key);
     if (!family) return;
     if (routes === retired) {
       if (row.version !== "beta" || row.kind !== "documentation") return;
       return { ...family, status: "excluded", reason: "The retired baseTask API stopped returning data.",
         evidence: "https://learn.microsoft.com/en-us/graph/api/resources/tasks-overview?view=graph-rest-beta&preserve-view=true" };
+    }
+    const navigation = routes === planner && generatedNavigation(row, key);
+    if (navigation) {
+      const { parent, property, resource, methods } = navigation;
+      return { ...family, status: "excluded",
+        reason: parent + "." + property + " is read-only. The " + resource + " method table lists only " +
+          methods.join(" and ") + ". No delegated " + row.method + " is documented for this relationship.",
+        evidence: "https://learn.microsoft.com/en-us/graph/api/resources/" + resource.toLowerCase() +
+          "?view=graph-rest-" + row.version + (row.version === "beta" ? "&preserve-view=true" : "") + "#methods" };
     }
     if (family.reason) return family;
     if (routes === planner && row.version === "v1.0") {
@@ -279,26 +344,44 @@ const selections = new Map(reads.map(({ transport }) => [
 function selected(sourceId: string, reason: string): Resolution {
   const transport = selections.get(sourceId);
   assert(transport, "missing reviewed Tasks read " + sourceId);
-  return { ...transport, sourceId, transportId: transport.id, kind: sourceId.includes(":api/") ? "omission" : "selected", reason };
+  const proof = { ...transport, sourceId, transportId: transport.id, reason };
+  return sourceId.includes(":api/")
+    ? { ...proof, path: transport.path.replace(/\{[\w-]+\}/g, "{}"), kind: "omission" }
+    : { ...proof, kind: "selected" };
 }
 
 function equivalentRead(sourceId: string, reason: string): Resolution {
   const transport = selections.get(sourceId.replace(/^beta:/, "v1.0:"));
   assert(transport && transport.effect === "read" && transport.scope === "Tasks.Read", "missing stable Tasks read " + sourceId);
-  return { ...transport, version: "beta", sourceId, transportId: transport.id, kind: "alternate", reason };
+  const path = sourceId.includes(":api/") ? transport.path.replace(/\{[\w-]+\}/g, "{}") : transport.path;
+  return { ...transport, path, version: "beta", sourceId, transportId: transport.id, kind: "alternate", reason };
 }
 
-function change(sourceId: string, familyEffect: string, preflightId: string | null, op: string, reason: string) {
+function change(sourceId: string, familyEffect: string, preflightId: string | readonly string[] | null, op: string, reason: string) {
   const contract = changes.find(entry => entry.right.id === op);
   assert(contract, "missing reviewed Tasks change " + op);
-  const { transport, preflights: [read] } = contract;
-  if (!preflightId) assert(op === "tasks.todo.createList" && !read);
-  else assert(read);
+  const { transport, preflights } = contract;
+  const checks = typeof preflightId === "string" ? [preflightId] : preflightId ?? [];
+  assert.equal(checks.length, preflights.length);
+  assert(checks.length || op === "tasks.todo.createList");
   return {
     ...transport, kind: "selected" as const, sourceId, familyEffect, transportId: op, reason,
-    preflights: read && preflightId ? [{ ...read, sourceId: preflightId, transportId: read.id,
-      reason: "Verify the selected " + read.documentation + " ID, display fields and available version before " + op + "." }] : [],
+    preflights: preflights.map((read, index) => {
+      const sourceId = checks[index];
+      assert(sourceId);
+      return { ...read, sourceId, transportId: read.id,
+        reason: "Verify the selected " + read.documentation + " ID, display fields and available version before " + op + "." };
+    }),
   };
+}
+
+// Keep the stable compiler, operation-specific guard and verified parent read.
+// An alternate accounts for another source and never registers a beta write.
+function equivalentChange(sourceId: string, op: string, familyEffect: string, reason: string): Resolution {
+  const contract = changes.find(c => c.transport.id === op);
+  assert(contract && contract.transport.version === "v1.0" && sourceId === "beta:" + contract.transport.operationId);
+  assert(contract.preflights.length === 1 && contract.transport.scope === "Tasks.ReadWrite");
+  return { ...contract.transport, sourceId, transportId: op, kind: "alternate", version: "beta", familyEffect, reason };
 }
 
 const todoEdit = ["v1.0:me.todo.lists.UpdateTasks", "edit or complete", "v1.0:me.todo.lists.GetTasks"] as const;
@@ -309,6 +392,10 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:me.todo.ListLists", "Return ownership and sharing flags on the signed-in user's lists with Tasks.Read."),
   selected("v1.0:me.todo.GetLists", "Recheck a list from that collection by exact ID under the same account."),
   selected("v1.0:me.todo.lists.ListTasks", "Project only task summaries inside the selected list."),
+  selected("v1.0:api/todotask-delta.md#GET /me/todo/lists/{}/tasks/delta",
+    "Use the documented To Do delta path with one verified list, Tasks.Read and separate skiptoken and deltatoken state."),
+  equivalentRead("beta:api/todotask-delta.md#GET /me/todo/lists/{}/tasks/delta",
+    "The beta To Do page has the same list selector, task fields, delegated permission, skiptoken and deltatoken exchange."),
   selected("v1.0:me.todo.lists.GetTasks", "Bind both list and task for a schedule and completion check."),
   selected("v1.0:me.todo.lists.tasks.ListChecklistItems", "The checklist page forbids OData options. Bound and project steps locally."),
   selected("v1.0:me.todo.lists.tasks.ListLinkedResources", "Return names and apps for the selected task without links or external IDs."),
@@ -354,7 +441,12 @@ export const resolutions: readonly Resolution[] = [
   selected("v1.0:planner.GetTasks", "A Planner task ID directly addresses its summary, completion and checklist counts."),
   selected("beta:planner.GetTasks", "Read only assignment counts, matching the signed-in user and assignment times. Suppress all user IDs."),
   selected("beta:planner.plans.ListGoals", "Plan goals expose status and dates independently of task progress."),
+  selected("beta:planner.GetGoals", "The goal resource has a unique ID. Accept only a goal from the verified plan collection and check its ID."),
   selected("beta:planner.plans.ListHistoryItems", "Bind plan history to its plan. Project task changes and actor names without identity keys or raw records."),
+  selected("beta:api/plannerbucket-delta.md#GET /planner/plans/{}/buckets/delta",
+    "Bind the bucket feed to one plan. Only the identical plan may appear in the documented parenthesized continuation."),
+  selected("beta:api/plannerplan-getusagerights.md#GET /planner/plans/{}/getUsageRights",
+    "Check the plan ID and report sensitivity status and usage flags without deriving access from them."),
   selected("beta:api/plannertask-delta.md#GET /me/planner/tasks/delta",
     "Follow only the documented signed-in assignment route. Keep state private and discard details even when the service expands them."),
   selected("v1.0:planner.tasks.GetDetails", "Verify the task ID and project bounded checklist and reference values without exposing map keys."),
@@ -383,10 +475,26 @@ export const resolutions: readonly Resolution[] = [
     "Add a named bucket to the verified plan with the documented fixed order hint. Require the matching plan ID in the receipt."),
   change("v1.0:planner.UpdateBuckets", "update", "v1.0:planner.GetBuckets", "tasks.planner.renameBucket",
     "Check the bucket's own name and ETag and update only name."),
+  change("v1.0:planner.tasks.UpdateDetails", "update", ["v1.0:planner.GetTasks", "v1.0:planner.tasks.GetDetails"],
+    "tasks.planner.addStep", "Verify the task title and its details ETag. Add only one fresh unchecked entry under a generated key."),
   { ...change(...plannerEdit, "tasks.planner.renameTask", "Send only title against the verified Planner task ETag."),
     siblings: [change(...plannerEdit, "tasks.planner.completeTask", "Set only percentComplete to 100 under that task's ETag.")] },
   change("v1.0:planner.DeleteTasks", "delete", "v1.0:planner.GetTasks", "tasks.planner.deleteTask",
     "Allow deletion only with separate destructive authority and the task's own If-Match value."),
+  equivalentChange("beta:me.todo.UpdateLists", "tasks.todo.renameList", "update",
+    "Same list and name preflight, displayName-only PATCH and returned To Do list under Tasks.ReadWrite."),
+  equivalentChange("beta:me.todo.lists.CreateTasks", "tasks.todo.createTask", "create",
+    "Same verified list, title-only POST and 201 task receipt under Tasks.ReadWrite."),
+  equivalentChange("beta:me.todo.lists.DeleteTasks", "tasks.todo.deleteTask", "delete",
+    "Same list and task, task preflight, metadata If-Match parameter and empty 204 response."),
+  equivalentChange("beta:me.todo.lists.tasks.CreateChecklistItems", "tasks.todo.addStep", "create",
+    "Same task and list preflight, displayName-only checklist creation and 201 step receipt."),
+  equivalentChange("beta:me.todo.lists.tasks.DeleteChecklistItems", "tasks.todo.deleteStep", "delete",
+    "Same To Do checklist path and parent checks, step If-Match parameter and empty 204 response."),
+  equivalentChange("beta:planner.UpdateBuckets", "tasks.planner.renameBucket", "update",
+    "Same verified bucket and name, mandatory bucket ETag and name-only 204 update."),
+  equivalentChange("beta:planner.DeleteTasks", "tasks.planner.deleteTask", "delete",
+    "Same basic task identifier and title preflight, mandatory task ETag and empty 204 response."),
   change("beta:planner.tasks.CreateMessages", "post", "beta:planner.GetTasks", "tasks.planner.postComment",
     "Verify the task title before posting one reviewed comment without mentions. Require the returned task ID and exact text."),
 ];

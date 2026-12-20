@@ -11,7 +11,7 @@ const hidden = {
 };
 const own = { id: "Own=", name: "Training", color: "lightBlue", canShare: true, isSharedWithMe: false, isDefaultCalendar: false };
 const shared = { ...own, id: "Shared=", name: "Projects", sharingLevel: "full", calendarGroupId: "Group=",
-  canShare: false, isSharedWithMe: true };
+  canShare: false, isSharedWithMe: true, canViewPrivateItems: false, canEdit: true };
 const event = {
   id: "Series=", subject: "Practice", type: "seriesMaster", isAllDay: false, isCancelled: false,
   start: { dateTime: "2030-02-04T08:00:00", timeZone: "UTC" }, end: { dateTime: "2030-02-04T08:30:00", timeZone: "UTC" },
@@ -28,6 +28,8 @@ const detailFields = summaryFields + ",showAs,responseStatus,isOrganizer,isRemin
 const checks = "isSharedWithMe,canShare,isDefaultCalendar";
 const windowQuery = { ...interval, $select: summaryFields + ",originalStart", $top: "5" };
 const ownQuery = { $select: "id,name,color," + checks, $top: "5" };
+const attachment = { name: "Agenda.pdf", contentType: "application/pdf", size: 44, isInline: false };
+const attachmentQuery = { $select: "name,contentType,size,isInline", $top: "5" };
 const groupQuery = { $select: "id,name", $top: "5" };
 
 function reference(page: Page) {
@@ -90,17 +92,25 @@ test("an explicitly shared calendar stays inside its listed group and separate f
   const calendarGroupId = reference(await get("groups.list", {}, "v1.0/me/calendarGroups", groupQuery, group));
   const selected = await get("groups.get", { calendarGroupId }, "v1.0/me/calendarGroups/Group%3D", { $select: "id,name" }, group);
   assert.deepEqual(selected.items, [{ id: calendarGroupId, name: group.name }]);
+  const limited = { ...shared, id: "Limited=", name: "Times", sharingLevel: "availability", canEdit: false };
   const page = await get("shared.calendars", { calendarGroupId }, "beta/me/calendarGroups/Group%3D/calendars",
-    { $select: "id,name,color,sharingLevel,calendarGroupId," + checks, $top: "5" }, own, shared);
+    { $select: "id,name,color,sharingLevel,canEdit,canViewPrivateItems,calendarGroupId," + checks, $top: "5" }, own, shared, limited);
   const calendarId = reference(page);
-  assert.deepEqual(page.items, [{ id: calendarId, name: shared.name, color: shared.color, sharingLevel: shared.sharingLevel }]);
+  assert.match(String(page.items[1]?.id), /^ref_/);
+  assert.deepEqual(page.items, [
+    { id: calendarId, name: shared.name, color: shared.color, sharingLevel: "full", canEdit: true, canViewPrivateItems: false },
+    { id: page.items[1]?.id, name: limited.name, color: limited.color, sharingLevel: "availability", canEdit: false, canViewPrivateItems: false },
+  ]);
   await deny("personal.namedEvents", { calendarId });
+  await deny("groups.events", { calendarGroupId, calendarId });
   await deny("shared.calendars", { calendarGroupId: group.id });
   await deny("shared.calendars", { calendarGroupId }, "unavailable", {
     ...grant, rights: grant.rights.filter(right => !right.scopes.includes("Calendars.Read.Shared")),
   });
-  reply({ value: [{ ...shared, calendarGroupId: "Other" }] });
-  await assert.rejects(reader.read(grant, "calendar.shared.calendars", { calendarGroupId }), { code: "provider_error" });
+  for (const change of [{ calendarGroupId: "Other" }, { canViewPrivateItems: null }, { canEdit: "true" }]) {
+    reply({ value: [{ ...shared, ...change }] });
+    await assert.rejects(reader.read(grant, "calendar.shared.calendars", { calendarGroupId }), { code: "provider_error" });
+  }
 });
 
 test("default calendar references bind event details and expanded occurrences to their source", async t => {
@@ -110,6 +120,9 @@ test("default calendar references bind event details and expanded occurrences to
   assert.deepEqual(calendar.items, [{ id: reference(calendar), name: own.name, color: own.color }]);
   const eventId = reference(await get("personal.events", {}, root + "/events", { $select: summaryFields, $top: "5" }, event));
   const path = root + "/events/Series%3D";
+  const files = await get("personal.attachments", { eventId }, path + "/attachments", attachmentQuery,
+    { ...attachment, contentBytes: "PRIVATE", contentId: "PRIVATE" });
+  assert.deepEqual(files.items, [attachment]);
   const details = await get("personal.event", { eventId }, path, { $select: detailFields }, {
     ...detail, responseStatus: { ...detail.responseStatus, time: "PRIVATE" },
     recurrence: { ...recurrence, pattern: { ...recurrence.pattern, token: "PRIVATE" } },
@@ -144,6 +157,11 @@ test("owned event references reject hidden, default, switched and revoked author
     { $select: summaryFields, $top: "5" }, event));
   const args = { calendarId, eventId };
   const single = path + "/events/Series%3D";
+  const files = await get("personal.namedAttachments", args, single + "/attachments", attachmentQuery,
+    { ...attachment, item: { body: "PRIVATE" } });
+  assert.deepEqual(files.items, [attachment]);
+  await deny("personal.namedAttachments", { ...args, calendarId: other });
+  await deny("personal.attachments", { eventId });
   const result = await get("personal.namedEvent", args, single, { $select: detailFields }, detail);
   assert.deepEqual(result.items, [{ ...detail, id: eventId }]);
   await get("personal.namedInstances", { ...args, ...interval }, single + "/instances", windowQuery, exception);
@@ -205,4 +223,78 @@ test("every calendar read denies unselected rights and extra selectors before di
     await assert.rejects(reader.read(grant, operation.op, { ...operation.example, userId: "another" }), { code: "invalid_arguments" });
   }
   assert.equal(calls.length, 0);
+});
+
+test("a calendar group, owned calendar and event form one protected chain", async t => {
+  const { get, deny, grant } = fixture(t);
+  const root = "v1.0/me/calendarGroups";
+  const calendarGroupId = reference(await get("groups.list", {}, root, groupQuery, { id: "Group=", name: "My group" }));
+  const otherGroup = reference(await get("groups.list", {}, root, groupQuery, { id: "Other=", name: "Other group" }));
+  const collection = root + "/Group%3D/calendars";
+  const listed = await get("groups.calendars", { calendarGroupId }, collection, ownQuery,
+    own, shared, { ...own, isDefaultCalendar: true }, { ...own, canShare: false });
+  const calendarId = reference(listed);
+  assert.deepEqual(listed.items, [{ id: calendarId, name: own.name, color: own.color }]);
+  const parent = { calendarGroupId, calendarId };
+  const path = collection + "/Own%3D";
+  await get("groups.calendar", parent, path, { $select: "id,name,color" }, own);
+  const eventId = reference(await get("groups.events", parent, path + "/events", { $select: summaryFields, $top: "5" }, event));
+  const args = { ...parent, eventId };
+  const single = path + "/events/Series%3D";
+  const result = await get("groups.event", args, single, { $select: detailFields }, detail);
+  assert.deepEqual(result.items, [{ ...detail, id: eventId }]);
+  const files = await get("groups.attachments", args, single + "/attachments", attachmentQuery,
+    { ...attachment, sourceUrl: "PRIVATE", id: "PRIVATE" });
+  assert.deepEqual(files.items, [attachment]);
+  const other = reference(await get("groups.calendars", { calendarGroupId }, collection, ownQuery, { ...own, id: "Other" }));
+  const instances = await get("groups.instances", { ...args, ...interval }, single + "/instances", windowQuery, exception);
+  assert.deepEqual(instances.items, [{ ...exception, id: reference(instances) }]);
+  const view = await get("groups.view", { ...parent, ...interval }, path + "/calendarView", windowQuery, exception);
+  const fromView = { ...parent, eventId: reference(view) };
+  await get("groups.event", fromView, path + "/events/Exception%3D", { $select: detailFields },
+    { ...detail, ...exception, recurrence: null });
+  await deny("groups.view", { ...parent, ...interval, calendarGroupId: otherGroup });
+  await deny("groups.view", { ...parent, ...interval, endDateTime: interval.startDateTime });
+  await deny("groups.instances", { ...args, ...interval, calendarId: other });
+  await deny("groups.event", { ...args, eventId: reference(instances) });
+  await deny("groups.attachments", { ...args, calendarId: other });
+  await deny("groups.event", { ...args, calendarGroupId: otherGroup });
+  await deny("groups.events", { ...parent, calendarGroupId: otherGroup });
+  await deny("personal.namedEvents", { calendarId });
+  await deny("groups.event", args, "unavailable", { ...grant, rights: grant.rights.filter(r => r.id !== "calendar.groups.list") });
+});
+
+test("work location visibility omits plans and exact locations", async t => {
+  const { get } = fixture(t);
+  const value = { maxSharedWorkLocationDetails: "approximate" };
+  const page = await get("work.visibility", {}, "v1.0/me/settings/workHoursAndLocations",
+    { $select: "maxSharedWorkLocationDetails" }, { ...value, occurrences: "PRIVATE", placeId: "PRIVATE" });
+  assert.deepEqual(page.items, [value]);
+});
+
+test("organization places use documented literal casts with independent rights and no room list expansion", async t => {
+  const { get, deny } = fixture(t);
+  const place = { displayName: "North", emailAddress: "north@example.org" };
+  const room = { ...place, capacity: 12, isWheelChairAccessible: null };
+  for (const [name, cast] of [["rooms", "room"], ["roomLists", "roomlist"], ["workspaces", "workspace"]] as const) {
+    const fields = name === "roomLists" ? place : room;
+    const result = await get("places." + name, {}, "v1.0/places/microsoft.graph." + cast,
+      { $select: Object.keys(fields).join(","), $top: "5" },
+      { ...room, id: "PRIVATE", rooms: ["PRIVATE"], geoCoordinates: "PRIVATE", phone: "PRIVATE" });
+    assert.deepEqual(result.items, [fields]);
+    await deny("places." + name, { type: "desk" });
+  }
+});
+
+test("a bounded UTC work plan view uses only the pinned function arguments and omits location IDs", async t => {
+  const { get, deny } = fixture(t);
+  const dates = { startDateTime: "2030-02-04T00:00:00Z", endDateTime: "2030-02-05T00:00:00Z" };
+  const row = { start: event.start, end: event.end, workLocationType: "office" };
+  const path = "v1.0/me/settings/workHoursAndLocations/occurrencesView(startDateTime='2030-02-04T00:00:00Z',endDateTime='2030-02-05T00:00:00Z')";
+  const page = await get("work.occurrences", dates, path, { $select: "start,end,workLocationType", $top: "5" },
+    { ...row, id: "PRIVATE", recurrenceId: "PRIVATE", placeId: "PRIVATE", place: { address: "PRIVATE" } });
+  assert.deepEqual(page.items, [row]);
+  await deny("work.occurrences", interval);
+  await deny("work.occurrences", { ...dates, endDateTime: "2030-03-08T00:00:00Z" });
+  await deny("work.occurrences", { ...dates, endDateTime: dates.startDateTime });
 });
