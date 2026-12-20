@@ -12,7 +12,7 @@ import { driveId, metadata, rootFixture } from "./approval-documents-fixture.mjs
 test("every file review distinguishes confirmed metadata from stored content", () => {
   assert.equal(homeChanges.length, 6);
   for (const change of homeChanges) {
-    assert.equal(change.right.revision, "5");
+    assert.equal(change.right.revision, change.operation.op.endsWith(".createInRoot") ? "5" : "6");
     const { translations } = approvedChange(change);
     assert.match(change.guidance.consequence, /top level of your own business OneDrive.*matching saved bytes and metadata/);
     assert.match(translations.es.consequence, /raíz de tu OneDrive de trabajo.*bytes guardados y los metadatos/);
@@ -157,10 +157,11 @@ for (const change of rootChanges) {
   });
 }
 
-for (const change of homeChanges) {
+for (const change of homeChanges) for (const byName of [false, true]) {
   const { op } = change.operation;
-  test(op + " browser approval verifies exact saved bytes and a replay returns only the prior receipt", async t => {
-    const { f, calls, preview, restart, account, request, name, item, create } = await rootFixture(t, change);
+  const grant = byName ? "with exact lookup" : "with root listing";
+  test(op + " " + grant + " verifies exact saved bytes and a replay returns only the prior receipt", async t => {
+    const { f, calls, preview, restart, account, request, name, item, create } = await rootFixture(t, change, byName);
     if (!create) {
       const old = await preview(await account.propose(request));
       item.eTag = '"changed"';
@@ -180,6 +181,12 @@ for (const change of homeChanges) {
     const writes = calls.filter(req => req.method === "PUT");
     assert.equal(writes.length, 1);
     assert.equal(writes[0].headers.get("If-Match"), create ? null : metadata.eTag);
+    if (byName) {
+      assert.ok(!account.grant.rights.some(right => right.id.endsWith(".children.list")));
+      assert.ok(!calls.some(req => /children|search/.test(req.url)));
+      const lookups = calls.filter(req => new URL(req.url).pathname === "/v1.0/drives/" + driveId + "/root:/" + name);
+      assert.equal(lookups.length, create ? 0 : 1);
+    }
     assert.deepEqual(calls.slice(-4).map(req => req.method), ["PUT", "GET", "GET", "GET"]);
     assert.ok(calls.at(-2).url.endsWith("/contentStream"));
     const count = calls.length;
