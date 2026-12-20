@@ -29,7 +29,11 @@ export class M365Broker extends DurableObject<Env> {
       name: serverInfo.title, startSummary: serverInfo.description,
       audience, baseScopes, renderChoices, choiceAssets,
       rights: runtime.enabled ? [...rights, programRight] : rights,
-      profile: signInProfile, approval: changes.approval,
+      profile: signInProfile,
+      approval: {
+        ...changes.approval,
+        acceptedSummary: "Microsoft accepted the message for sending. Delivery is unconfirmed.",
+      },
       expire(now) {
         pages.expire(now);
         mail.expire(now);
