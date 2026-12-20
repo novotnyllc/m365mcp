@@ -398,6 +398,19 @@ test("web part titles and positions preserve page order and do not expose HTML o
   for (const partId of [cell.id, vertical.id, article.id, web, "1"]) {
     await denied("pages.position", { ...page, partId });
   }
-  respond(text);
-  await assert.rejects(reader.read(grant, "sharepoint.pages.part", selected), { code: "provider_error" });
+  const standardPart = { ...image, "@odata.type": "#microsoft.graph.standardWebPart" };
+  const textPart = { ...text, "@odata.type": "#microsoft.graph.textWebPart" };
+  respond({ value: standardPart });
+  assert.deepEqual((await reader.read(grant, "sharepoint.pages.part", selected)).items, [result]);
+  respond({ value: textPart });
+  assert.deepEqual((await reader.read(grant, "sharepoint.pages.part", { ...page, partId: parts.items[0]?.id })).items,
+    [{ id: parts.items[0]?.id }]);
+  for (const invalid of [text, { value: textPart }, { value: [standardPart] }, { value: image },
+    { value: { ...standardPart, value: textPart } }, { id: web, value: standardPart },
+    { value: { ...standardPart, "@odata.type": "#microsoft.graph.sitePage" } }]) {
+    respond(invalid);
+    await assert.rejects(reader.read(grant, "sharepoint.pages.part", selected), { code: "provider_error" });
+  }
+  respond({ value: { ...standardPart, ...placement } });
+  await assert.rejects(reader.read(grant, "sharepoint.pages.position", selected), { code: "provider_error" });
 });

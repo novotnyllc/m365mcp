@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GraphError, object } from "./mail.ts";
 import type { ReadSpec } from "./contracts.ts";
 
 export const siteQuery = z.string().min(2).max(80)
@@ -17,7 +18,28 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw new Error("Invalid site read contract");
 }
 
+// webpart-get promises a single object but both examples wrap that object
+// in value. Reject ambiguous or nested envelopes before the normal projection.
+export function pagePart(row: unknown, expected: unknown) {
+  if (!object(row) || !Object.hasOwn(row, "value")) return row;
+  const part = row.value;
+  if (Object.keys(row).length !== 1 || !object(part) || Object.hasOwn(part, "value") ||
+    typeof expected !== "string" || part.id !== expected ||
+    (part["@odata.type"] !== "#microsoft.graph.textWebPart" && part["@odata.type"] !== "#microsoft.graph.standardWebPart")) {
+    throw new GraphError("provider_error");
+  }
+  return part;
+}
+
 export function sitePolicy(spec: ReadSpec, bound: Set<string>) {
+  if (spec.op === "sharepoint.pages.part") {
+    check(spec.method === "GET" && spec.version === "v1.0" && spec.scope === "Sites.Read.All" &&
+      spec.paging === "single" && spec.documentation === "webpart-get" &&
+      spec.operationId === "v1.0:api/webpart-get.md#GET /sites/{}/pages/{}/microsoft.graph.sitePage/webParts/{}" &&
+      spec.path === "/sites/{site-id}/pages/{page-id}/microsoft.graph.sitePage/webParts/{webpart-id}" &&
+      spec.ids?.["webpart-id"] === "partId" && spec.args?.partId === "guid" && spec.fields.id === "guid" &&
+      spec.consumes?.partId?.kind === "sharepoint.pages.parts" && !spec.produces);
+  }
   // A search result only authorizes checking the full site identity again.
   if (Object.values(spec.consumes ?? {}).some(rule => rule.from.includes(search))) {
     check(spec.method === "GET" && spec.version === "v1.0" && spec.scope === "Sites.Read.All" && spec.op === getSite &&
