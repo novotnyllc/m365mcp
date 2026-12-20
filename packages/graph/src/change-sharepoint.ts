@@ -49,9 +49,15 @@ const titleColumn = z.object({
   text: z.object({ allowMultipleLines: z.literal(false), appendChangesToExistingText: z.literal(false),
     maxLength: z.int().min(1).max(255) }),
 });
-const itemMetadata = z.object({
-  id: identifiers.listItemId, eTag: tag, sharepointIds: location.extend({ listItemId: identifiers.listItemId }),
-  fields: z.object({ Title: visible.nullable() }),
+const itemIdentity = z.object({
+  id: identifiers.listItemId, sharepointIds: location.extend({ listItemId: identifiers.listItemId }),
+});
+const itemMetadata = itemIdentity.extend({ eTag: tag, fields: z.object({ Title: visible.nullable() }) });
+const createdItem = itemIdentity.extend({
+  fields: z.looseObject({ Title: title, id: identifiers.listItemId.optional() }),
+  parentReference: z.object({ siteId: identifiers.siteId.optional(), sharepointIds: location.optional() }).optional(),
+  "@odata.type": z.literal("#microsoft.graph.listItem").optional(),
+  value: z.never().optional(), deleted: z.null().optional(), "@removed": z.never().optional(),
 });
 
 function request(url: URL, bearer: string, controller: AbortController, update?: { tag?: string; body: string; method: "POST" | "PATCH" }) {
@@ -145,7 +151,9 @@ function build(action: SharePointChangeSpec["sharepointAction"]) {
     const { title: next, ...refs } = parsed.data;
     const payload = create ? { fields: { Title: next } } : { Title: next };
     let prepared = false;
-    let state: { snapshot: string; url: URL; tag?: string; recheck(): void } | undefined;
+    let state: {
+      snapshot: string; url: URL; tag?: string; recheck(): void; verifyCreated(result: Record<string, unknown>): void;
+    } | undefined;
 
     async function review(): Promise<EffectReview> {
       authorize();
@@ -164,6 +172,19 @@ function build(action: SharePointChangeSpec["sharepointAction"]) {
       function verifyLocation(ids: z.infer<typeof location>) {
         check(ids.tenantId.toLowerCase() === tenant && ids.siteId.toLowerCase() === collection &&
           ids.webId.toLowerCase() === web && ids.listId.toLowerCase() === listId.toLowerCase());
+      }
+      // SharePoint assigns the ID. Confirm the same item in both identity
+      // fields, then bind its title and location to the reviewed destination.
+      function verifyCreated(result: Record<string, unknown>) {
+        check(!Object.keys(result).some(key => key.endsWith("@odata.nextLink") || key.endsWith("@odata.deltaLink")));
+        const receipt = createdItem.safeParse(result);
+        check(receipt.success);
+        const { id, fields, sharepointIds, parentReference } = receipt.data;
+        check(id === sharepointIds.listItemId && (fields.id === undefined || fields.id === id) && fields.Title === next &&
+          Object.keys(fields).filter(key => key.toLowerCase() === "title").length === 1);
+        verifyLocation(sharepointIds);
+        if (parentReference?.siteId !== undefined) check(parentReference.siteId.toLowerCase() === siteId.toLowerCase());
+        if (parentReference?.sharepointIds) verifyLocation(parentReference.sharepointIds);
       }
       const list = "https://graph.microsoft.com/v1.0/sites/" + encodeURIComponent(siteId) + "/lists/" + listId;
       async function inspect(url: URL, pre: typeof listCheck) {
@@ -226,7 +247,7 @@ function build(action: SharePointChangeSpec["sharepointAction"]) {
         preconditions: { ids: resource.data, column: column.data,
           ...(!create && { current: { Title: currentTitle }, tag: eTag }), payload, operationId, version: common.version },
       };
-      state = { snapshot: JSON.stringify(review), url: new URL(url), tag: eTag, recheck };
+      state = { snapshot: JSON.stringify(review), url: new URL(url), tag: eTag, recheck, verifyCreated };
       return structuredClone(review);
     }
 
@@ -246,8 +267,9 @@ function build(action: SharePointChangeSpec["sharepointAction"]) {
           const status = create ? 201 : 200;
           if (response.status === status) {
             const result = await graphObject(response, status);
-            if (!Object.hasOwn(result, "@odata.nextLink") &&
-              (create ? identifiers.listItemId.safeParse(result.id).success : result.Title === next)) return { status: "Completed" };
+            if (create) step.verifyCreated(result);
+            else check(!Object.hasOwn(result, "@odata.nextLink") && result.Title === next);
+            return { status: "Completed" };
           } else {
             void response.body?.cancel().catch(() => {});
             if (!response.redirected) {
