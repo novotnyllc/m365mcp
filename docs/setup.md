@@ -19,7 +19,7 @@ The examples use an illustrative staging name and hostname. A staging installati
 ```sh
 setup_m365() {
   node scripts/setup-entra.ts --subscription "$SUBSCRIPTION" --tenant "$TENANT" --operator "$OPERATOR_OID" \
-    --name "Productivity Connector (Staging)" --origin "https://connector-staging.example" "$@"
+    --name "M365 Connector (Staging)" --origin "https://connector-staging.example" "$@"
 }
 ```
 

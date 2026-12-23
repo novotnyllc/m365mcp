@@ -1,4 +1,4 @@
-# Productivity Connector for Microsoft 365
+# M365 Connector
 
 Connect an MCP client to Microsoft Graph through a Cloudflare Worker. At sign-in, each person chooses from the delegated scopes their organization allows. All scopes start off. The Worker keeps Microsoft tokens out of the model and uses Cloudflare OIDC to authenticate to Entra.
 
