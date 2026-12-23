@@ -1,11 +1,9 @@
-import { clientName as codex, checkName, type ClientName } from './clients.ts';
-
 export function localeFor(language?: string | null) {
   const primary = language?.split(/[-,;]/)[0]?.trim().toLowerCase();
   return primary === 'es' || primary === 'ja' ? primary : 'en';
 }
 
-const en = (clientName: ClientName) => ({
+const en = (clientName: string) => ({
   appearance: 'Appearance',
   system: 'System',
   light: 'Light',
@@ -29,6 +27,8 @@ const en = (clientName: ClientName) => ({
   instructions: 'Return to the operator who requested consent. Verify the application permissions in Microsoft Entra. This page cannot confirm consent.',
   unavailable: 'Request unavailable',
   invalid: 'This request is no longer valid',
+  unsupported: 'We couldn’t verify this app',
+  unsupportedHelp: 'The app that sent you here didn’t provide valid connection details. Try again, then contact the app’s developer.',
   outage: 'The service is unavailable',
   invalidHelp: 'The request may have expired, been used already or no longer match your account.',
   outageHelp: 'We couldn’t verify the result. Close this window and return to your client.',
@@ -39,7 +39,7 @@ const en = (clientName: ClientName) => ({
 
 export type Messages = ReturnType<typeof en>;
 
-const es = (clientName: ClientName): Messages => ({
+const es = (clientName: string): Messages => ({
   appearance: 'Apariencia',
   system: 'Sistema',
   light: 'Claro',
@@ -63,6 +63,8 @@ const es = (clientName: ClientName): Messages => ({
   instructions: 'Vuelve a contactar con quien solicitó el consentimiento. Verifica los permisos de la aplicación en Microsoft Entra. Esta página no puede confirmar el consentimiento.',
   unavailable: 'Solicitud no disponible',
   invalid: 'Esta solicitud ya no es válida',
+  unsupported: 'No pudimos verificar esta aplicación',
+  unsupportedHelp: 'La aplicación que te envió aquí no proporcionó datos de conexión válidos. Inténtalo de nuevo y, si persiste, contacta con su desarrollador.',
   outage: 'El servicio no está disponible',
   invalidHelp: 'La solicitud puede haber caducado, haberse usado ya o no corresponder a tu cuenta.',
   outageHelp: 'No pudimos verificar el resultado. Cierra esta ventana y vuelve a tu cliente.',
@@ -71,7 +73,7 @@ const es = (clientName: ClientName): Messages => ({
   recovery: 'Vuelve a empezar en tu cliente.',
 });
 
-const ja = (clientName: ClientName): Messages => ({
+const ja = (clientName: string): Messages => ({
   appearance: '外観',
   system: 'システム',
   light: 'ライト',
@@ -95,6 +97,8 @@ const ja = (clientName: ClientName): Messages => ({
   instructions: '同意を依頼した担当者に連絡し、Microsoft Entra でアプリの権限を確認してください。このページでは同意の有無を確認できません。',
   unavailable: '要求を処理できません',
   invalid: 'この要求は無効です',
+  unsupported: 'このアプリを確認できません',
+  unsupportedHelp: '要求元のアプリから有効な接続情報を取得できませんでした。もう一度試し、解決しない場合はアプリの開発元に連絡してください。',
   outage: 'サービスを利用できません',
   invalidHelp: '要求が期限切れ、使用済み、またはアカウントと一致しない可能性があります。',
   outageHelp: '結果を確認できませんでした。このウィンドウを閉じてクライアントに戻ってください。',
@@ -103,9 +107,6 @@ const ja = (clientName: ClientName): Messages => ({
   recovery: 'クライアントからやり直してください。',
 });
 
-function copy(name: ClientName) {
-  return { en: en(name), es: es(name), ja: ja(name) };
-}
-
-const catalogs = { [codex]: copy(codex), [checkName]: copy(checkName) };
-export const messages = (language?: string | null, name: ClientName = codex) => catalogs[name][localeFor(language)];
+const catalogs = { en, es, ja };
+// Stages without a client never show these client sentences.
+export const messages = (language?: string | null, name = '') => catalogs[localeFor(language)](name);

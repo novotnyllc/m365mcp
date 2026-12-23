@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { digest, opaque } from '../src/clients.ts';
 
+export const client = 'https://chatgpt.com/oauth/codex/client.json';
 const login = 'https://login.microsoftonline.com';
 const signing = await generateKeyPair('RS256');
 const worker = await generateKeyPair('RS256');
@@ -24,6 +25,9 @@ export function provider(t, { tid, oid, clientId, name = 'Sample' }) {
         }).setJti(crypto.randomUUID()).setProtectedHeader({ alg: 'RS256', kid: 'worker' }).sign(worker.privateKey);
       },
     },
+    documents: { [client]: {
+      client_id: client, client_name: 'Codex', redirect_uris: ['http://127.0.0.1/callback', 'http://localhost/callback'],
+    } },
     fields: {},
     overrides: {},
     calls: [],
@@ -42,6 +46,8 @@ export function provider(t, { tid, oid, clientId, name = 'Sample' }) {
     },
     async fetch(request) {
       const url = new URL(request.url);
+      const document = fixture.documents[request.url];
+      if (document) return document instanceof Function ? document() : Response.json(document);
       assert.equal(url.origin, login);
       if (url.pathname.endsWith('/discovery/v2.0/keys')) return Response.json({ keys: [jwk] });
       assert.ok(url.pathname.endsWith('/oauth2/v2.0/token'));

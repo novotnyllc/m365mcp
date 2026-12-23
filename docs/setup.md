@@ -101,4 +101,4 @@ For a read-only tenant, first remove any previous write and send grants for this
 
 ## Operator connection check
 
-The broker pins a second client named **Connection check** for testing the sign-in and token path without a host application. Its identifier is the issuer origin followed by `/clients/connection-check.json`, and its connections end 2 hours after sign-in. Check only the scopes needed for the test, inspect the effective scopes, keep its credentials in memory and revoke the connection when finished. Continue a sign-in only when you started it yourself.
+The broker includes a client named **Connection check** for testing the sign-in and token path without a host application. Its identifier is the issuer origin followed by `/clients/connection-check.json`, and its connections end 2 hours after sign-in. Check only the scopes needed for the test, inspect the effective scopes, keep its credentials in memory and revoke the connection when finished. Continue a sign-in only when you started it yourself.

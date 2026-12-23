@@ -1,4 +1,4 @@
-import { checkPath, client, Denied, digest, opaque, pinnedName, requireValid, type Authorization, type ClientName } from './clients.ts';
+import { checkPath, Denied, digest, opaque, requireValid, type Authorization } from './clients.ts';
 import { graphAudience, hasWorkerPins, InteractionRequired, renew, type Credential, type EntraConfig, type Identity } from './entra.ts';
 import { Signals } from './signals.ts';
 import { policy, subject, Vault, workloadScope, type BrokerEnv, type Policy, type RecordBinding } from './state.ts';
@@ -25,7 +25,7 @@ export type BrokerOptions = {
   describeChoice?(scope: Scope, language: string | null): Pick<Scope, 'label' | 'description'>;
   choiceAssets?: { css: string; js: string };
   renderChoices?(identity: Identity, scopes: readonly Scope[], context: {
-    clientName: ClientName; language: string | null;
+    clientName: string; language: string | null;
   }): string;
 };
 
@@ -51,10 +51,8 @@ const day = 86_400_000;
 const checkLifetime = 2 * 60 * 60_000;
 export const browserLifetime = 600_000;
 
-// Preserve existing Codex digests, including spent-token and code replay evidence.
-// Other pins have a separate namespace even if an older worker is restored.
 function boundDigest(clientId: string, value: string) {
-  return clientId === client ? digest(value) : 'v2:' + digest(JSON.stringify([clientId, value]));
+  return digest(JSON.stringify([clientId, value]));
 }
 
 function stamp({ clientId, lineage, generation }: Stamp): Stamp {
@@ -101,7 +99,7 @@ export class Authority {
     // Previous Graph grants and unfinished forms predate disclosure of prior consent.
     this.#format = options.audience === graphAudience ? 'graph-v2' : 'scope-v1';
     const flow = this.#format === 'scope-v1' ? 'connect' : this.#format;
-    this.version = 'scope-v1:' + digest(JSON.stringify([flow, this.policy, ids, env.ISSUER + checkPath]));
+    this.version = 'client-v1:' + digest(JSON.stringify([flow, this.policy, ids, env.ISSUER + checkPath]));
     this.vault = new Vault(storage, env, options.audience, this.signals);
     this.vault.reconcile(this.policy, this.version, id => this.#reconcile(id));
   }
@@ -126,7 +124,7 @@ export class Authority {
   }
 
   #allowed(family: Family) {
-    if (family.format !== this.#format || !pinnedName(family.clientId, this.issuer)) return false;
+    if (family.format !== this.#format || typeof family.clientId !== 'string') return false;
     const { tid, oid } = family.identity;
     const tenant = this.policy.tenants[tid];
     const { scopes } = family.credential;
@@ -149,7 +147,7 @@ export class Authority {
   #current(expected: Stamp) {
     this.vault.checkPolicy(this.version);
     const family = this.vault.read<Family>('family', expected.lineage);
-    this.signals.check(family && pinnedName(family.clientId, this.issuer) &&
+    this.signals.check(family &&
       family.clientId === expected.clientId && family.generation === expected.generation &&
       family.policy === this.version && family.absolute > Date.now() && this.#allowed(family), 'stale');
     return family;
@@ -166,7 +164,6 @@ export class Authority {
   #checkConsent(offer: Offer, credential: Credential) {
     this.vault.checkPolicy(this.version);
     this.signals.check(offer.expires > Date.now() && offer.policy === this.version, 'stale');
-    requireValid(pinnedName(offer.auth.clientId, this.issuer));
     const scopes = this.selection(offer.identity, offer.selected);
     requireValid(credential.expiresAt > Date.now() && scopes.length &&
       (this.#format === 'graph-v2' || scopes.length === credential.scopes.length) &&
@@ -196,7 +193,7 @@ export class Authority {
     const access_token = opaque();
     const refresh_token = opaque();
     this.#save(family);
-    const accessId = boundDigest(family.clientId, access_token);
+    const accessId = digest(access_token);
     const refreshId = boundDigest(family.clientId, refresh_token);
     this.vault.recordToken('access', accessId, family, accessExpiry);
     this.vault.recordToken('refresh', refreshId, family, family.expires);
@@ -229,7 +226,7 @@ export class Authority {
         clientId, lineage: offer.lineage, generation: 1,
         format: this.#format, selected: offer.selected, policy: this.version,
         subject: subject(offer.identity), identity: offer.identity, credential: offer.credential,
-        absolute: Date.now() + (clientId === client ? 90 * day : checkLifetime), expires: 0,
+        absolute: Date.now() + (clientId === this.issuer + checkPath ? checkLifetime : 90 * day), expires: 0,
       };
       this.vault.recordToken('redeemed', proof, family, family.absolute);
       return this.#tokens(family);
@@ -305,18 +302,17 @@ export class Authority {
 
   revoke(clientId: string, raw: string) {
     this.vault.storage.transactionSync(() => {
-      const token = this.vault.token(boundDigest(clientId, raw));
-      if (token && token.kind !== 'redeemed') this.vault.retireGeneration(token);
+      const token = this.vault.token(boundDigest(clientId, raw)) ?? this.vault.token(digest(raw));
+      if (!token || token.kind === 'redeemed') return;
+      if (this.vault.read<Family>('family', token.lineage)?.clientId === clientId) this.vault.retireGeneration(token);
     });
   }
 
   authenticate(access: string): Grant {
-    // MCP sends only a bearer. Resolve its pin from server-side records,
+    // MCP sends only a bearer. Resolve its client from server-side records,
     // never from headers, clientInfo, user input or the identity provider.
-    const legacy = digest(access);
-    const id = this.vault.token(legacy) ? legacy : boundDigest(this.issuer + checkPath, access);
+    const id = digest(access);
     const family = this.#fromToken(id, 'access');
-    requireValid(boundDigest(family.clientId, access) === id);
     const live = () => {
       const current = this.#current(family);
       const token = this.vault.token(id);

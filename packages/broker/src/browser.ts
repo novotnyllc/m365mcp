@@ -1,6 +1,6 @@
 import { messages, type Messages } from './messages.ts';
 import { escape, screen } from './screen.ts';
-import { authorization, checkName, pinnedName, type ClientName, digest, form, opaque, parameters, required,
+import { authorization, checkPath, digest, form, opaque, parameters, required,
   requireValid, type Authorization } from './clients.ts';
 import { authorizeUrl, redeem, type Identity, type Leg } from './entra.ts';
 import { Authority, browserLifetime, type Scope } from './grants.ts';
@@ -23,7 +23,7 @@ function picker(choices: readonly Scope[], text: Messages) {
     <span><strong>${escape(r.label)}</strong><span>${escape(r.description)}</span>
     <code>${escape(r.id)}</code></span></label></li>`);
   return options.length
-    ? `<p>${text.choiceHelp}</p><ul class="options">${options.join('')}</ul>`
+    ? `<p>${escape(text.choiceHelp)}</p><ul class="options">${options.join('')}</ul>`
     : `<p>${text.empty}</p>`;
 }
 
@@ -41,7 +41,7 @@ export class Browser {
   readonly authority: Authority;
   readonly request: Request;
   readonly language: string | null;
-  #name?: ClientName;
+  #name?: string;
   readonly url: URL;
   release?: () => void;
   expiredCallbackCookie?: string;
@@ -51,11 +51,6 @@ export class Browser {
     this.request = request;
     this.url = url;
     this.language = request.headers.get('Accept-Language');
-  }
-
-  #identify(clientId: string) {
-    this.#name = pinnedName(clientId, this.authority.issuer);
-    requireValid(this.#name);
   }
 
   get #clientName() {
@@ -95,15 +90,16 @@ export class Browser {
       requireValid(item.policy === this.authority.version && item.cookieHash === digest(secret) &&
         callback === (item.stage === 'identity' || item.stage === 'delegated'));
     });
-    this.#identify(page.auth.clientId);
+    this.#name = page.auth.clientName;
+    requireValid(this.#name);
     return page;
   }
 
-  start() {
-    const { issuer } = this.authority;
-    requireValid(this.request.method === 'GET');
-    const auth = authorization(this.url.searchParams, issuer);
-    this.#identify(auth.clientId);
+  async start() {
+    requireValid(this.request.method === 'GET', 'client_request');
+    const { vault, issuer } = this.authority;
+    vault.admit(true);
+    const auth = await authorization(this.url.searchParams, issuer, id => vault.client(id, issuer));
     return this.#login({ stage: 'identity', auth, expires: Date.now() + browserLifetime });
   }
 
@@ -128,10 +124,11 @@ export class Browser {
   }
 
   #finish(auth: Authorization, code?: string) {
-    const params = new URLSearchParams({ state: auth.state, iss: this.authority.issuer });
+    const params = new URLSearchParams({ iss: this.authority.issuer });
+    if (auth.state !== undefined) params.set('state', auth.state);
     if (code) params.set('code', code);
     else params.set('error', 'access_denied');
-    return redirect(auth.redirect + '?' + params);
+    return redirect(auth.redirect + (auth.redirect.includes('?') ? '&' : '?') + params);
   }
 
   #choices(auth: Authorization, identity: Identity, expires: number, empty = false) {
@@ -143,8 +140,8 @@ export class Browser {
     const content = html === undefined ? picker(this.#describe(choices), this.text)
       : `<div class="picker">${html}</div>`;
     const text = this.text;
-    const warning = this.#clientName === checkName
-      ? `<p class="warning">${text.checkWarning}</p>` : `<p>${text.own}</p>`;
+    const warning = auth.clientId === this.authority.issuer + checkPath
+      ? `<p class="warning">${text.checkWarning}</p>` : `<p>${escape(text.own)}</p>`;
     const details = `<details><summary>${text.details}</summary><dl>
       <dt>${text.client}</dt><dd><bdi>${escape(auth.clientId)}</bdi></dd>
       <dt>${text.service}</dt><dd>${escape(this.authority.options.audience)}</dd>

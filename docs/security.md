@@ -14,7 +14,7 @@ The MCP client, its model, other users and all content returned by Graph are unt
 
 | Control | Behavior |
 | --- | --- |
-| Clients | Two fixed client identifiers with S256 PKCE and exact loopback redirects. No dynamic registration |
+| Clients | Any client with valid published metadata or its own registration. S256 PKCE and a return address the client declared. Metadata reads are HTTPS only, follow no redirects and have size, time and concurrency limits |
 | Identity | Signed ID token checks, enrolled tenant, invited member. Guests are refused |
 | Scopes | Selected scope names are requested explicitly. A token must contain every requested scope, and every Graph scope in it must be in the tenant's list |
 | Isolation | Each credential maps to one connection and one account. Tools accept no account selector |
@@ -32,7 +32,7 @@ These follow from the design. Plan for them.
 - **No narrowing of scopes.** A scope allows everything Microsoft says it allows. `Files.ReadWrite` includes editing and deleting files, and `.All` scopes span the organization.
 - **No filtering of content.** Graph responses go to the client and its model as returned. Mail, documents and chat messages can carry instructions aimed at the model. A model that follows them can use every scope the connection holds.
 - **No record of requests.** The connector stores no request history. Use Microsoft 365 audit logs.
-- **No proof of who started a sign-in.** Client identifiers are public names. A user who approves a sign-in they did not start gives that process the scopes Microsoft returns.
+- **No proof of who started a sign-in.** Client identifiers are public names. Anyone can register a client under any name. A user who approves a sign-in they did not start gives that client the scopes Microsoft returns. Check the host beside the name.
 
 ## Recommendations
 

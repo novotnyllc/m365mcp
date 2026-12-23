@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { client, digest, opaque } from '../src/clients.ts';
+import { digest, opaque } from '../src/clients.ts';
 import { Broker } from '../src/oauth.ts';
-import { provider } from './provider.mjs';
+import { client, provider } from './provider.mjs';
 import { storage } from './storage.mjs';
 
 export const issuer = 'https://resource.example';

@@ -136,7 +136,7 @@ test("workerd orders standalone SQLite grants and dispatches through the private
       },
       async outboundService(request) {
         const response = await microsoft.fetch(request);
-        return new Response(await response.text(), { status: response.status });
+        return new Response(await response.text(), { status: response.status, headers: { "Content-Type": "application/json" } });
       },
     }, issuerWorker("oidc", () => microsoft.assertion.getToken()), issuerWorker("proof", () => {
       issued++;

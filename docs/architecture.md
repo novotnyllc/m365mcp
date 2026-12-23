@@ -95,18 +95,18 @@ The connector adds no per-operation rules and no approval step for writes. The M
 
 ## Clients
 
-The broker accepts exactly two client identifiers, fixed in the [broker source](../packages/broker/src/clients.ts). A client cannot register itself, and the broker fetches no client metadata named by a caller.
+Any MCP client can connect. The broker keeps no list of accepted clients. A client identifies itself in one of two standard ways.
 
-| Property | Codex | Connection check |
-| --- | --- | --- |
-| Identifier | `https://chatgpt.com/oauth/codex/client.json` | The issuer origin followed by `/clients/connection-check.json` |
-| Use | Ordinary connections | A short operator check of the sign-in and token path |
-| Loopback redirect | `127.0.0.1` or `localhost` with a port | `127.0.0.1` with a port |
-| Longest connection life | 90 days, and 30 days without use | 2 hours from the code exchange |
+| Method | How it works |
+| --- | --- |
+| [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/) | The identifier is an HTTPS URL. The broker reads the document there for each sign-in. It must name itself and list the return address |
+| [Dynamic registration](https://www.rfc-editor.org/rfc/rfc7591) | The client posts its name and return addresses to `/register`. The identifier it receives contains the encrypted registration, so nothing is stored |
 
-Both use S256 PKCE, an exact redirect match, a code valid for at most 60 seconds, access tokens of at most 15 minutes and a rotating refresh token. Credentials are bound to the client that obtained them.
+A return address must match exactly. A loopback address may use a different port because native apps choose one when they start. Plain HTTP is accepted only for loopback. Browser-based clients can call the metadata, registration, token and MCP endpoints from any origin. Those endpoints never read cookies.
 
-A client identifier is a public, self-declared name. Matching one authenticates nothing. Access comes from the invited user signing in and confirming scopes on a page that names the client.
+Connections last up to 90 days, and 30 days without use. The operator's [Connection check](setup.md#operator-connection-check) ends 2 hours after the code exchange. Every client uses S256 PKCE, a code valid for at most 60 seconds, access tokens of at most 15 minutes and a rotating refresh token. Credentials are bound to the client that obtained them.
+
+A client identifier is a public, self-declared name. Matching one authenticates nothing. Access comes from the invited user signing in and confirming scopes on a page that names the client. The page shows the host of the metadata document, or of the return address for a registered client, beside the self-declared name.
 
 ## Discovery metadata
 

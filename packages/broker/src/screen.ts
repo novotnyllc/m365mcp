@@ -1,4 +1,4 @@
-import { clientName as codex, checkName, opaque, requireValid, type ClientName } from './clients.ts';
+import { opaque, requireValid } from './clients.ts';
 import { localeFor, messages, type Messages } from './messages.ts';
 export { localeFor } from './messages.ts';
 import type { Identity } from './entra.ts';
@@ -200,7 +200,7 @@ const accountText = {
     missing: '組織名を取得できません', details: 'アカウントの詳細', tenant: 'テナント ID', id: 'アカウント ID' },
 };
 
-function account(identity: Identity, language?: string | null, clientName?: ClientName) {
+function account(identity: Identity, language?: string | null, clientName?: string) {
   const locale = localeFor(language);
   const text = accountText[locale];
   const { email, oid, tid } = identity;
@@ -216,11 +216,11 @@ function account(identity: Identity, language?: string | null, clientName?: Clie
       <dt>${text.tenant}</dt><dd><bdi>(${escape(tid)})</bdi></dd>
       ${email ? '' : `<dt>${text.id}</dt><dd><bdi>(${escape(oid)})</bdi></dd>`}
     </dl></details>
-    ${email ? '' : `<small class="check">${messages(language, clientName).checkAccount}</small>`}</div></div>`;
+    ${email ? '' : `<small class="check">${escape(messages(language, clientName).checkAccount)}</small>`}</div></div>`;
 }
 
 type Screen = (
-  | { stage: 'choices'; clientName: ClientName }
+  | { stage: 'choices'; clientName: string }
   | { stage: 'admin' | 'error'; clientName?: never }
 ) & {
   name: string;
@@ -238,9 +238,15 @@ function progress({ stage, language, clientName }: Screen) {
   const text = messages(language);
   if (stage === 'admin') return text.admin;
   if (stage === 'error') return text.unavailable;
-  requireValid(clientName === codex || clientName === checkName);
+  requireValid(clientName);
   return escape(clientName);
 
+}
+
+// Custom schemes have no origin, so allow the scheme itself.
+function destination(redirect: string) {
+  const { origin, protocol } = new URL(redirect);
+  return origin === 'null' ? protocol : origin;
 }
 
 export function screen(options: Screen) {
@@ -266,7 +272,7 @@ export function screen(options: Screen) {
       <button name="decision" value="cancel" formnovalidate>${text.cancel}</button>
       ${allow}</footer></form>` : ''}</main>
     ${assets?.js ? `<script nonce="${nonce}">${assets.js}</script>` : ''}</body></html>`;
-  const redirect = form?.redirect ? ' ' + new URL(form.redirect).origin : '';
+  const redirect = form?.redirect ? ' ' + destination(form.redirect) : '';
   const destinations = form ? ' https://login.microsoftonline.com' + redirect : '';
   return new Response(html, { status, headers: {
     ...browserSecurity,
