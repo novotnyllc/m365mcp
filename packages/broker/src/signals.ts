@@ -1,4 +1,4 @@
-import { requireValid } from './clients.ts';
+import { Denied } from './clients.ts';
 
 // Append only. The index identifies the fixed SQLite slots for each reason.
 const reasons = [
@@ -8,11 +8,14 @@ const reasons = [
   'guest_start', 'guest_limit', 'guest_denied', 'guest_failed',
   'backend_denied', 'backend_failure',
   'client', 'redirect', 'client_request',
+  'consent', 'cookie', 'spent', 'no_bearer',
 ] as const;
 export type Reason = NonNullable<typeof reasons[number]>;
 const day = 86_400_000;
 const keep = 7;
 const limit = 1024;
+const attempts = 500;
+const steps = ['/authorize', '/oauth/callback', '/oauth/consent', '/register', '/token', '/revoke', '/mcp'];
 
 // One installation, no per-request context. Counting in memory lets a failed
 // authority transaction roll back without erasing the observation or writing
@@ -28,6 +31,8 @@ export class Signals {
     try {
       storage.sql.exec(`CREATE TABLE IF NOT EXISTS broker_signals(
         slot INTEGER PRIMARY KEY, utc_day INTEGER, reason TEXT, total INTEGER)`);
+      storage.sql.exec(`CREATE TABLE IF NOT EXISTS broker_attempts(
+        id INTEGER PRIMARY KEY, at INTEGER, step TEXT, status INTEGER, reason TEXT)`);
       this.#prune();
     } catch {
       // Counter availability never gates authorization.
@@ -46,13 +51,33 @@ export class Signals {
   }
 
   check(condition: unknown, reason: Reason): asserts condition {
-    if (!condition) this.count(reason);
-    requireValid(condition);
+    if (condition) return;
+    this.count(reason);
+    throw new Denied(reason, true);
+  }
+
+  // A short timeline of sign-in steps with no client, account or token data.
+  // Successful tool calls are left out. The caps bound writes from anonymous traffic.
+  attempt(step: string, status: number, reason?: Reason) {
+    if (!steps.includes(step) || (step === '/mcp' && status < 400)) return;
+    const now = Date.now();
+    try {
+      const { recent } = this.#storage.sql.exec<{ recent: number }>(
+        'SELECT count(*) AS recent FROM broker_attempts WHERE at>?', now - 60_000).one();
+      if (recent >= 120) return;
+      this.#storage.sql.exec('INSERT INTO broker_attempts(at,step,status,reason) VALUES (?,?,?,?)', now, step, status, reason ?? null);
+      this.#storage.sql.exec('DELETE FROM broker_attempts WHERE id<=(SELECT max(id) FROM broker_attempts)-?', attempts);
+      // Never wait here. The response already passed its final grant check.
+      this.#wake((Math.floor(now / day) + keep) * day).catch(() => {});
+    } catch {
+      // Diagnostics never affect the response.
+    }
   }
 
   #prune() {
     const cutoff = Math.floor(Date.now() / day) - keep;
     this.#storage.sql.exec('DELETE FROM broker_signals WHERE utc_day<=?', cutoff);
+    this.#storage.sql.exec('DELETE FROM broker_attempts WHERE at<=?', (cutoff + 1) * day);
   }
 
   async #wake(expiry: number) {
@@ -67,7 +92,7 @@ export class Signals {
     try {
       this.#prune();
       const { first } = this.#storage.sql.exec<{ first: number | null }>(
-        'SELECT min(utc_day) AS first FROM broker_signals').one();
+        'SELECT min(utc_day) AS first FROM (SELECT utc_day FROM broker_signals UNION ALL SELECT at/? FROM broker_attempts)', day).one();
       if (first !== null) await this.#wake((first + keep) * day);
     } catch {
       // Expired slots are also filtered at inspection and pruned on activation.

@@ -31,7 +31,7 @@ These follow from the design. Plan for them.
 - **No cap from the user's selection.** Microsoft can return [previously granted permissions](https://learn.microsoft.com/en-us/entra/architecture/authorize-applications-resources-workloads) beyond the scopes selected, including write and send scopes. The connection can use all of them. Only the tenant's configured list limits a connection.
 - **No narrowing of scopes.** A scope allows everything Microsoft says it allows. `Files.ReadWrite` includes editing and deleting files, and `.All` scopes span the organization.
 - **No filtering of content.** Graph responses go to the client and its model as returned. Mail, documents and chat messages can carry instructions aimed at the model. A model that follows them can use every scope the connection holds.
-- **No record of requests.** The connector stores no request history. Use Microsoft 365 audit logs.
+- **No record of requests.** The connector stores no history of Graph requests. It keeps a short timeline of sign-in steps without client or account details. Use Microsoft 365 audit logs.
 - **No proof of who started a sign-in.** Client identifiers are public names. Anyone can register a client under any name. A user who approves a sign-in they did not start gives that client the scopes Microsoft returns. Check the host beside the name.
 
 ## Recommendations

@@ -15,7 +15,8 @@ async function document(response, stage) {
   assert.doesNotMatch(html, /Scope Ferry|<script[^>]* src=|<img |onclick=/);
   assert.doesNotMatch(html, /MS-SymbolLockup|Sign in with Microsoft/);
   const csp = response.headers.get('Content-Security-Policy');
-  assert.match(csp, /default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'/);
+  assert.match(csp, /default-src 'none'; frame-ancestors 'none'; base-uri 'none'/);
+  assert.equal(csp.includes("form-action 'self'"), stage !== 'choices');
   assert.doesNotMatch(csp, /unsafe-|data:|\*/);
   const nonce = csp.match(/script-src 'nonce-([\w-]{43})'/)[1];
   assert.ok(csp.includes("style-src 'nonce-" + nonce + "'"));
@@ -76,7 +77,6 @@ test('One scope picker after Microsoft sign-in, no added scopes, client-bound ca
   assert.match(html, /For &lt;work&gt;/);
   assert.match(html, /data-theme="system"/);
   assert.match(html, /value="allow">Connect/);
-  assert.match(html, /openid, profile, offline_access/);
   assert.doesNotMatch(html, /checked>|value="disconnect"|name="right"|Review choices/);
   assert.equal((await f.consent(page, [], 'disconnect')).status, 400);
   const first = await f.connect();

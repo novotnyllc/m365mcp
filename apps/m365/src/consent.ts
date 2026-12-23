@@ -14,7 +14,7 @@ const copy = {
     notice: "Microsoft may also grant previously approved permissions, even if unchecked. The client can use all granted permissions, including changing data and sending messages, without a second confirmation here.",
     duration: "Access continues until you disconnect or it expires.",
     profile: "can see your results and stable account ID. Tool descriptions include your available name, email and organization.",
-    model: "and its model",
+    model: "and its model", readOnly: "Read only", everything: "Everything",
   },
   es: {
     subtitle: "Para Microsoft 365", search: "Filtrar permisos", empty: "No hay permisos que coincidan", selected: "Selección",
@@ -23,7 +23,7 @@ const copy = {
     notice: "Microsoft también puede conceder permisos aprobados anteriormente, aunque no los marques. El cliente puede usar todos los permisos concedidos, incluso para modificar datos y enviar mensajes, sin otra confirmación aquí.",
     duration: "El acceso continúa hasta que desconectes la cuenta o caduque.",
     profile: "tiene acceso a los resultados y al identificador estable de tu cuenta. Las descripciones de las herramientas incluyen tu nombre, correo y organización cuando están disponibles.",
-    model: "junto con su modelo",
+    model: "junto con su modelo", readOnly: "Solo lectura", everything: "Todo",
   },
   ja: {
     subtitle: "Microsoft 365 向け", search: "権限を絞り込む", empty: "一致する権限はありません", selected: "選択済み",
@@ -32,7 +32,7 @@ const copy = {
     notice: "チェックしていなくても、以前承認された権限が Microsoft から付与される場合があります。クライアントは、データの変更やメッセージの送信を含め、付与されたすべての権限をここで再確認せずに使用できます。",
     duration: "接続を解除するか期限が切れるまでアクセスが続きます。",
     profile: "は結果と固定のアカウント ID を確認できます。ツールの説明には、取得できた名前、メールアドレス、組織名が含まれます。",
-    model: "とそのモデル",
+    model: "とそのモデル", readOnly: "読み取りのみ", everything: "すべて",
   },
 };
 
@@ -57,10 +57,14 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, sc
           <span class="scope-info">${escape(item.text[i])}</span></span>
       </label>`;
     });
+    const modes = available.map(({ id }) => /^(read|shared)$/.test(entry(id).mode));
+    const pick = (kind: string, label: string) =>
+      `<button type="button" data-pick="${kind}" aria-pressed="false" aria-label="${title}: ${label}">${label}</button>`;
+    const picks = (modes.includes(true) && modes.includes(false) ? pick("read", text.readOnly) : "") + pick("all", text.everything);
     if (available.length === 1 && area === "account") return rows.join("");
     return `<details${areas.size === 1 ? " open" : ""}>
       <summary>${workloadIcon(area)}<strong>${title}</strong>
-        <span data-count hidden></span>${pickerChevron}</summary>
+        <span data-count hidden></span><span class="scope-picks" hidden>${picks}</span>${pickerChevron}</summary>
       ${rows.join("")}</details>`;
   });
   return `<section class="scope-picker">
@@ -72,6 +76,5 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, sc
     </div>
     <p data-empty role="status" hidden>${text.empty}</p>
     ${blocks.join("")}
-    <p data-selected hidden><strong>${text.selected}</strong> <span></span></p>
   </section>`;
 };
