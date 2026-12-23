@@ -279,7 +279,7 @@ test("no admin link for wrong tenant, app, trust, roles or nonfinal registration
 
 test("enroll client display names only with one safe directory name and leave the label out of plans", async () => {
   const d = directory();
-  const name = "M365 Connector (Stage)";
+  const name = "Connector for M365 (Stage)";
   const args = [...flags, "--name", name, "--origin", "https://broker.example.org"];
   const plan = await setup(args, d);
   assert.ok("digest" in plan);

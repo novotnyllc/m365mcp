@@ -8,7 +8,7 @@ export { choiceAssets } from "./picker.ts";
 
 const copy = {
   en: {
-    subtitle: "For Microsoft 365", search: "Filter permissions", empty: "No matching permissions", selected: "Selected",
+    subtitle: "Outlook, Teams, OneDrive and more", unofficial: "Not affiliated with Microsoft.", search: "Filter permissions", empty: "No matching permissions", selected: "Selected",
     read: "Read", shared: "Broader read", write: "Change", send: "Send",
     request: "Your selections tell the connector which permissions to request.",
     notice: "Microsoft may also grant previously approved permissions, even if unchecked. The client can use all granted permissions, including changing data and sending messages, without a second confirmation here.",
@@ -17,7 +17,7 @@ const copy = {
     model: "and its model", readOnly: "Read only", everything: "Everything",
   },
   es: {
-    subtitle: "Para Microsoft 365", search: "Filtrar permisos", empty: "No hay permisos que coincidan", selected: "Selección",
+    subtitle: "Outlook, Teams, OneDrive y más", unofficial: "Sin afiliación con Microsoft.", search: "Filtrar permisos", empty: "No hay permisos que coincidan", selected: "Selección",
     read: "Lectura", shared: "Lectura amplia", write: "Cambios", send: "Envío",
     request: "El conector solicita los permisos que marques.",
     notice: "Microsoft también puede conceder permisos aprobados anteriormente, aunque no los marques. El cliente puede usar todos los permisos concedidos, incluso para modificar datos y enviar mensajes, sin otra confirmación aquí.",
@@ -26,7 +26,7 @@ const copy = {
     model: "junto con su modelo", readOnly: "Solo lectura", everything: "Todo",
   },
   ja: {
-    subtitle: "Microsoft 365 向け", search: "権限を絞り込む", empty: "一致する権限はありません", selected: "選択済み",
+    subtitle: "Outlook、Teams、OneDrive など", unofficial: "Microsoft とは提携していません。", search: "権限を絞り込む", empty: "一致する権限はありません", selected: "選択済み",
     read: "読み取り", shared: "広範な読み取り", write: "変更", send: "送信",
     request: "コネクタはチェックした権限を要求します。",
     notice: "チェックしていなくても、以前承認された権限が Microsoft から付与される場合があります。クライアントは、データの変更やメッセージの送信を含め、付与されたすべての権限をここで再確認せずに使用できます。",
@@ -69,7 +69,7 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, sc
   });
   return `<section class="scope-picker">
     <p class="warning"><strong>${text.request}</strong> ${text.notice}</p>
-    <p class="scope-audience">${audience} ${text.duration}</p>
+    <p class="scope-audience">${audience} ${text.duration} ${text.unofficial}</p>
     <div class="scope-filter" hidden>
       <input type="search" placeholder="${text.search}" aria-label="${text.search}" autocomplete="off">
       <span role="status" aria-atomic="true">${text.selected} <b></b></span>

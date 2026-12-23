@@ -15,7 +15,7 @@ test("every delegated permission starts unchecked, including User.Read", () => {
   };
   for (const [language, warning] of Object.entries(warnings)) {
     const html = renderChoices(identity, scopes, { clientName: "Codex", language });
-    assert.ok(subtitle(language).includes("Microsoft 365"));
+    assert.ok(/Outlook.*Teams.*OneDrive/.test(subtitle(language)));
     assert.doesNotMatch(html, /<untrusted>|\schecked\b|\sdisabled\b|<script|name="right"/);
     const values = [...html.matchAll(/<input type="checkbox" name="scope" value="([^"]+)"/g)].map(m => m[1]);
     assert.deepEqual(values.sort(), [...delegatedScopes].sort());
