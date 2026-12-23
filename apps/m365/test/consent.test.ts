@@ -42,6 +42,7 @@ test("a single eligible group opens with only its permitted scopes, all unchecke
     assert.deepEqual([...html.matchAll(/name="scope" value="([^"]+)"/g)].map(m => m[1]).sort(), ["Mail.Read", "Mail.Send"]);
     assert.doesNotMatch(html, /\schecked\b|\sdisabled\b|User.Read|data-mode="write"/);
     assert.match(html, /data-mode="send"/);
+    assert.deepEqual([...html.matchAll(/data-pick="(\w+)"/g)].map(m => m[1]), ["read", "all"]);
     if (clientName === "Connection check") assert.doesNotMatch(html, /Codex|model/);
   }
 });

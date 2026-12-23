@@ -229,7 +229,7 @@ type Screen = (
   content: string;
   identity?: Identity;
   language?: string | null;
-  form?: { csrf: string; label?: string; redirect?: string };
+  form?: { csrf: string; label?: string };
   assets?: BrokerOptions['choiceAssets'];
   status?: number;
 };
@@ -241,12 +241,6 @@ function progress({ stage, language, clientName }: Screen) {
   requireValid(clientName);
   return escape(clientName);
 
-}
-
-// Custom schemes have no origin, so allow the scheme itself.
-function destination(redirect: string) {
-  const { origin, protocol } = new URL(redirect);
-  return origin === 'null' ? protocol : origin;
 }
 
 export function screen(options: Screen) {
@@ -272,12 +266,13 @@ export function screen(options: Screen) {
       <button name="decision" value="cancel" formnovalidate>${text.cancel}</button>
       ${allow}</footer></form>` : ''}</main>
     ${assets?.js ? `<script nonce="${nonce}">${assets.js}</script>` : ''}</body></html>`;
-  const redirect = form?.redirect ? ' ' + destination(form.redirect) : '';
-  const destinations = form ? ' https://login.microsoftonline.com' + redirect : '';
+  // Browsers apply form-action to every redirect after the form is sent. The return address can
+  // forward to sites this page cannot know, and a blocked hop leaves the user here with no message.
+  const policy = browserSecurity['Content-Security-Policy'].replace(form ? "; form-action 'self'" : '', '');
   return new Response(html, { status, headers: {
     ...browserSecurity,
     'Content-Type': 'text/html; charset=utf-8',
-    'Content-Security-Policy': browserSecurity['Content-Security-Policy'] + destinations +
+    'Content-Security-Policy': policy +
       `; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'`,
   } });
 }

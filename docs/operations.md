@@ -35,7 +35,9 @@ Add a new key to `BROKER_KEYS`, set it as `active` and keep the old key until st
 
 ## Monitor
 
-The Durable Object table `broker_signals` holds daily totals for each failure reason and keeps seven days. It stores no request details. For sign-ins that fail before Microsoft, `client` means the client's details could not be read or were invalid, `redirect` means the return address was not one the client declared, and `client_request` means another parameter was missing or wrong. The error page shows `unauthorized_client` for the first.
+The Durable Object table `broker_signals` holds daily totals for each failure reason and keeps seven days. It stores no request details. For sign-ins that fail before Microsoft, `client` means the client's details could not be read or were invalid, `redirect` means the return address was not one the client declared, and `client_request` means another parameter was missing or wrong. On the approval step, `spent` means the page had expired or was already submitted, `cookie` means the browser did not return its cookie and `consent` means the form itself was refused.
+
+The table `broker_attempts` holds the last 500 sign-in steps for up to seven days, with the time, path, status and reason. It also lists refused `/mcp` requests. It has no client, account or token data. Read both with `cf durable-objects export`, and delete the exported file afterwards because it also contains the encrypted connection records.
 
 The Worker template has observability off. If you enable logs, keep request paths, bodies, tokens and identifiers out of them. Watch Graph throttling responses, which arrive as status 429 with a `Retry-After` header and are passed to the client unchanged.
 

@@ -21,9 +21,8 @@ async function lifecycle(f, client_id, redirect_uri, label) {
   assert.equal(login.status, 303);
   const page = await f.broker.fetch(f.callback(login));
   assert.ok((await page.clone().text()).includes('Continue only if you started this request in ' + label + '.'));
-  const target = new URL(redirect_uri);
-  const destination = target.origin === 'null' ? target.protocol : target.origin;
-  assert.ok(page.headers.get('Content-Security-Policy').includes('https://login.microsoftonline.com ' + destination + ';'));
+  // form-action would also block redirects made by the client's own callback.
+  assert.doesNotMatch(page.headers.get('Content-Security-Policy'), /form-action/);
   const back = location(await f.broker.fetch(f.callback(await f.consent(page, ['Mail.Read']))));
   assert.ok(back.startsWith(redirect_uri + (redirect_uri.includes('?') ? '&' : '?')));
   const params = new URL(back).searchParams;
@@ -112,7 +111,7 @@ test('A published client must name itself, and every rejection has a visible rea
   assert.deepEqual(counts(f), { client: 15, redirect: 1, client_request: 1 });
   const failure = await f.broker.fetch(new Request(issuer + '/authorize?' + new URLSearchParams({ ...auth, client_id: 'my-app' }),
     { headers: { Accept: 'text/html' } }));
-  assert.match(await failure.text(), /We couldn’t verify this app[^]*unauthorized_client/);
+  assert.match(await failure.text(), /We couldn’t verify this app/);
 });
 
 test('Return addresses match as the client wrote them, with any loopback port', async t => {
@@ -153,5 +152,63 @@ test('Browser clients can use the public and bearer endpoints from any origin, b
   assert.equal((await f.consent(await f.choices(), ['Mail.Read'], 'allow', headers)).status, 400);
   await f.exchange('x', { grant_type: 'password' });
   assert.equal((await send('/token?x=1', { method: 'POST' })).status, 400);
-  assert.deepEqual(counts(f), { callback_binding: 1, client_request: 3 });
+  assert.deepEqual(counts(f), { callback_binding: 1, client_request: 3, consent: 2 });
+});
+
+test('The timeline shows where a sign-in stopped without identifying anyone', async t => {
+  const f = fixture(t);
+  const page = await f.choices();
+  assert.equal((await f.consent(page, ['Mail.Read'])).status, 303);
+  const again = await f.consent(page, ['Mail.Read'], 'allow', { Accept: 'text/html' });
+  assert.equal(again.status, 400);
+  assert.doesNotMatch(await again.text(), /invalid_request|<code>/);
+  await f.call('x'.repeat(43));
+  const rows = f.db.sql.exec('SELECT step,status,reason FROM broker_attempts ORDER BY id').toArray();
+  assert.deepEqual(rows.map(({ step, status, reason }) => [step, status, reason]), [
+    ['/authorize', 303, null], ['/oauth/callback', 200, null], ['/oauth/consent', 303, null],
+    ['/oauth/consent', 400, 'spent'], ['/mcp', 401, 'stale'],
+  ]);
+  await f.broker.fetch(new Request(issuer + '/mcp', { method: 'POST' }));
+  await f.exchange('x', { client_id: '' });
+  await f.exchange('x', { grant_type: 'password' });
+  await f.start({ admin_consent: 'False' });
+  const last = f.db.sql.exec('SELECT step,status,reason FROM broker_attempts ORDER BY id DESC LIMIT 4').toArray();
+  assert.deepEqual(last.map(({ step, status, reason }) => [step, status, reason]), [
+    ['/authorize', 303, null], ['/token', 400, 'client_request'], ['/token', 400, 'client'], ['/mcp', 401, 'no_bearer'],
+  ]);
+  for (let i = 0; i < 200; i++) {
+    if (i === 60) f.restart();
+    await f.call('x'.repeat(43));
+  }
+  assert.equal(f.db.sql.exec('SELECT * FROM broker_attempts').toArray().length, 120);
+});
+
+test('Timeline rows schedule their own removal after seven days', async t => {
+  const f = fixture(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  assert.equal((await register(f, { redirect_uris: ['https://a.example/cb'] })).status, 201);
+  const rows = () => f.db.sql.exec('SELECT * FROM broker_attempts').toArray().length;
+  assert.equal(rows(), 1);
+  await new Promise(setImmediate);
+  const alarm = await f.db.getAlarm();
+  assert.ok(alarm > now + 5 * 86_400_000 && alarm <= now + 7 * 86_400_000);
+  now = alarm;
+  await f.db.deleteAlarm();
+  await f.broker.alarm();
+  assert.equal(rows(), 0);
+  assert.equal(await f.db.getAlarm(), null);
+});
+
+test('A response never waits for timeline scheduling after its final grant check', async t => {
+  const f = fixture(t);
+  const { refresh_token } = await f.connect();
+  await new Promise(setImmediate);
+  let scheduled = false;
+  const transaction = f.db.transaction.bind(f.db);
+  f.db.transaction = async work => { await new Promise(r => setTimeout(r, 30)); scheduled = true; return transaction(work); };
+  const response = await f.refresh(refresh_token);
+  assert.equal(scheduled, false);
+  assert.equal(response.status, 200);
+  assert.equal((await f.call((await response.json()).access_token)).status, 200);
 });

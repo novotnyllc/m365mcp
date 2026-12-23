@@ -288,6 +288,8 @@ test('SF5 retirement unlinks replay markers, preserves original cutoffs and sche
     return f.db.getAlarm();
   };
   const cutoff = start + 90 * day;
+  // The sign-in timeline has its own, earlier cleanup.
+  f.db.sql.exec('DELETE FROM broker_attempts');
   assert.equal(await alarm(), cutoff);
   advance(cutoff - Date.now() - 1);
   assert.equal(await alarm(), cutoff);

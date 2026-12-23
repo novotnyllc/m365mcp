@@ -4,6 +4,7 @@ import { Browser } from './browser.ts';
 import { browserSecurity, screen, wantsHTML } from './screen.ts';
 import { binding, checkDocument, checkPath, Denied, form, metadata, parameters, registration, required, requireValid } from './clients.ts';
 import { Authority, type BrokerOptions } from './grants.ts';
+import type { Reason } from './signals.ts';
 import type { BrokerEnv } from './state.ts';
 
 export type { Identity } from './entra.ts';
@@ -52,6 +53,8 @@ function adminReturn(request: Request, params: URLSearchParams, { name, subtitle
     : new Response(messages().instructions);
 }
 
+type Outcome = { reason?: Reason };
+
 function challenge(issuer: string) {
   return new Response(null, {
     status: 401,
@@ -83,11 +86,12 @@ export class Broker {
     await this.#authority.signals.alarm();
   }
 
-  async #token(request: Request, revoking: boolean, browser: Browser) {
+  async #token(request: Request, revoking: boolean, browser: Browser, outcome: Outcome) {
     const params = await form(request);
     requireValid(!request.headers.has('Authorization'), 'client_request');
     const clientId = params.get('client_id');
     if (!clientId) {
+      outcome.reason = 'client';
       this.#authority.signals.count('client');
       return Response.json({ error: 'invalid_client' }, { status: 400 });
     }
@@ -108,6 +112,7 @@ export class Broker {
         minted = await this.#authority.refresh(clientId, required(params, 'refresh_token'));
         break;
       default:
+        outcome.reason = 'client_request';
         this.#authority.signals.count('client_request');
         return Response.json({ error: 'unsupported_grant_type' }, { status: 400 });
     }
@@ -128,11 +133,11 @@ export class Broker {
     }, { status: 201 });
   }
 
-  async #mcp(request: Request, browser: Browser) {
+  async #mcp(request: Request, browser: Browser, outcome: Outcome) {
     const { issuer, options } = this.#authority;
     const credential = /^Bearer ([\w-]{43})$/i.exec(request.headers.get('Authorization') ?? '')?.[1];
     try {
-      requireValid(credential);
+      requireValid(credential, 'no_bearer');
       const grant = this.#authority.authenticate(credential);
       browser.release = grant.recheck;
       const headers = new Headers();
@@ -142,6 +147,7 @@ export class Broker {
       }
       return await options.handle(new Request(request, { headers }), grant);
     } catch (error) {
+      if (error instanceof Denied) outcome.reason = error.reason;
       if (!browser.release && error instanceof Denied) return challenge(issuer);
       // Handler failures still pass through alarm scheduling and the final grant check.
       return failure(error, '/mcp');
@@ -149,14 +155,20 @@ export class Broker {
   }
 
   async fetch(request: Request) {
-    if (!crossOrigin.has(new URL(request.url).pathname)) return this.#route(request);
-    if (request.method !== 'OPTIONS') return allowOrigin(await this.#route(request));
+    const { pathname: path, searchParams } = new URL(request.url);
+    if (!crossOrigin.has(path) || request.method !== 'OPTIONS') {
+      const outcome: Outcome = {};
+      const response = await this.#route(request, outcome);
+      // Administrator returns are static instructions and never touch storage.
+      if (path !== '/oauth/callback' || !searchParams.has('admin_consent')) this.#authority.signals.attempt(path, response.status, outcome.reason);
+      return crossOrigin.has(path) ? allowOrigin(response) : response;
+    }
     return allowOrigin(protect(new Response(null, { status: 204, headers: {
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Authorization, *',
     } })));
   }
 
-  async #route(request: Request) {
+  async #route(request: Request, outcome: Outcome) {
     const { issuer, vault, options, signals } = this.#authority;
     const url = new URL(request.url);
     const path = url.pathname;
@@ -195,10 +207,10 @@ export class Broker {
           break;
         case '/token':
         case '/revoke':
-          response = await this.#token(request, path === '/revoke', browser);
+          response = await this.#token(request, path === '/revoke', browser, outcome);
           break;
         case '/mcp':
-          response = await this.#mcp(request, browser);
+          response = await this.#mcp(request, browser, outcome);
           break;
         default:
           return protect(new Response(null, { status: 404 }));
@@ -209,14 +221,18 @@ export class Broker {
         browser.release?.();
       } catch (error) {
         if (!(error instanceof Denied) || path !== '/mcp') throw error;
+        outcome.reason = error.reason;
         await signals.flush();
         return protect(challenge(issuer));
       }
       return protect(response, browser.expiredCallbackCookie);
     } catch (error) {
-      if (error instanceof Denied && error.reason && ['/authorize', '/token', '/register'].includes(path)) signals.count(error.reason);
+      if (error instanceof Denied) {
+        outcome.reason = error.reason;
+        if (error.reason && !error.counted && path !== '/oauth/callback') signals.count(error.reason);
+      }
       if (path === '/oauth/callback' && !url.searchParams.has('admin_consent') &&
-        !browser?.expiredCallbackCookie && error instanceof Denied) signals.count('callback_binding');
+        !browser?.expiredCallbackCookie && error instanceof Denied && !error.counted) signals.count('callback_binding');
       await signals.flush();
       if (['/authorize', '/oauth/consent', '/oauth/callback'].includes(path) && wantsHTML(request)) {
         const denied = error instanceof Denied;
@@ -226,8 +242,7 @@ export class Broker {
         return protect(screen({
           stage: 'error', name: options.name, subtitle: options.subtitle, language, status: denied ? 400 : 503,
           title: unsupported ? text.unsupported : denied ? text.invalid : text.outage,
-          content: `<p>${unsupported ? text.unsupportedHelp : denied ? text.invalidHelp : text.outageHelp}</p>${unsupported ? '' : `<p>${text.recovery}</p>`}
-            <p><code>${unsupported ? 'unauthorized_client' : denied ? 'invalid_request' : 'temporarily_unavailable'}</code></p>`,
+          content: `<p>${unsupported ? text.unsupportedHelp : denied ? text.invalidHelp : text.outageHelp}</p>${unsupported ? '' : `<p>${text.recovery}</p>`}`,
         }), browser?.expiredCallbackCookie);
       }
       return protect(failure(error, path), browser?.expiredCallbackCookie);

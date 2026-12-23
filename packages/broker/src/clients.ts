@@ -88,9 +88,11 @@ export const digest = (value: string) => createHash('sha256').update(value).dige
 
 export class Denied extends Error {
   readonly reason?: Reason;
-  constructor(reason?: Reason) {
+  readonly counted: boolean;
+  constructor(reason?: Reason, counted = false) {
     super();
     this.reason = reason;
+    this.counted = counted;
   }
 }
 export function requireValid(condition: unknown, reason?: Reason): asserts condition {

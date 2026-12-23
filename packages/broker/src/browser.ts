@@ -84,7 +84,7 @@ export class Browser {
     const prefix = cookieName(key) + '=';
     const cookies = (this.request.headers.get('Cookie') ?? '').split(/;\s*/).filter(pair => pair.startsWith(prefix));
     const secret = cookies[0]?.slice(prefix.length);
-    requireValid(cookies.length === 1 && secret);
+    requireValid(cookies.length === 1 && secret, 'cookie');
     this.authority.vault.checkPolicy(this.authority.version);
     const page = this.authority.vault.consume<Pending>('browser', digest(key), item => {
       requireValid(item.policy === this.authority.version && item.cookieHash === digest(secret) &&
@@ -142,34 +142,26 @@ export class Browser {
     const text = this.text;
     const warning = auth.clientId === this.authority.issuer + checkPath
       ? `<p class="warning">${text.checkWarning}</p>` : `<p>${escape(text.own)}</p>`;
-    const details = `<details><summary>${text.details}</summary><dl>
-      <dt>${text.client}</dt><dd><bdi>${escape(auth.clientId)}</bdi></dd>
-      <dt>${text.service}</dt><dd>${escape(this.authority.options.audience)}</dd>
-      <dt>${text.address}</dt><dd>${escape(auth.redirect)}</dd>
-      <dt>${text.scope}</dt><dd>mcp</dd>
-      <dt>${text.identityScopes}</dt><dd>openid, profile, offline_access</dd>
-    </dl></details>`;
     const alert = empty ? `<p role="alert" class="warning">${text.noneHelp}</p>` : '';
     const csrf = opaque();
     const clientName = this.#clientName;
     const nickname = this.authority.invited(identity).label?.trim();
     return this.#save({ stage: 'choices', auth, identity, expires }, csrf, screen({
       stage: 'choices', title: text.choose, name, subtitle, clientName, identity: { ...identity, nickname },
-      content: warning + alert + content + `<p>${text.offline}</p>` + details,
-      form: { csrf, label: choices.length ? text.connect : undefined, redirect: auth.redirect },
+      content: warning + alert + content,
+      form: { csrf, label: choices.length ? text.connect : undefined },
       assets: choiceAssets, language: this.language,
     }));
   }
 
   async post() {
-    requireValid(this.request.headers.get('Origin') === this.authority.issuer && !this.url.search);
+    requireValid(this.request.headers.get('Origin') === this.authority.issuer && !this.url.search, 'consent');
     const params = parameters(await form(this.request), ['csrf', 'decision', 'scope'], 'scope');
     const key = required(params, 'csrf');
     const page = this.#take(key, false);
     const { auth, stage, expires, identity } = page;
     const decision = required(params, 'decision');
-    requireValid(stage === 'choices' && identity);
-    requireValid(decision === 'cancel' || decision === 'allow');
+    requireValid(stage === 'choices' && identity && (decision === 'cancel' || decision === 'allow'), 'consent');
     const selected = params.getAll('scope');
     let response: Response;
     if (decision === 'cancel') {

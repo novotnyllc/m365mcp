@@ -172,7 +172,7 @@ export class Vault {
   consume<T>(kind: Kind, id: string, check: (value: T) => void): T {
     return this.storage.transactionSync(() => {
       const value = this.read<T>(kind, id);
-      requireValid(value);
+      requireValid(value, 'spent');
       check(value);
       this.sql.exec('DELETE FROM broker_records WHERE id=?', id);
       return value;
