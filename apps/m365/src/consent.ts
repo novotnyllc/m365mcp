@@ -1,5 +1,5 @@
 import type { BrokerOptions } from "@m365mcp/broker/src/oauth.ts";
-import { clientName } from "@m365mcp/broker/src/clients.ts";
+import { checkName } from "@m365mcp/broker/src/clients.ts";
 import { escape, localeFor } from "@m365mcp/broker/src/screen.ts";
 import { groups, entry, type Area } from "./scopes.ts";
 import { pickerChevron, workloadIcon } from "./workload-icons.ts";
@@ -42,8 +42,8 @@ export const renderChoices: NonNullable<BrokerOptions["renderChoices"]> = (_, sc
   const locale = localeFor(context.language);
   const i = locale === "ja" ? 2 : locale === "es" ? 1 : 0;
   const text = copy[locale];
-  const client = context.clientName ?? clientName;
-  const audience = [escape(client), ...(client === clientName ? [text.model] : []), text.profile].join(i === 2 ? "" : " ");
+  const client = context.clientName;
+  const audience = [escape(client), ...(client === checkName ? [] : [text.model]), text.profile].join(i === 2 ? "" : " ");
   const areas = Map.groupBy(scopes, scope => entry(scope.id).area);
   const blocks = (Object.keys(groups) as Area[]).map(area => {
     const available = areas.get(area);

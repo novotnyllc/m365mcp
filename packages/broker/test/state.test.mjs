@@ -96,7 +96,7 @@ test('SF5 revoke access or refresh independently of token hint. Unknown is indis
   const f = fixture(t);
   for (const field of ['access_token', 'refresh_token']) {
     const grant = await f.connect();
-    assert.equal((await f.revoke(grant[field], 'other')).status, 400);
+    assert.equal((await f.revoke(grant[field], 'other')).status, 200);
     assert.equal((await f.call(grant.access_token)).status, 200);
     for (const token of [grant[field], grant[field], opaque()]) {
       const response = await f.revoke(token);
@@ -331,7 +331,7 @@ test('SF5 policy updates preserve exactly selected scopes and never revive a wit
   assert.deepEqual((await (await f.call(profile.access_token)).json()).scopes, ['User.Read']);
 });
 
-test('SF5 first scope-only activation retires legacy credentials, codes and browser state once', async t => {
+test('SF5 a new credential format retires earlier credentials, codes and browser state once', async t => {
   const f = fixture(t);
   const legacy = await f.connect();
   const code = await f.code();
@@ -399,7 +399,7 @@ test('SF5 form schema upgrade keeps live scope grants and clears pending sign-in
   const { lineage } = await (await f.call(abandoned.access_token)).json();
   const page = await f.choices();
   const code = await f.code();
-  f.db.sql.exec('UPDATE broker_policy SET version=?', 'scope-v1:' + opaque());
+  f.db.sql.exec('UPDATE broker_policy SET version=?', 'client-v1:' + opaque());
   f.db.sql.exec("UPDATE broker_records SET kind='obsolete' WHERE id=?", lineage);
   f.restart();
   assert.equal((await f.consent(page, ['Mail.Send'])).status, 400);

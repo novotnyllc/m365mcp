@@ -1,7 +1,8 @@
+import { boundedText, parseUniqueJSON } from './body.ts';
 import { messages } from './messages.ts';
 import { Browser } from './browser.ts';
 import { browserSecurity, screen, wantsHTML } from './screen.ts';
-import { binding, checkDocument, checkPath, pinnedName, Denied, form, metadata, parameters, required, requireValid } from './clients.ts';
+import { binding, checkDocument, checkPath, Denied, form, metadata, parameters, registration, required, requireValid } from './clients.ts';
 import { Authority, type BrokerOptions } from './grants.ts';
 import type { BrokerEnv } from './state.ts';
 
@@ -12,6 +13,16 @@ export type { BrokerEnv, Policy, Tenant } from './state.ts';
 const resourceMetadata = '/.well-known/oauth-protected-resource';
 const discovery = resourceMetadata + '/mcp';
 const forwarded = new Set(['content-type', 'accept', 'origin', 'mcp-protocol-version', 'mcp-method', 'mcp-name']);
+
+// These endpoints use bearers or public client data and never cookies, so browser clients may call them from any origin.
+const crossOrigin = new Set([resourceMetadata, discovery, '/.well-known/oauth-authorization-server', checkPath,
+  '/register', '/token', '/revoke', '/mcp']);
+
+function allowOrigin(response: Response) {
+  response.headers.set('Access-Control-Allow-Origin', '*');
+  response.headers.set('Access-Control-Expose-Headers', 'WWW-Authenticate');
+  return response;
+}
 
 function protect(response: Response, expiredCookie?: string) {
   const result = new Response(response.body, response);
@@ -50,7 +61,9 @@ function challenge(issuer: string) {
 
 function failure(error: unknown, path: string) {
   const status = error instanceof Denied ? 400 : 503;
-  const code = status === 503 ? 'temporarily_unavailable' : path === '/token' ? 'invalid_grant' : 'invalid_request';
+  const code = status === 503 ? 'temporarily_unavailable' : path === '/token' ? 'invalid_grant'
+    : path === '/register' ? (error as Denied).reason === 'redirect' ? 'invalid_redirect_uri' : 'invalid_client_metadata'
+    : (error as Denied).reason === 'client' ? 'unauthorized_client' : 'invalid_request';
   return Response.json({ error: code }, { status });
 }
 
@@ -72,9 +85,12 @@ export class Broker {
 
   async #token(request: Request, revoking: boolean, browser: Browser) {
     const params = await form(request);
-    requireValid(!request.headers.has('Authorization'));
+    requireValid(!request.headers.has('Authorization'), 'client_request');
     const clientId = params.get('client_id');
-    if (!clientId || !pinnedName(clientId, this.#authority.issuer)) return Response.json({ error: 'invalid_client' }, { status: 400 });
+    if (!clientId) {
+      this.#authority.signals.count('client');
+      return Response.json({ error: 'invalid_client' }, { status: 400 });
+    }
     if (revoking) {
       parameters(params, ['token', 'token_type_hint', 'client_id', 'resource']);
       requireValid(!params.has('resource') || params.get('resource') === this.#resource);
@@ -82,19 +98,17 @@ export class Broker {
       return new Response(null);
     }
     binding(params, this.#authority.issuer);
-    const shared = ['grant_type', 'client_id', 'resource', 'scope'];
     let minted;
     switch (required(params, 'grant_type')) {
       case 'authorization_code':
-        parameters(params, [...shared, 'code', 'redirect_uri', 'code_verifier']);
         minted = this.#authority.exchange(clientId, required(params, 'code'),
           required(params, 'redirect_uri'), required(params, 'code_verifier'));
         break;
       case 'refresh_token':
-        parameters(params, [...shared, 'refresh_token']);
         minted = await this.#authority.refresh(clientId, required(params, 'refresh_token'));
         break;
       default:
+        this.#authority.signals.count('client_request');
         return Response.json({ error: 'unsupported_grant_type' }, { status: 400 });
     }
     const { recheck, ...tokens } = minted;
@@ -102,10 +116,20 @@ export class Broker {
     return Response.json(tokens);
   }
 
+  async #register(request: Request) {
+    requireValid(request.method === 'POST' && /^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') ?? ''), 'client_request');
+    const document = await boundedText(request, 4096).then(parseUniqueJSON).catch(() => { throw new Denied('client_request'); });
+    const client = registration(document);
+    return Response.json({
+      client_id: this.#authority.vault.register(client), client_id_issued_at: Math.floor(Date.now() / 1000),
+      client_name: (document as { client_name?: unknown }).client_name,
+      redirect_uris: client.redirects, token_endpoint_auth_method: 'none',
+      grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], scope: 'mcp',
+    }, { status: 201 });
+  }
+
   async #mcp(request: Request, browser: Browser) {
     const { issuer, options } = this.#authority;
-    const origin = request.headers.get('Origin');
-    if (origin !== null && origin !== issuer) return new Response(null, { status: 403 });
     const credential = /^Bearer ([\w-]{43})$/i.exec(request.headers.get('Authorization') ?? '')?.[1];
     try {
       requireValid(credential);
@@ -125,13 +149,21 @@ export class Broker {
   }
 
   async fetch(request: Request) {
+    if (!crossOrigin.has(new URL(request.url).pathname)) return this.#route(request);
+    if (request.method !== 'OPTIONS') return allowOrigin(await this.#route(request));
+    return allowOrigin(protect(new Response(null, { status: 204, headers: {
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Authorization, *',
+    } })));
+  }
+
+  async #route(request: Request) {
     const { issuer, vault, options, signals } = this.#authority;
     const url = new URL(request.url);
     const path = url.pathname;
     let browser: Browser | undefined;
     try {
-      requireValid(url.origin === issuer && !url.username && !url.password && !url.hash && request.url.length <= 16384);
-      requireValid(!url.search || ['/authorize', '/oauth/callback'].includes(path));
+      requireValid(url.origin === issuer && !url.username && !url.password && !url.hash && request.url.length <= 16384, 'client_request');
+      requireValid(!url.search || ['/authorize', '/oauth/callback'].includes(path), 'client_request');
       browser = new Browser(this.#authority, request, url);
       let response: Response;
       switch (path) {
@@ -149,7 +181,7 @@ export class Broker {
           requireValid(request.method === 'GET');
           return protect(Response.json(metadata(issuer)));
         case '/authorize':
-          response = browser.start();
+          response = await browser.start();
           break;
         case '/oauth/consent':
           response = await browser.post();
@@ -157,6 +189,9 @@ export class Broker {
         case '/oauth/callback':
           if (url.searchParams.has('admin_consent')) return protect(adminReturn(request, url.searchParams, options));
           response = await browser.callback();
+          break;
+        case '/register':
+          response = await this.#register(request);
           break;
         case '/token':
         case '/revoke':
@@ -179,6 +214,7 @@ export class Broker {
       }
       return protect(response, browser.expiredCallbackCookie);
     } catch (error) {
+      if (error instanceof Denied && error.reason && ['/authorize', '/token', '/register'].includes(path)) signals.count(error.reason);
       if (path === '/oauth/callback' && !url.searchParams.has('admin_consent') &&
         !browser?.expiredCallbackCookie && error instanceof Denied) signals.count('callback_binding');
       await signals.flush();
@@ -186,11 +222,12 @@ export class Broker {
         const denied = error instanceof Denied;
         const language = request.headers.get('Accept-Language');
         const text = messages(language);
+        const unsupported = denied && error.reason === 'client';
         return protect(screen({
           stage: 'error', name: options.name, subtitle: options.subtitle, language, status: denied ? 400 : 503,
-          title: denied ? text.invalid : text.outage,
-          content: `<p>${denied ? text.invalidHelp : text.outageHelp}</p><p>${text.recovery}</p>
-            <p><code>${denied ? 'invalid_request' : 'temporarily_unavailable'}</code></p>`,
+          title: unsupported ? text.unsupported : denied ? text.invalid : text.outage,
+          content: `<p>${unsupported ? text.unsupportedHelp : denied ? text.invalidHelp : text.outageHelp}</p>${unsupported ? '' : `<p>${text.recovery}</p>`}
+            <p><code>${unsupported ? 'unauthorized_client' : denied ? 'invalid_request' : 'temporarily_unavailable'}</code></p>`,
         }), browser?.expiredCallbackCookie);
       }
       return protect(failure(error, path), browser?.expiredCallbackCookie);

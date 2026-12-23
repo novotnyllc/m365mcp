@@ -91,4 +91,4 @@ The credential selects the account. To use two accounts, add two named connectio
 
 ## Supported clients
 
-The broker accepts two fixed client identifiers, Codex and the operator's Connection check. See [architecture](architecture.md#clients). No client is qualified by this repository. An operator should test the client and version they intend to use, including which credential it sends for each named connection.
+Any MCP client that supports OAuth with published client metadata or dynamic registration can connect. See [architecture](architecture.md#clients). No client is qualified by this repository. An operator should test the client and version they intend to use, including which credential it sends for each named connection.

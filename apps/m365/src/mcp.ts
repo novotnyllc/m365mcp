@@ -53,9 +53,6 @@ export async function mcp(
   request: Request, grant: Grant, programs?: Pick<Programs, "enabled" | "run">,
 ) {
   const { headers } = request;
-  if (headers.has("origin") && headers.get("origin") !== new URL(request.url).origin) {
-    return new Response(null, { status: 403, headers: privateHeaders });
-  }
   if (request.method !== "POST") {
     return new Response(null, { status: 405, headers: { ...privateHeaders, Allow: "POST" } });
   }

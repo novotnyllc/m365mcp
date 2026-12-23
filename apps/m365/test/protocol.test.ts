@@ -121,7 +121,7 @@ test("per-request negotiation and header/body consistency", async () => {
   const unsupported = await json(post(request("tools/list"), { "MCP-Protocol-Version": "2999-01-01" }), 400);
   assert.equal(unsupported.error.code, -32022);
   assert.ok(unsupported.error.data.supported.includes("2025-06-18"));
-  assert.equal((await post(request("ping"), { Origin: "null" })).status, 403);
+  assert.equal((await post(request("ping"), { Origin: "null" })).status, 200);
   assert.equal((await post(request("ping"), { Accept: "application/json" })).status, 406);
   assert.equal((await post(request("ping"), { "Content-Type": "text/plain" })).status, 415);
 });

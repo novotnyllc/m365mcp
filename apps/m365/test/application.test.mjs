@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { client, digest, opaque } from "@m365mcp/broker/src/clients.ts";
-import { provider } from "@m365mcp/broker/test/provider.mjs";
+import { digest, opaque } from "@m365mcp/broker/src/clients.ts";
+import { client, provider } from "@m365mcp/broker/test/provider.mjs";
 import { storage } from "@m365mcp/broker/test/storage.mjs";
 import { createApplication } from "../src/application.ts";
 import { delegatedScopes } from "@m365mcp/graph/src/catalog.ts";

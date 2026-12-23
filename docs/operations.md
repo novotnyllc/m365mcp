@@ -6,7 +6,7 @@ Keep a private record of the Cloudflare account, Worker name and version, Durabl
 
 Build from a reviewed checkout, upload, and compare the deployed bindings with your record before activating. Keep the previous version available for rollback. A version that changes the scope list needs the registration updated and consent verified again before any tenant uses the new scopes.
 
-The upgrade to the effective-scope disclosure retires older Graph connections and unfinished sign-ins once. Existing users must reconnect and review the warning about previously granted permissions. If there are no active connections, nobody needs to reconnect. Updating the discovery index alone does not retire connections.
+The upgrade that accepts any client retires all earlier connections and unfinished sign-ins once. Existing users must reconnect and review the warning about previously granted permissions. If there are no active connections, nobody needs to reconnect. Updating the discovery index alone does not retire connections.
 
 ## Change access
 
@@ -23,7 +23,7 @@ A user can also revoke a connection from a client that supports revocation. Dele
 
 ## Rotate storage keys
 
-Add a new key to `BROKER_KEYS`, set it as `active` and keep the old key until stored records have been re-encrypted or have expired. Confirm existing connections still renew, then remove the old key. On suspected key exposure, close the policy first and replace the key. Connections whose records can no longer be read end.
+Add a new key to `BROKER_KEYS`, set it as `active` and keep the old key until stored records have been re-encrypted or have expired. Confirm existing connections still renew, then remove the old key. On suspected key exposure, close the policy first and replace the key. Connections whose records can no longer be read end. A client that used dynamic registration must register again before its next sign-in once its key is removed.
 
 ## Respond to an incident
 
@@ -34,6 +34,8 @@ Add a new key to `BROKER_KEYS`, set it as `active` and keep the old key until st
 5. Reopen for specific members after the cause is fixed.
 
 ## Monitor
+
+The Durable Object table `broker_signals` holds daily totals for each failure reason and keeps seven days. It stores no request details. For sign-ins that fail before Microsoft, `client` means the client's details could not be read or were invalid, `redirect` means the return address was not one the client declared, and `client_request` means another parameter was missing or wrong. The error page shows `unauthorized_client` for the first.
 
 The Worker template has observability off. If you enable logs, keep request paths, bodies, tokens and identifiers out of them. Watch Graph throttling responses, which arrive as status 429 with a `Retry-After` header and are passed to the client unchanged.
 

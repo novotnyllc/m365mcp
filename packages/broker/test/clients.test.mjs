@@ -50,10 +50,10 @@ test('SF1 the issuer serves one exact public native document, independent of hos
   assert.equal((await get(check, 'POST')).status, 400);
   for (const params of [
     { client_id: check + '?x' }, { client_id: check + '/' }, { client_id: check.replace('resource.', 'other.') },
-    { client_id: check.replace('https:', 'http:') }, { client_name: 'Connection check' }, { scope: 'Mail.Read' },
+    { client_id: check.replace('https:', 'http:') }, { scope: 'Mail.Read' },
     { resource: resource + '/' }, { code_challenge_method: 'plain' },
-    ...['localhost:4300/callback', '127.0.0.1/callback', '127.0.0.1:65536/callback', '127.0.0.1:0/callback',
-      '127.0.0.1:01/callback', '127.0.0.1:12/callback?', '127.0.0.1:12/other', '127.0.0.2:12/callback']
+    ...['localhost:4300/callback', '127.0.0.1:65536/callback', '127.0.0.1:0/callback',
+      '127.0.0.1:12/callback?', '127.0.0.1:12/other', '127.0.0.2:12/callback']
       .map(suffix => ({ redirect_uri: 'http://' + suffix })),
   ]) assert.equal((await f.start({ ...native, ...params })).status, 400);
   assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 0);
@@ -69,7 +69,7 @@ test('SF1 the issuer serves one exact public native document, independent of hos
 });
 
 for (const [client_id, wrong] of [[check, codex], [codex, check]]) {
-  test('SF5 wrong pinned client cannot consume a code, rotate, revoke or trigger replay retirement for ' + client_id, async t => {
+  test('SF5 wrong client cannot consume a code, rotate, revoke or trigger replay retirement for ' + client_id, async t => {
     const f = fixture(t);
     const code = client_id === check ? await checkCode(f) : await f.code();
     assert.equal((await f.exchange(code, { client_id: wrong })).status, 400);
@@ -93,7 +93,7 @@ for (const [client_id, wrong] of [[check, codex], [codex, check]]) {
   });
 }
 
-test('SF1 pinned clients cannot take over each other’s grants via client-supplied headers', async t => {
+test('SF1 clients cannot take over each other’s grants via client-supplied headers', async t => {
   const f = fixture(t);
   f.options.handle = async (_, grant) => Response.json({ id: grant.clientId, lineage: grant.lineage });
   const a = await f.connect();

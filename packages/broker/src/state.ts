@@ -1,7 +1,7 @@
 import { parseUniqueJSON } from './body.ts';
 import { Buffer } from 'node:buffer';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { client, digest, opaque, requireValid } from './clients.ts';
+import { digest, opaque, published, Denied, requireValid, type Client } from './clients.ts';
 import type { Signals } from './signals.ts';
 import type { Identity } from './entra.ts';
 
@@ -74,9 +74,8 @@ export class Keyring {
         Buffer.from(key, 'base64url').toString('base64url') === key);
     }
     this.#ring = ring;
-    // Keep the original deployment context stable for key rotation and existing
-    // grants. Actual client identity is authenticated inside sealed state.
-    this.#context = JSON.stringify([env.ISSUER + '/mcp', client, env.ENTRA_CLIENT_ID, audience]);
+    // Client identity is authenticated inside sealed state.
+    this.#context = JSON.stringify([env.ISSUER + '/mcp', env.ENTRA_CLIENT_ID, audience]);
   }
 
   #key(kid: string) {
@@ -127,6 +126,20 @@ export class Vault {
       CREATE INDEX IF NOT EXISTS broker_token_lineage ON broker_tokens(lineage);
       CREATE INDEX IF NOT EXISTS broker_token_expiry ON broker_tokens(expires);
       CREATE TABLE IF NOT EXISTS broker_profiles(subject TEXT PRIMARY KEY, profile TEXT UNIQUE)`);
+  }
+
+  // The identifier carries its own sealed registration, so open registration stores nothing.
+  register(value: Client) {
+    return 'dcr.' + Buffer.from(this.#keys.seal(['registration'], value)).toString('base64url');
+  }
+
+  async client(id: string, issuer: string): Promise<Client> {
+    if (!id.startsWith('dcr.')) return published(id, issuer);
+    try {
+      return this.#keys.open<Client>(['registration'], Buffer.from(id.slice(4), 'base64url').toString());
+    } catch {
+      throw new Denied('client');
+    }
   }
 
   #aad({ id, kind, lineage, generation, subject, expires, kid }: Omit<Sealed, 'body'>) {
@@ -191,10 +204,8 @@ export class Vault {
       this.cleanup();
       this.sql.exec('CREATE TABLE IF NOT EXISTS broker_policy(id INTEGER PRIMARY KEY, version TEXT)');
       const prior = this.sql.exec<{ version: string }>('SELECT version FROM broker_policy WHERE id=1').toArray()[0];
-      if (!prior?.version.startsWith('scope-v1:')) {
-        // Legacy upstream tokens can exceed the earlier local permissions. Retire
-        // all live credentials before the first scope-only request, even if the
-        // same user is still invited. Preserve only unlinked replay evidence.
+      if (!prior?.version.startsWith('client-v1:')) {
+        // Records in another credential format cannot be used here. Keep only unlinked replay evidence.
         this.sql.exec("DELETE FROM broker_tokens WHERE kind NOT IN ('spent','redeemed')");
         this.sql.exec("UPDATE broker_tokens SET lineage=''");
         this.sql.exec('DELETE FROM broker_records');

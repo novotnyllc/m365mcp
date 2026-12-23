@@ -32,7 +32,7 @@ npm run build:example
 
 ## What the broker does for you
 
-The broker handles OAuth metadata, the pinned clients, PKCE, the Entra sign-in, the scope page, encrypted token storage, rotation and revocation. You supply four options.
+The broker handles OAuth metadata, client metadata and registration, PKCE, the Entra sign-in, the scope page, encrypted token storage, rotation and revocation. You supply four options.
 
 | Option | Purpose |
 | --- | --- |

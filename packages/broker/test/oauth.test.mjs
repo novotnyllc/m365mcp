@@ -3,13 +3,13 @@ import { test } from 'node:test';
 import { opaque } from '../src/clients.ts';
 import { auth, cookie, csrf, fixture, issuer, location, other, post, resource } from './flow.mjs';
 
-test('SF1 discovery advertises exact resource, pinned public clients, PKCE and issuer, no registration', async t => {
+test('SF1 discovery advertises exact resource, public clients, PKCE, issuer and registration', async t => {
   const { broker } = fixture(t);
   const get = path => broker.fetch(new Request(issuer + path));
   const challenge = await get('/mcp');
   assert.equal(challenge.status, 401);
   assert.ok(challenge.headers.get('WWW-Authenticate').includes(issuer + '/.well-known/oauth-protected-resource/mcp'));
-  assert.equal((await broker.fetch(new Request(resource, { headers: { Origin: 'null' } }))).status, 403);
+  assert.equal((await broker.fetch(new Request(resource, { headers: { Origin: 'null' } }))).status, 401);
   const metadata = await (await get('/.well-known/oauth-protected-resource/mcp')).json();
   assert.equal(metadata.resource, resource);
   assert.deepEqual(metadata.authorization_servers, [issuer]);
@@ -20,18 +20,18 @@ test('SF1 discovery advertises exact resource, pinned public clients, PKCE and i
   assert.deepEqual(server.token_endpoint_auth_methods_supported, ['none']);
   assert.deepEqual(server.code_challenge_methods_supported, ['S256']);
   assert.equal(server.revocation_endpoint, issuer + '/revoke');
-  assert.ok(!server.registration_endpoint);
-  assert.equal((await get('/register')).status, 404);
+  assert.equal(server.registration_endpoint, issuer + '/register');
+  assert.equal((await get('/register')).status, 400);
 });
 
-test('SF1 reject bad redirects, account hints, client, method, resource and duplicates before storage', async t => {
+test('SF1 reject bad redirects, client, method, resource and duplicates before storage', async t => {
   const f = fixture(t);
   for (const params of [
     ...['https://localhost:4000/callback', 'http://localhost:65536/callback', 'http://localhost:0/callback',
-      'http://localhost/callback', 'http://localhost:3288/callback?extra', 'http://127.0.0.1:3333/not-callback',
+      'http://localhost:3288/callback?extra', 'http://127.0.0.1:3333/not-callback',
       'http://localhost:8@foreign.example/callback', 'http://127.0.0.1:5555/callback#fragment'].map(redirect_uri => ({ redirect_uri })),
     { client_id: auth.client_id + '/' }, { resource: resource + '/' }, { scope: 'Mail.Read' }, { state: '' },
-    { code_challenge_method: 'plain' }, { code_challenge: 'short' }, { prior: 'chosen' }, { response_type: 'token' },
+    { code_challenge_method: 'plain' }, { code_challenge: 'short' }, { response_type: 'token' },
   ]) {
     const result = await f.start(params);
     assert.equal(result.status, 400);

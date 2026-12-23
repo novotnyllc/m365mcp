@@ -7,6 +7,7 @@ const reasons = [
   null, null, null, null, null, null, // Retired slots. Never reuse persisted counters.
   'guest_start', 'guest_limit', 'guest_denied', 'guest_failed',
   'backend_denied', 'backend_failure',
+  'client', 'redirect', 'client_request',
 ] as const;
 export type Reason = NonNullable<typeof reasons[number]>;
 const day = 86_400_000;
