@@ -159,7 +159,8 @@ async function verify(config: EntraConfig, raw: unknown, expected?: Identity) {
   check(payload.idtyp === undefined || payload.idtyp === "user");
   check(payload.azp === undefined || payload.azp === config.clientId);
   const identity: Identity = { tid, oid, name: label(payload.name) };
-  const email = label(payload.email);
+  // Microsoft sends email only on request. The sign-in name is for display and never grants access.
+  const email = label(payload.email) || label(payload.preferred_username);
   if (/^[^@\s]+@[^@\s]+$/.test(email)) identity.email = email;
   return { identity, subject: sub, nonce: payload.nonce, issuer: payload.iss, member: payload.acct === 0 || payload.acct === "0" };
 }
