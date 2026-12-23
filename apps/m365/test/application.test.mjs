@@ -47,7 +47,9 @@ function setup(t) {
     const html = await page.text();
     assert.equal(page.status, 200);
     assert.match(html, /Sample tenant/);
-    assert.match(html, /M365 Connector/);
+    assert.match(html, /Connector for M365/);
+    assert.match(html, /Outlook, Teams, OneDrive and more/);
+    assert.match(html, /Not affiliated with Microsoft/);
     assert.match(html, /without a second confirmation/);
     assert.equal((html.match(/name="scope" value="/g) ?? []).length, 54);
     assert.doesNotMatch(html, /name="scope"[^>]*checked/);
