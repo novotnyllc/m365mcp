@@ -95,8 +95,8 @@ test("OIDC sign-in discards tokens and pins the next leg without identity hints"
     state: first.state, nonce: first.nonce, code_challenge: challenge, code_challenge_method: "S256",
     scope: "openid profile", prompt: "select_account",
   });
-  provider.claims = { nonce: first.nonce, preferred_username: "not-email@example.org" };
-  assert.deepEqual(await redeem(config, first, "code", verifier, issuer), { identity });
+  provider.claims = { nonce: first.nonce, preferred_username: "sam@example.org" };
+  assert.deepEqual(await redeem(config, first, "code", verifier, issuer), { identity: { ...identity, email: "sam@example.org" } });
   assert.equal(calls[0]?.url, login + "organizations/oauth2/v2.0/token");
   const next = new URL(authorizeUrl(config, second));
   assert.equal(next.origin + next.pathname, login + tid + "/oauth2/v2.0/authorize");
@@ -153,7 +153,7 @@ test("only a correctly signed member in the expected tenant and account can rede
   }
   provider.claims = { nonce: first.nonce };
   await assert.rejects(redeem(config, first, "code", verifier, login + other + "/v2.0"), failure);
-  provider.claims = { acct: "0", name: "a\u202eb", email: "member@example.org" };
+  provider.claims = { acct: "0", name: "a\u202eb", email: "member@example.org", preferred_username: "other@example.org" };
   assert.deepEqual((await exchange()).identity, { tid, oid, name: "", email: "member@example.org" });
   provider.kid = "foreign";
   await assert.rejects(exchange(), failure);

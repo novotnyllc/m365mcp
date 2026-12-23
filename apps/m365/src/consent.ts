@@ -13,7 +13,7 @@ const copy = {
     request: "Your selections tell the connector which permissions to request.",
     notice: "Microsoft may also grant previously approved permissions, even if unchecked. The client can use all granted permissions, including changing data and sending messages, without a second confirmation here.",
     duration: "Access continues until you disconnect or it expires.",
-    profile: "can see your results and stable account ID. Tool descriptions include your available name, email and organization.",
+    profile: "can see your results and stable account ID. Tool descriptions include your available email and organization.",
     model: "and its model", readOnly: "Read only", everything: "Everything",
   },
   es: {
@@ -22,7 +22,7 @@ const copy = {
     request: "El conector solicita los permisos que marques.",
     notice: "Microsoft también puede conceder permisos aprobados anteriormente, aunque no los marques. El cliente puede usar todos los permisos concedidos, incluso para modificar datos y enviar mensajes, sin otra confirmación aquí.",
     duration: "El acceso continúa hasta que desconectes la cuenta o caduque.",
-    profile: "tiene acceso a los resultados y al identificador estable de tu cuenta. Las descripciones de las herramientas incluyen tu nombre, correo y organización cuando están disponibles.",
+    profile: "tiene acceso a los resultados y al identificador estable de tu cuenta. Las descripciones de las herramientas incluyen tu correo y organización cuando están disponibles.",
     model: "junto con su modelo", readOnly: "Solo lectura", everything: "Todo",
   },
   ja: {
@@ -31,7 +31,7 @@ const copy = {
     request: "コネクタはチェックした権限を要求します。",
     notice: "チェックしていなくても、以前承認された権限が Microsoft から付与される場合があります。クライアントは、データの変更やメッセージの送信を含め、付与されたすべての権限をここで再確認せずに使用できます。",
     duration: "接続を解除するか期限が切れるまでアクセスが続きます。",
-    profile: "は結果と固定のアカウント ID を確認できます。ツールの説明には、取得できた名前、メールアドレス、組織名が含まれます。",
+    profile: "は結果と固定のアカウント ID を確認できます。ツールの説明には、取得できたメールアドレスと組織名が含まれます。",
     model: "とそのモデル", readOnly: "読み取りのみ", everything: "すべて",
   },
 };

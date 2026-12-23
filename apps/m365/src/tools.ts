@@ -10,10 +10,28 @@ const lookup = z.strictObject({ query: z.string().max(256).optional() });
 const programsOnly = z.strictObject({ code: z.string() });
 const execute = "microsoft365_execute";
 
+// Everyday words help a client pick this connection over another mail or calendar tool.
+const services: [RegExp, string][] = [
+  [/^Mail\.Read/, "email (Outlook inbox)"], [/^Mail\.Send$/, "sending email"], [/^MailboxSettings\./, "mailbox settings"],
+  [/^Calendars\./, "calendar"], [/^Place\./, "meeting rooms"], [/^Files\./, "OneDrive files and Excel"],
+  [/^(?:Sites|TermStore)\./, "SharePoint"], [/^(?:Team|Chat|Channel)/, "Teams"], [/^Presence\./, "Teams presence"],
+  [/^OnlineMeeting/, "online meetings"], [/^VirtualEvent\./, "virtual events"], [/^Tasks\./, "To Do and Planner tasks"],
+  [/^Contacts\./, "contacts"], [/^(?:People\.|User\.Read(?:Basic)?\.All|ProfilePhoto\.)/, "people directory"],
+  [/^Group/, "groups"], [/^Notes\./, "OneNote"], [/^ShortNotes\./, "sticky notes"],
+];
+
+// Display names are free text that a member may control, so they stay in get_me and out of instructions.
+export function about(grant: Grant) {
+  const { nickname, email } = profile(grant);
+  const labels = [email, nickname].filter(Boolean);
+  const { scopes } = grant;
+  const covered = services.filter(([scope]) => scopes.some(id => scope.test(id))).map(([, service]) => service);
+  return (labels.length ? `Account labels ${JSON.stringify(labels)}. ` : "") +
+    (covered.length ? `Use for this Microsoft 365 account's ${covered.join(", ")}. ` : "");
+}
+
 export function tools(grant: Grant, programs = false): Tool[] {
-  const { nickname, name, email } = profile(grant);
-  const labels = [nickname, name, email].filter(Boolean);
-  const display = labels.length ? `Account labels ${JSON.stringify(labels)}. ` : "";
+  const display = about(grant);
   return [
     getMe,
     {
