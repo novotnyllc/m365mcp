@@ -1,6 +1,6 @@
 # Entra MCP starter template
 
-This directory is an optional starting point for building your own MCP server with Microsoft Entra sign-in on Cloudflare Workers. It is separate from the Productivity Connector for Microsoft 365, and nothing in the connector depends on it. Skip it unless you want to put a different API behind the same sign-in broker.
+This directory is an optional starting point for building your own MCP server with Microsoft Entra sign-in on Cloudflare Workers. It is separate from the M365 Connector, and nothing in the connector depends on it. Skip it unless you want to put a different API behind the same sign-in broker.
 
 The template has two local Workers.
 

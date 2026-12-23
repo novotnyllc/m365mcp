@@ -4,7 +4,7 @@ import { opaque } from '../src/clients.ts';
 import { fixture, issuer, oid, post, resource, tid } from './flow.mjs';
 
 const browser = { Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' };
-const name = 'Productivity Connector';
+const name = 'M365 Connector';
 
 async function document(response, stage) {
   const html = await response.clone().text();

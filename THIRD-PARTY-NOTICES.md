@@ -126,9 +126,9 @@ The repository contains no third-party package source. `npm run build` bundles t
 
 | Package | Version | License | Bundled into |
 | --- | --- | --- | --- |
-| [`jose`](https://registry.npmjs.org/jose/-/jose-6.3.1.tgz) | 6.3.1 | MIT | Productivity Connector and the optional example |
-| [`zod`](https://registry.npmjs.org/zod/-/zod-4.6.7.tgz) | 4.6.7 | MIT | Productivity Connector |
-| [`@modelcontextprotocol/sdk`](https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.32.3.tgz) | 1.32.3 | MIT | Productivity Connector |
+| [`jose`](https://registry.npmjs.org/jose/-/jose-6.3.1.tgz) | 6.3.1 | MIT | M365 Connector and the optional example |
+| [`zod`](https://registry.npmjs.org/zod/-/zod-4.6.7.tgz) | 4.6.7 | MIT | M365 Connector |
+| [`@modelcontextprotocol/sdk`](https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.32.3.tgz) | 1.32.3 | MIT | M365 Connector |
 
 The QuickJS packages above are bundled only into a build that enables the optional guest. The optional [starter template](examples/entra-mcp/README.md) is built separately and bundles only `jose`.
 
