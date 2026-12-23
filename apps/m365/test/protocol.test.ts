@@ -1,3 +1,4 @@
+import endpoints from "@m365mcp/graph/src/endpoints.json" with { type: "json" };
 import { delegatedScopes } from "@m365mcp/graph/src/scopes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -62,11 +63,11 @@ test("SDK Streamable HTTP initialization, list, and closed profile with no sessi
     assert.equal(transport.protocolVersion, "2025-11-25");
     assert.equal(transport.sessionId, undefined);
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(t => t.name), ["get_me", "microsoft365_discover", "microsoft365_execute"]);
+    assert.deepEqual(tools.map(t => t.name), ["get_me", "search_outlook_email", "read_outlook_email", "microsoft365_discover", "microsoft365_execute"]);
     assert.equal(tools[0]?._meta?.["openai/profile"], true);
-    assert.equal(tools[2]?.annotations?.destructiveHint, true);
-    assert.equal(tools[2]?.annotations?.openWorldHint, true);
-    assert.ok(Buffer.byteLength(JSON.stringify(tools)) < 5000);
+    assert.equal(tools[4]?.annotations?.destructiveHint, true);
+    assert.equal(tools[4]?.annotations?.openWorldHint, true);
+    assert.ok(Buffer.byteLength(JSON.stringify(tools)) < 7000);
     const result = await client.callTool({ name: "get_me", arguments: {} });
     assert.deepEqual(result.content, [{type: "text", text: JSON.stringify(result.structuredContent)}]);
     assert.deepEqual(result.structuredContent, { id: "pr_first", name: "Sam", nickname: "Example", email: "sam@a.example" });
@@ -220,8 +221,8 @@ test("display snapshots change independently of profile identity and never route
     id: account.profileId, name: revised.identity.name, nickname: revised.identity.nickname, email: revised.identity.email,
   });
   const list = await json(post(request("tools/list"), {}, revised));
-  assert.ok(Buffer.byteLength(JSON.stringify(list)) < 5000);
-  assert.ok(list.result.tools[1].description.includes(revised.identity.nickname));
+  assert.ok(Buffer.byteLength(JSON.stringify(list)) < 7000);
+  assert.ok(list.result.tools.at(-2).description.includes(revised.identity.nickname));
   assert.doesNotMatch(JSON.stringify(list), /sam@|pr_first|new-revision/);
   const stale = await json(post(tool("microsoft365_execute", {
     op: "mail.list", args: {},
@@ -254,8 +255,8 @@ test("Codex call metadata is bounded, ignored and absent from every profile resp
   const legacyList = request("tools/list", { _meta: { progressToken: 7 } });
   const first = await json(post(legacyList));
   const second = await json(post(legacyList, {}, sibling));
-  assert.match(first.result.tools[1].description, /sam@a.example/);
-  assert.doesNotMatch(second.result.tools[1].description, /sam@a.example/);
+  assert.match(first.result.tools.at(-2).description, /sam@a.example/);
+  assert.doesNotMatch(second.result.tools.at(-2).description, /sam@a.example/);
 });
 
 test("instructions and tool descriptions name the account and only the services it can use", async () => {
@@ -264,20 +265,20 @@ test("instructions and tool descriptions name the account and only the services 
     const start = await json(post(request("initialize", { protocolVersion: "2025-06-18", capabilities: {},
       clientInfo: { name: "client", version: "1" } }), {}, connection));
     const list = await json(post(request("tools/list"), {}, connection));
-    const [, discover, execute] = list.result.tools;
+    const [discover, execute] = list.result.tools.slice(-2);
     return [start.result.instructions, discover.description, execute.description] as string[];
   };
   for (const text of await describe(["Mail.Read", "Calendars.Read", "Files.Read"])) {
-    assert.ok(text.startsWith('Account labels ["sam@a.example","Example"]. Use for this Microsoft 365 account\'s ' +
-      "email (Outlook inbox), calendar, OneDrive files and Excel. "));
+    assert.ok(text.startsWith("This connector provides access to email (Outlook inbox), calendar, OneDrive files and Excel. "));
+    assert.match(text, /It is connected to the Microsoft 365 account sam@a\.example \(Example\)\. /);
     assert.doesNotMatch(text, /Teams|SharePoint|OneNote/);
   }
   for (const text of await describe(["Mail.Send", "People.Read"])) {
-    assert.match(text, /account's sending email, people directory\. /);
+    assert.match(text, /access to sending email, people directory\. /);
   }
-  for (const text of await describe(["User.Read"])) assert.doesNotMatch(text, /Use for/);
+  for (const text of await describe(["User.Read"])) assert.match(text, /^It is connected to the Microsoft 365 account sam@a\.example/);
   for (const scope of delegatedScopes) {
-    if (scope !== "User.Read") assert.match((await describe([scope]))[0]!, /Use for this Microsoft 365 account's \S/, scope);
+    if (scope !== "User.Read") assert.match((await describe([scope]))[0]!, /^This connector provides access to \S/, scope);
   }
 });
 
@@ -289,6 +290,142 @@ test("free-form names stay out of instructions, and every scope with the longest
     clientInfo: { name: "client", version: "1" } }), {}, connection));
   const { result } = await json(post(request("tools/list"), {}, connection));
   assert.doesNotMatch(start.result.instructions + JSON.stringify(result), /Ignore previous/);
-  assert.ok(Buffer.byteLength(JSON.stringify(result.tools)) < 5000);
+  assert.ok(Buffer.byteLength(JSON.stringify(result.tools)) < 24000);
   assert.equal((await json(post(tool("get_me", {}), {}, connection))).result.structuredContent.name, name);
+});
+
+test("everyday tools appear only with their scope and send one fixed read", async t => {
+  const calls: Request[] = [];
+  t.mock.method(globalThis, "fetch", async (req: Request) => {
+    calls.push(req);
+    return Response.json({ value: [] });
+  });
+  const actor = (scopes: string[]): Grant => ({ ...account, scopes, dispatch(prepare) { return prepare("fixture-secret")(); } });
+  const names = async (scopes: string[]) => (await json(post(request("tools/list"), {}, actor(scopes)))).result.tools
+    .filter((item: { name: string }) => /outlook|onedrive/.test(item.name));
+  assert.deepEqual(await names(["User.Read", "Mail.Send", "Mail.ReadBasic", "Presence.Read"]), []);
+  const all = ["Mail.Read", "Calendars.Read", "Files.Read"];
+  const listed = await names(all);
+  assert.deepEqual(listed.map((item: { name: string }) => item.name),
+    ["search_outlook_email", "read_outlook_email", "list_outlook_calendar_events", "search_onedrive_files"]);
+  for (const item of listed) {
+    assert.equal(item.annotations.readOnlyHint, true);
+    assert.equal(item.inputSchema.type, "object");
+    assert.equal(item.inputSchema.additionalProperties, false);
+    assert.match(item.description, /sam@a\.example/);
+    assert.ok(!(item.inputSchema.required ?? []).includes("limit"));
+  }
+  const run = async (name: string, input: object, scopes = all) => (await json(post(tool(name, input), {}, actor(scopes)))).result;
+  const sent = async (name: string, input: object) => {
+    const result = await run(name, input);
+    assert.equal(result.isError, false);
+    assert.deepEqual(singlePayload(result).body, { value: [] });
+    const call = calls.pop()!;
+    assert.equal(calls.length, 0);
+    assert.equal(call.method, "GET");
+    const address = new URL(call.url);
+    assert.equal(address.origin, "https://graph.microsoft.com");
+    return { call, path: address.pathname, query: address.searchParams };
+  };
+  const inbox = await sent("search_outlook_email", {});
+  assert.equal(inbox.path, "/v1.0/me/mailFolders/inbox/messages");
+  assert.equal(inbox.query.get("$orderby"), "receivedDateTime desc");
+  assert.equal(inbox.query.get("$top"), "10");
+  const search = await sent("search_outlook_email", { query: 'from:sam "q1 plan" \\&$top=999', limit: 3 });
+  assert.equal(search.path, "/v1.0/me/messages");
+  assert.equal(search.query.get("$search"), '"from:sam \\"q1 plan\\" \\\\&$top=999"');
+  assert.equal(search.query.get("$top"), "3");
+  assert.equal(search.query.get("$orderby"), null);
+  const message = await sent("read_outlook_email", { id: "AAk/x+y=?$expand=z" });
+  assert.equal(message.path, "/v1.0/me/messages/AAk%2Fx%2By%3D%3F%24expand%3Dz");
+  assert.match(message.call.headers.get("prefer") ?? "", /text/);
+  const events = await sent("list_outlook_calendar_events", { start: "2030-01-15T00:00:00-05:00", end: "2030-01-16T00:00:00Z" });
+  assert.equal(events.path, "/v1.0/me/calendar/calendarView");
+  assert.equal(events.query.get("startDateTime"), "2030-01-15T00:00:00-05:00");
+  const week = (await sent("list_outlook_calendar_events", {})).query;
+  assert.equal(Date.parse(week.get("endDateTime")!) - Date.parse(week.get("startDateTime")!), 7 * 86_400_000);
+  for (const [scope, name] of [["Mail.Read.Shared", "search_outlook_email"], ["Calendars.ReadBasic", "list_outlook_calendar_events"],
+    ["Calendars.Read.Shared", "list_outlook_calendar_events"]] as const) assert.equal((await names([scope]))[0].name, name);
+  const files = await sent("search_onedrive_files", { query: "Sam's a/b')/../x" });
+  assert.equal(decodeURIComponent(files.path), "/v1.0/me/drive/root/search(q='Sam''s a/b'')/../x')");
+  assert.ok(files.path.includes("%2F..%2F"));
+  for (const [name, input] of [
+    ["search_outlook_email", { limit: 26 }], ["search_outlook_email", { query: " " }], ["search_outlook_email", { path: "/v1.0/me" }],
+    ["read_outlook_email", {}], ["read_outlook_email", { id: ".." }], ["read_outlook_email", { id: "a\ud800" }], ["search_onedrive_files", { query: "\ud800" }], ["search_onedrive_files", {}],
+    ["list_outlook_calendar_events", { start: "2030-01-15", end: "2030-01-16" }],
+  ] as const) assert.deepEqual(singlePayload(await run(name, input)), { error: "invalid_arguments" }, name);
+  assert.equal((await json(post(tool("search_onedrive_files", { query: "x" }), {}, actor(["Mail.Read"])), 400)).error.code, -32602);
+  assert.equal(calls.length, 0);
+});
+
+test("instructions say when to use the connection and name only tools it has", async () => {
+  const start = async (scopes: string[]) => (await json(post(request("initialize", { protocolVersion: "2025-06-18",
+    capabilities: {}, clientInfo: { name: "client", version: "1" } }), {}, { ...account, scopes }))).result.instructions as string;
+  const mail = await start(["Mail.Read"]);
+  assert.ok(mail.indexOf("does not name another account or service, use this connection.") < 300);
+  assert.match(mail, /Start with the tool named for the service/);
+  assert.doesNotMatch(mail, /onedrive|calendar/i);
+  const tasks = await start(["Presence.Read"]);
+  assert.match(tasks, /use this connection/);
+  assert.doesNotMatch(tasks, /Start with/);
+  const none = await start(["User.Read"]);
+  assert.doesNotMatch(none, /use this connection|Start with/);
+  assert.match(none, /Writes run immediately/);
+});
+
+test("every readable service has a named tool with a documented call and scope", async t => {
+  const calls: Request[] = [];
+  t.mock.method(globalThis, "fetch", async (req: Request) => { calls.push(req); return Response.json({ value: [] }); });
+  const actor = (scopes: string[]): Grant => ({ ...account, scopes, dispatch(prepare) { return prepare("fixture-secret")(); } });
+  const link = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0?context=%7b%7d";
+  for (const [scope, name, input, path, method = "GET"] of [
+    ["Chat.Read", "list_teams_chats", {}, "/me/chats"],
+    ["Chat.Read", "read_teams_chat", { id: "19:a@thread.v2" }, "/me/chats/{chat-id}/messages"],
+    ["Chat.Read", "search_teams_messages", { query: "launch" }, "/search/query", "POST"],
+    ["Sites.Read.All", "search_sharepoint", { query: "handbook" }, "/search/query", "POST"],
+    ["Tasks.Read", "list_todo_lists", {}, "/me/todo/lists"],
+    ["Tasks.Read", "list_todo_tasks", { id: "AQ=" }, "/me/todo/lists/{todoTaskList-id}/tasks"],
+    ["Tasks.Read", "list_planner_tasks", {}, "/me/planner/tasks"],
+    ["Contacts.Read", "find_outlook_contacts", { name: "O'Neil" }, "/me/contacts"],
+    ["User.ReadBasic.All", "find_coworkers", { name: 'Sam "R"' }, "/users"],
+    ["Notes.Read", "search_onenote_pages", { title: "Bob's Plan" }, "/me/onenote/pages"],
+    ["Notes.Read", "read_onenote_page", { id: "1-a!1" }, "/me/onenote/pages/{onenotePage-id}/content"],
+    ["OnlineMeetings.Read", "find_teams_meeting", { join_url: link }, "/me/onlineMeetings"],
+  ] as const) {
+    const { result } = await json(post(tool(name, input), {}, actor([scope])));
+    assert.equal(result.isError, false, name);
+    const call = calls.pop()!;
+    assert.equal(call.method, method, name);
+    const url = new URL(call.url);
+    const shape = (value: string) => value.toLowerCase().replace(/\{[^}]+\}/g, "{}");
+    const row = endpoints.find(e => e.method === method && shape(e.path) === shape(path));
+    assert.ok(row?.scopes.includes(scope) && row.versions.includes("v1.0"), name);
+    assert.match(url.pathname.replace("/v1.0", ""), new RegExp("^" + path.replace(/\{[^}]+\}/g, "[^/]+") + "$"), name);
+    if (name === "read_teams_chat") assert.equal(url.searchParams.get("$orderby"), "createdDateTime desc");
+    if (method === "POST") {
+      const body = await call.json() as { requests: { query: object; size: number }[] };
+      assert.deepEqual(body.requests[0]!.query, { queryString: (input as { query: string }).query });
+    }
+    const filter = url.searchParams.get("$filter");
+    if (name === "find_outlook_contacts") assert.match(filter!, /startswith\(displayName,'O''Neil'\)/);
+    if (name === "search_onenote_pages") assert.equal(filter, "contains(tolower(title),'bob''s plan')");
+    if (name === "find_teams_meeting") assert.equal(filter, "JoinWebUrl eq '" + link + "'");
+    if (name === "find_coworkers") {
+      assert.equal(url.searchParams.get("$search"), String.raw`"displayName:Sam \"R\""`);
+      assert.equal(call.headers.get("consistencylevel"), "eventual");
+      assert.doesNotMatch(url.searchParams.get("$select")!, /jobTitle/);
+      await json(post(tool(name, input), {}, actor(["User.Read.All"])));
+      assert.match(new URL(calls.pop()!.url).searchParams.get("$select")!, /jobTitle/);
+    }
+    assert.equal((await json(post(tool(name, input), {}, actor(["User.Read"])), 400)).error.code, -32602, name);
+  }
+});
+
+test("the routing rule fits in the first 512 characters with every scope", async () => {
+  const { result } = await json(post(request("initialize", { protocolVersion: "2025-06-18", capabilities: {},
+    clientInfo: { name: "client", version: "1" } }), {}, { ...account, scopes: delegatedScopes,
+    identity: { ...account.identity, nickname: "組".repeat(80), email: "a".repeat(240) + "@b.example" } }));
+  const rule = "does not name another account or service, use this connection.";
+  assert.ok(result.instructions.includes(rule) && result.instructions.indexOf(rule) + rule.length <= 512,
+    String(result.instructions.indexOf(rule) + rule.length));
 });

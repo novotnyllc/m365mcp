@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Grant } from "@m365mcp/broker/src/oauth.ts";
 import { discover } from "@m365mcp/graph/src/catalog.ts";
 import { graphRequest, GraphError } from "@m365mcp/graph/src/transport.ts";
+import { everydayRequest, everydayTools } from "./everyday.ts";
 import type { Programs } from "./loader.ts";
 import { getMe, profile, readOnly } from "./profile.ts";
 
@@ -21,19 +22,21 @@ const services: [RegExp, string][] = [
 ];
 
 // Display names are free text that a member may control, so they stay in get_me and out of instructions.
-export function about(grant: Grant) {
+export function about(grant: Grant, rule = "") {
   const { nickname, email } = profile(grant);
-  const labels = [email, nickname].filter(Boolean);
+  const [account, organization] = [email, nickname].filter(Boolean);
   const { scopes } = grant;
   const covered = services.filter(([scope]) => scopes.some(id => scope.test(id))).map(([, service]) => service);
-  return (labels.length ? `Account labels ${JSON.stringify(labels)}. ` : "") +
-    (covered.length ? `Use for this Microsoft 365 account's ${covered.join(", ")}. ` : "");
+  // Labels vary in length, so they follow the part a client must not cut off.
+  return (covered.length ? `This connector provides access to ${covered.join(", ")}. ${rule}` : "") +
+    `It is connected to ${account ? "the Microsoft 365 account " + account : "the signed-in Microsoft 365 account"}${organization ? " (" + organization + ")" : ""}. `;
 }
 
 export function tools(grant: Grant, programs = false): Tool[] {
   const display = about(grant);
   return [
     getMe,
+    ...everydayTools(grant.scopes, profile(grant).email),
     {
       name: "microsoft365_discover",
       description: display + "See granted Graph scopes. Query by method, path or scope to find matching Graph APIs for this connection.",
@@ -88,7 +91,12 @@ export async function call(
       const { query } = parsed.data;
       return result({ scopes: grant.scopes, endpoints: query?.trim() ? discover(query, grant.scopes) : [] });
     }
-    if (name !== execute) return;
+    if (name !== execute) {
+      const preset = everydayRequest(grant.scopes, name, input);
+      if (!preset) return preset === null ? invalid() : undefined;
+      const response = await graphRequest(grant, preset, signal);
+      return result(response, response.status < 200 || response.status >= 300);
+    }
     if (Object.hasOwn(input, "code")) {
       if (!programs?.enabled || !programsOnly.safeParse(input).success) return invalid();
       try {
