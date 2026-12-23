@@ -1,12 +1,31 @@
 # Use the tools
 
-A connected client sees three tools. No tool returns a Microsoft token or accepts an account selector.
+A connected client sees three general tools, plus a named tool for each everyday lookup its scopes allow. No tool returns a Microsoft token or accepts an account selector.
 
 | Tool | Input | Result |
 | --- | --- | --- |
 | `get_me` | `{}` | The verified identity of the connected account |
 | `microsoft365_discover` | `{"query"?: string}` | `{scopes, endpoints}` |
 | `microsoft365_execute` | `{path, method?, query?, headers?, body?}` | `{status, headers, body}` |
+
+## Everyday lookups
+
+Clients choose tools mostly by name and description, so each service has plainly named tools. A connection lists only the tools its scopes allow.
+
+| Service | Tools | Any one of these scopes |
+| --- | --- | --- |
+| Outlook email | `search_outlook_email`, `read_outlook_email` | `Mail.Read`, `Mail.Read.Shared`, `Mail.ReadWrite` |
+| Outlook calendar | `list_outlook_calendar_events` | `Calendars.ReadBasic`, `Calendars.Read`, `Calendars.Read.Shared`, `Calendars.ReadWrite` |
+| OneDrive | `search_onedrive_files` | `Files.Read`, `Files.ReadWrite` |
+| SharePoint | `search_sharepoint` | `Sites.Read.All`, `Sites.ReadWrite.All` |
+| Teams | `list_teams_chats`, `read_teams_chat`, `search_teams_messages` | `Chat.Read`, `Chat.ReadWrite`. `ChannelMessage.Read.All` also allows the search |
+| Teams meetings | `find_teams_meeting` | `OnlineMeetings.Read` |
+| To Do and Planner | `list_todo_lists`, `list_todo_tasks`, `list_planner_tasks` | `Tasks.Read`, `Tasks.ReadWrite` |
+| Contacts | `find_outlook_contacts` | `Contacts.Read`, `Contacts.Read.Shared`, `Contacts.ReadWrite` |
+| Organization directory | `find_coworkers` | `User.ReadBasic.All`, `User.Read.All`. Only the second returns job titles and offices |
+| OneNote | `search_onenote_pages`, `read_onenote_page` | `Notes.Read`, `Notes.Read.All`, `Notes.ReadWrite` |
+
+These tools only read. A client can allow them without a prompt and still ask before `microsoft365_execute`, which also writes. Tools with a `limit` return at most 25 items. All return the same `{status, headers, body}` form as `microsoft365_execute`. Use `microsoft365_execute` for more pages, other services and changes.
 
 ## Discover
 
