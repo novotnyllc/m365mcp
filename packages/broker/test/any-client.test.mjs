@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { auth, fixture, issuer, location } from './flow.mjs';
+import { auth, fixture, issuer, location, post } from './flow.mjs';
 
 const google = 'user_bound_custom-mcp-0123456789abcdef01234567';
 // Shapes published by each client.
@@ -211,4 +211,31 @@ test('A response never waits for timeline scheduling after its final grant check
   assert.equal(scheduled, false);
   assert.equal(response.status, 200);
   assert.equal((await f.call((await response.json()).access_token)).status, 200);
+});
+
+test('Both addresses describe themselves and share one server', async t => {
+  const f = fixture(t);
+  const get = async path => f.broker.fetch(new Request(issuer + path));
+  const metadata = '/.well-known/oauth-protected-resource';
+  assert.equal((await (await get(metadata)).json()).resource, issuer + '/mcp');
+  for (const path of ['/mcp', '/mcp/v2']) {
+    const resource = issuer + path;
+    const refused = await get(path);
+    assert.equal(refused.status, 401);
+    assert.ok(refused.headers.get('WWW-Authenticate').includes('"' + issuer + metadata + path + '"'));
+    assert.equal((await (await get(metadata + path)).json()).resource, resource);
+    const page = await f.broker.fetch(f.callback(await f.start({ resource })));
+    const back = new URL(location(await f.broker.fetch(f.callback(await f.consent(page, ['Mail.Read'])))));
+    const response = await f.exchange(back.searchParams.get('code'), { resource });
+    assert.equal(response.status, 200);
+    const { access_token, refresh_token } = await response.json();
+    const call = () => f.broker.fetch(new Request(resource, { method: 'POST', headers: { Authorization: 'Bearer ' + access_token } }));
+    assert.equal((await call()).status, 200);
+    await f.broker.fetch(post(issuer + '/revoke', { client_id: auth.client_id, token: refresh_token, resource }));
+    assert.equal((await call()).status, 401);
+  }
+  assert.equal((await f.start({ resource: issuer + '/mcp/v3' })).status, 400);
+  assert.equal((await get('/mcp/v3')).status, 404);
+  const steps = f.db.sql.exec("SELECT DISTINCT step FROM broker_attempts WHERE step LIKE '/mcp%'").toArray();
+  assert.deepEqual(steps.map(row => row.step), ['/mcp']);
 });

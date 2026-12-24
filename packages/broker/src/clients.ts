@@ -124,10 +124,14 @@ export async function form(request: Request) {
 
 export type Authorization = { clientId: string; clientName: string; redirect: string; state?: string; challenge: string };
 
+// One server at two addresses. Some clients save a server's name and tools for each address, so a new one refreshes them.
+export const endpoints = ['/mcp', '/mcp/v2'];
+export const isResource = (value: string | null, issuer: string) => endpoints.some(path => value === issuer + path);
+
 // RFC 6749 requires unknown parameters to be ignored and repeated ones to be refused.
 export function binding(params: URLSearchParams, issuer: string) {
   requireValid(new Set(params.keys()).size === params.size &&
-    (!params.has('resource') || params.get('resource') === issuer + '/mcp') &&
+    (!params.has('resource') || isResource(params.get('resource'), issuer)) &&
     (!params.has('scope') || params.get('scope') === 'mcp'), 'client_request');
   return required(params, 'client_id');
 }
