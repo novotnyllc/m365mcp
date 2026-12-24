@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { delegatedScopes, discover } from "../src/catalog.ts";
+import { abilities, scopesFor } from "../src/abilities.ts";
 import { levelScopes } from "../src/scopes.ts";
 
 test("the 54 published delegated scopes are unchanged and exclude identity-only permissions", () => {
@@ -65,11 +66,11 @@ test("levels are cumulative, add nothing new, and only the first one lacks chang
     "Mail.Send", "MailboxSettings.ReadWrite", "Sites.ReadWrite.All"]);
 });
 
-test("Read-only discovery finds reads even when many changes match first", () => {
-  const { "read-only": read } = levelScopes;
-  const reads = discover("mail", read).filter(hit => hit.method === "GET").length;
-  const hits = discover("mail", read, true);
-  // Changes must be left out before the limit of 12, or they would take the place of reads.
-  assert.ok(reads < 12 && hits.length === 12 && hits.every(hit => hit.method === "GET"));
-  assert.deepEqual(discover("POST /me/events", read, true), []);
+test("discovery suggests only what is switched on, before the limit of 12", () => {
+  const read = abilities.filter(ability => ability.endsWith(".read"));
+  const hits = discover("mail", scopesFor(read), read);
+  assert.ok(hits.length === 12 && hits.every(hit => hit.method === "GET" || hit.path.endsWith("getMailTips")));
+  const calendar = ["calendar.read", "calendar.edit"] as const;
+  assert.deepEqual(discover("/me/messages", scopesFor(calendar), calendar), []);
+  assert.ok(discover("POST /me/events", scopesFor(calendar), calendar).length > 0);
 });

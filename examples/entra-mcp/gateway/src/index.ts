@@ -37,12 +37,13 @@ export class ExampleAuthority implements DurableObject {
       audience: "api://" + env.BACKEND_APP_ID,
       // One application and one level. Add a registration for each further level.
       levels: [{ id: "sample", clientId: env.ENTRA_CLIENT_ID, scopes: scopes.map(scope => scope.id) }],
-      renderChoices(levels, { language }) {
+      resolve: chosen => chosen.length === 1 && chosen[0] === "sample" ? { level: "sample", selected: chosen } : undefined,
+      renderChoices(levels, { language, details }) {
         const locale = localeFor(language);
         const [read, write] = locale === "en" ? scopes : [consent[locale].read, consent[locale].write];
         const effects = [read, write].map(({ label, description }) => `<li><strong>${label}</strong> ${description}</li>`);
-        return levels.map(({ id }, i) => `<label><input type="radio" name="level" value="${escape(id)}"${i ? "" : " checked"}> ${serverInfo.title}</label>`).join("") +
-          "<ul>" + effects.join("") + "</ul>";
+        return levels.map(({ id }, i) => `<label><input type="radio" name="choice" value="${escape(id)}"${i ? "" : " checked"}> ${serverInfo.title}</label>`).join("") +
+          "<ul>" + effects.join("") + "</ul>" + details;
       },
       handle: (request, grant) => handle(request, grant, env, signals),
     });

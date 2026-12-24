@@ -1,7 +1,8 @@
 import { Broker, type BrokerEnv } from "@m365mcp/broker/src/oauth.ts";
 import { levelScopes, type LevelName } from "@m365mcp/graph/src/scopes.ts";
 import { graphDownload } from "@m365mcp/graph/src/transport.ts";
-import { choiceAssets, renderChoices, subtitle } from "./consent.ts";
+import { connection } from "./connection.ts";
+import { choiceAssets, renderChoices, resolve, subtitle } from "./consent.ts";
 import type { Programs } from "./loader.ts";
 import { mcp } from "./mcp.ts";
 
@@ -15,11 +16,11 @@ export function createApplication(storage: DurableObjectStorage, env: Env, progr
     audience: "https://graph.microsoft.com",
     levels: [level("read-only", env.ENTRA_READ_CLIENT_ID), level("standard", env.ENTRA_STANDARD_CLIENT_ID),
       level("elevated", env.ENTRA_CLIENT_ID)],
-    renderChoices, choiceAssets,
-    handle: (request, grant) => mcp(request, grant, programs),
+    resolve, renderChoices, choiceAssets,
+    handle: (request, grant) => mcp(request, connection(grant), programs),
     download: (target, grant, signal) => {
       const { request, size } = target as { request: unknown; size?: number };
-      return graphDownload(grant, request, size, signal);
+      return graphDownload(connection(grant), request, size, signal);
     },
   });
 }

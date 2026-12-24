@@ -1,110 +1,207 @@
 import type { BrokerOptions } from "@m365mcp/broker/src/oauth.ts";
 import { escape, localeFor } from "@m365mcp/broker/src/screen.ts";
-import type { LevelName } from "@m365mcp/graph/src/scopes.ts";
+import { abilities, abilityScopes, levelFor, type Ability } from "@m365mcp/graph/src/abilities.ts";
 
-type Level = { name: string; does: string; tag?: string };
-type Copy = Record<"subtitle" | "unofficial" | "legend" | "permissions" | "protocol" | "sees" | "seesLocal" | "after" |
-  "lasting" | "lastingHelp" | "lastingCheck", string> & { levels: Record<LevelName, Level> };
+type Copy = Record<"subtitle" | "pick" | "readAll" | "allOff" | "group" | "whole" | "off" | "read" | "change" | "send" | "empty" | "sees" | "seesLocal" |
+  "changes" | "unofficial" | "lasting" | "lastingHelp" | "lastingCheck" | "technical" | "receives" | "permissions" | "protocol", string> &
+  { services: Record<string, [name: string, labels?: Record<string, string>]> };
 
 const copy: Record<ReturnType<typeof localeFor>, Copy> = {
   en: {
-    subtitle: "Outlook, Teams, OneDrive and more", unofficial: "Not affiliated with Microsoft.",
-    legend: "Access level", permissions: "Microsoft Graph permissions",
-    protocol: "Sign-in and continued access also use",
-    levels: {
-      "read-only": { name: "Read-only", does: "Can read and search data you can access, including shared mail, files, Teams conversations, recordings, transcripts and organization profiles. Uses read requests and built-in searches only." },
-      standard: { name: "Standard", tag: "Can share and invite", does: "Everything in Read-only, plus create, edit and delete mail, events, files, contacts, tasks and notes, and draft email. Calendar changes can send invitations. Files and notebooks can be shared, including by public link where allowed." },
-      elevated: { name: "Elevated", tag: "Can send as you", does: "Everything in Standard, plus send email and Teams messages as you, change mailbox rules that can forward future mail, and edit or delete documents and list items on SharePoint sites you can edit." },
-    },
-    sees: "The app and its AI model can see the data returned, a stable account ID and, when available, your email and organization. The connector does not ask again before each action.",
-    seesLocal: "The local app can see the data returned, a stable account ID and, when available, your email and organization. The connector does not ask again before each action.",
-    after: "Connect authorizes the selected level, and Microsoft may finish without another prompt. Cancel returns to the app without granting access.",
+    subtitle: "Outlook, Teams, OneDrive and more",
+    pick: "Everything starts off. Tick what the app can use, or open a row to choose exactly what it can do.",
+    readAll: "Read everything", allOff: "Turn everything off", group: "What the app can use", whole: "everything",
+    off: "Off", read: "read", change: "edit", send: "send", empty: "Tick something first, or cancel.",
+    sees: "The app and its AI can see whatever it reads.", seesLocal: "The local app can see whatever it reads.",
+    changes: "It makes changes without asking you again.", unofficial: "Not affiliated with Microsoft.",
     lasting: "Disconnecting and expiry",
-    lastingHelp: "Reconnecting at a lower level leaves earlier connections active. Revoke the old connection in your app or ask the operator. Removing it locally may leave access active. Access expires after 30 days unused or 90 days at most. Revoking access leaves sent invitations, shared links and forwarding rules in place.",
-    lastingCheck: "This connection check ends after 2 hours at most. Revoking access leaves sent invitations, shared links and forwarding rules in place.",
+    lastingHelp: "Access ends after 30 days unused, or 90 days at most. To end it sooner, disconnect in your app or ask whoever runs this connector. Removing the app alone may leave access on. Connecting again with less turned on leaves earlier connections active. Invitations, shared links and mail rules already made stay in place.",
+    lastingCheck: "This connection check ends after 2 hours at most. Invitations, shared links and mail rules already made stay in place.",
+    technical: "Technical details",
+    receives: "The app also receives a stable account ID and, when available, your email and organization. Microsoft gives this connector one of three permission sets, and the connector blocks anything you leave off.",
+    permissions: "Microsoft Graph permissions", protocol: "Sign-in and continued access also use",
+    services: {
+      mail: ["Mail", { edit: "Edit, delete and draft", send: "Send as you", settings: "Change rules and automatic replies" }],
+      calendar: ["Calendar", { edit: "Edit and invite people" }],
+      files: ["Files and SharePoint", { edit: "Edit and share my files", sites: "Edit SharePoint sites" }],
+      teams: ["Teams chats and channels", { send: "Send as you" }],
+      meetings: ["Meetings, recordings and transcripts"], tasks: ["Tasks", { edit: "Edit" }], contacts: ["Contacts", { edit: "Edit" }],
+      notes: ["OneNote and sticky notes", { edit: "Edit and share" }], people: ["People in your organization"],
+    },
   },
   es: {
-    subtitle: "Outlook, Teams, OneDrive y más", unofficial: "Sin afiliación con Microsoft.",
-    legend: "Nivel de acceso", permissions: "Permisos de Microsoft Graph",
-    protocol: "Para iniciar sesión y mantener el acceso también se usan",
-    levels: {
-      "read-only": { name: "Solo lectura", does: "Puede leer y buscar los datos a los que tienes acceso, incluidos correo compartido, archivos, conversaciones de Teams, grabaciones, transcripciones y perfiles de la organización. Solo usa solicitudes de lectura y búsquedas integradas." },
-      standard: { name: "Estándar", tag: "Puede compartir e invitar", does: "Todo lo de Solo lectura y, además, crear, editar y eliminar correo, eventos, archivos, contactos, tareas y notas, y redactar borradores de correo. Los cambios en el calendario pueden enviar invitaciones. Los archivos y blocs de notas se pueden compartir, incluso mediante enlace público si está permitido." },
-      elevated: { name: "Elevado", tag: "Puede enviar en tu nombre", does: "Todo lo de Estándar y, además, enviar correo y mensajes de Teams en tu nombre, cambiar reglas del buzón que pueden reenviar el correo futuro, y editar o eliminar documentos y elementos de listas en los sitios de SharePoint que puedes editar." },
-    },
-    sees: "La aplicación y su modelo de IA pueden ver los datos devueltos, un identificador estable de tu cuenta y, cuando están disponibles, tu correo y organización. El conector no vuelve a preguntar antes de cada acción.",
-    seesLocal: "La aplicación local puede ver los datos devueltos, un identificador estable de tu cuenta y, cuando están disponibles, tu correo y organización. El conector no vuelve a preguntar antes de cada acción.",
-    after: "Conectar autoriza el nivel seleccionado, y Microsoft puede terminar sin pedir nada más. Cancelar vuelve a la aplicación sin conceder acceso.",
+    subtitle: "Outlook, Teams, OneDrive y más",
+    pick: "Todo empieza desactivado. Marca lo que la aplicación puede usar o abre una fila para elegir exactamente qué puede hacer.",
+    readAll: "Leer todo", allOff: "Desactivar todo", group: "Lo que puede usar la aplicación", whole: "todo",
+    off: "Desactivado", read: "leer", change: "editar", send: "enviar", empty: "Marca algo primero, o cancela.",
+    sees: "La aplicación y su IA pueden ver todo lo que lea.", seesLocal: "La aplicación local puede ver todo lo que lea.",
+    changes: "Hace cambios sin volver a preguntarte.", unofficial: "Sin afiliación con Microsoft.",
     lasting: "Desconexión y caducidad",
-    lastingHelp: "Volver a conectar con un nivel inferior no desactiva las conexiones anteriores. Revoca la conexión anterior en tu aplicación o pide al administrador del conector que lo haga. Eliminarla solo del dispositivo puede dejar el acceso activo. El acceso caduca tras 30 días sin uso o 90 días como máximo. Las invitaciones enviadas, los enlaces compartidos y las reglas de reenvío siguen vigentes.",
-    lastingCheck: "Esta comprobación de conexión termina en 2 horas como máximo. Las invitaciones enviadas, los enlaces compartidos y las reglas de reenvío siguen vigentes.",
+    lastingHelp: "El acceso termina tras 30 días sin uso o a los 90 días como máximo. Para terminarlo antes, desconéctalo en tu aplicación o pídeselo a quien administra este conector. Quitar solo la aplicación puede dejar el acceso activo. Volver a conectar con menos cosas activadas no desactiva las conexiones anteriores. Las invitaciones, los enlaces compartidos y las reglas de correo ya creados siguen vigentes.",
+    lastingCheck: "Esta comprobación de conexión termina en 2 horas como máximo. Las invitaciones, los enlaces compartidos y las reglas de correo ya creados siguen vigentes.",
+    technical: "Detalles técnicos",
+    receives: "La aplicación también recibe un identificador estable de tu cuenta y, cuando están disponibles, tu correo y organización. Microsoft da a este conector uno de tres conjuntos de permisos, y el conector bloquea lo que dejes desactivado.",
+    permissions: "Permisos de Microsoft Graph", protocol: "Para iniciar sesión y mantener el acceso también se usan",
+    services: {
+      mail: ["Correo", { edit: "Editar, eliminar y redactar borradores", send: "Enviar en tu nombre", settings: "Cambiar reglas y respuestas automáticas" }],
+      calendar: ["Calendario", { edit: "Editar e invitar a personas" }],
+      files: ["Archivos y SharePoint", { edit: "Editar y compartir mis archivos", sites: "Editar sitios de SharePoint" }],
+      teams: ["Chats y canales de Teams", { send: "Enviar en tu nombre" }],
+      meetings: ["Reuniones, grabaciones y transcripciones"], tasks: ["Tareas", { edit: "Editar" }], contacts: ["Contactos", { edit: "Editar" }],
+      notes: ["OneNote y notas rápidas", { edit: "Editar y compartir" }], people: ["Personas de tu organización"],
+    },
   },
   ja: {
-    subtitle: "Outlook、Teams、OneDrive など", unofficial: "Microsoft とは提携していません。",
-    legend: "アクセスレベル", permissions: "Microsoft Graph の権限",
-    protocol: "サインインとアクセスの継続に使用するその他の権限:",
-    levels: {
-      "read-only": { name: "読み取り専用", does: "アクセスできるデータを読み取り、検索できます。共有メール、ファイル、Teams の会話、録画、文字起こし、組織のプロフィールを含みます。使用するのは読み取り要求と組み込みの検索だけです。" },
-      standard: { name: "標準", tag: "共有・招待が可能", does: "読み取り専用の内容すべてに加えて、メール、予定、ファイル、連絡先、タスク、ノートの作成、編集、削除と、メールの下書きができます。予定表を変更すると招待が送信される場合があります。ファイルとノートブックは共有でき、許可されていれば公開リンクも使えます。" },
-      elevated: { name: "高権限", tag: "あなたの名前で送信可能", does: "標準の内容すべてに加えて、あなたの名前でメールと Teams メッセージを送信し、今後のメールを転送できるメールボックスのルールを変更し、あなたが編集できる SharePoint サイトのドキュメントとリスト項目を編集または削除できます。" },
-    },
-    sees: "アプリとその AI モデルは、返されたデータ、固定のアカウント ID、取得できた場合はメールアドレスと組織名を確認できます。コネクタが操作のたびに確認を求めることはありません。",
-    seesLocal: "ローカルアプリは、返されたデータ、固定のアカウント ID、取得できた場合はメールアドレスと組織名を確認できます。コネクタが操作のたびに確認を求めることはありません。",
-    after: "「接続」を押すと、選択したレベルが承認されます。Microsoft での手続きは自動で完了する場合があります。「キャンセル」を押すと、アクセスを許可せずにアプリに戻ります。",
+    subtitle: "Outlook、Teams、OneDrive など",
+    pick: "最初はすべてオフです。アプリに使わせるものにチェックを入れてください。行を開くと、できることを細かく選べます。",
+    readAll: "すべて読み取り", allOff: "すべてオフ", group: "アプリが使えるもの", whole: "すべて",
+    off: "オフ", read: "読み取り", change: "編集", send: "送信", empty: "先に何かにチェックを入れるか、キャンセルしてください。",
+    sees: "アプリとその AI は、読み取った内容をすべて見ることができます。", seesLocal: "ローカルアプリは、読み取った内容をすべて見ることができます。",
+    changes: "変更は、再確認なしで行われます。", unofficial: "Microsoft とは提携していません。",
     lasting: "接続の解除と有効期限",
-    lastingHelp: "低いレベルで接続し直しても、以前の接続は有効なままです。アプリで以前の接続のアクセス権を取り消すか、コネクタの管理者に依頼してください。端末から削除するだけではアクセスが続く場合があります。30 日間使用しない場合、または最長 90 日で期限が切れます。送信済みの招待、共有リンク、転送ルールは残ります。",
-    lastingCheck: "この接続確認は最長 2 時間で終了します。送信済みの招待、共有リンク、転送ルールは残ります。",
+    lastingHelp: "アクセスは、30 日間使われない場合、または最長 90 日で終了します。それより早く終了するには、アプリで接続を解除するか、このコネクタの管理者に依頼してください。アプリを削除するだけでは、アクセスが続く場合があります。オンにする項目を減らして接続し直しても、以前の接続は有効なままです。作成済みの招待、共有リンク、メールのルールは残ります。",
+    lastingCheck: "この接続確認は最長 2 時間で終了します。作成済みの招待、共有リンク、メールのルールは残ります。",
+    technical: "技術的な詳細",
+    receives: "アプリは、固定のアカウント ID と、取得できた場合はメールアドレスと組織名も受け取ります。Microsoft はこのコネクタに 3 種類の権限セットのいずれかを付与し、オフにした項目はコネクタがブロックします。",
+    permissions: "Microsoft Graph の権限", protocol: "サインインとアクセスの継続に使用するその他の権限:",
+    services: {
+      mail: ["メール", { edit: "編集、削除、下書きの作成", send: "あなたの名前で送信", settings: "ルールと自動応答の変更" }],
+      calendar: ["予定表", { edit: "編集と出席者の招待" }],
+      files: ["ファイルと SharePoint", { edit: "自分のファイルの編集と共有", sites: "SharePoint サイトの編集" }],
+      teams: ["Teams のチャットとチャネル", { send: "あなたの名前で送信" }],
+      meetings: ["会議、録画、文字起こし"], tasks: ["タスク", { edit: "編集" }], contacts: ["連絡先", { edit: "編集" }],
+      notes: ["OneNote と付箋", { edit: "編集と共有" }], people: ["組織のユーザー"],
+    },
   },
 };
 
 export const subtitle = (language: string | null) => copy[localeFor(language)].subtitle;
 
-const code = (id: string) => "<code>" + escape(id) + "</code>";
+// English names, for telling an agent what the user left off.
+export function abilityName(ability: Ability) {
+  const [service, action] = ability.split(".") as [string, string];
+  const [name, labels] = copy.en.services[service]!;
+  return name + ": " + (labels?.[action] ?? "Read");
+}
 
-export const renderChoices: BrokerOptions["renderChoices"] = (levels, { language, check }) => {
-  const text = copy[localeFor(language)];
-  const options = levels.map(({ id, scopes }, i) => {
-    const { name, tag, does } = text.levels[id as LevelName];
-    // The list stays outside the label, so opening it never changes the selection.
-    return `<div class="level"><label><input type="radio" name="level" value="${escape(id)}"${i ? "" : " checked"}>
-      <span><strong>${name}</strong>${tag ? " <em>" + tag + "</em>" : ""}<span>${does}</span></span></label>
-      <details><summary>${text.permissions} (${scopes.length})</summary>
-        <ul>${scopes.map(scope => "<li>" + code(scope) + "</li>").join("")}</ul>
-        <p>${text.protocol} ${["openid", "profile", "offline_access"].map(code).join(" ")}</p></details></div>`;
-  });
-  return `<fieldset class="levels"><legend>${text.legend}</legend>${options.join("")}</fieldset>
-    <p>${check ? text.seesLocal : text.sees}</p><p>${text.after} ${text.unofficial}</p>
-    <details><summary>${text.lasting}</summary><p>${check ? text.lastingCheck : text.lastingHelp}</p></details>`;
+// An extra without its service's Read is ignored, so a closed or unticked section is always off.
+export const resolve: BrokerOptions["resolve"] = chosen => {
+  if (!chosen.length || !chosen.every(value => (abilities as string[]).includes(value))) return;
+  const selected = (chosen as Ability[]).filter(ability => chosen.includes(ability.split(".")[0] + ".read"));
+  return selected.length ? { level: levelFor(selected), selected } : undefined;
 };
 
-// The first submit uses up this page. A second would only show an error.
+const code = (id: string) => "<code>" + escape(id) + "</code>";
+const title = (word: string) => word[0]!.toUpperCase() + word.slice(1);
+
+export const renderChoices: BrokerOptions["renderChoices"] = (levels, { language, check, empty, details }) => {
+  const text = copy[localeFor(language)];
+  const offered = abilities.filter(ability => levels.some(({ id }) => id === levelFor([ability])));
+  const services = Map.groupBy(offered, ability => ability.split(".")[0]!);
+  const label = (ability: Ability) => text.services[ability.split(".")[0]!]![1]?.[ability.split(".")[1]!] ?? title(text.read);
+  const box = (ability: Ability) => `<input type="checkbox" name="choice" value="${ability}" data-kind="${
+    ability.endsWith(".read") ? "read" : ability.endsWith(".send") ? "send" : "change"}">`;
+  const rows = [...services].map(([service, list]) => {
+    const name = text.services[service]![0];
+    if (list.length === 1) return `<div class="svc"><label class="one">${box(list[0]!)}<span>${name}</span><span class="state">${title(text.read)}</span></label></div>`;
+    return `<div class="svc"><input type="checkbox" class="all" aria-label="${name}: ${text.whole}" hidden>
+      <details><summary><span>${name}</span><span class="state"></span></summary>
+        <div class="more" role="group" aria-label="${name}">${list.map(ability => `<label>${box(ability)}${label(ability)}</label>`).join("")}</div></details></div>`;
+  });
+  return `<p class="pick" id="pick">${text.pick}</p>
+    <p class="quick" hidden><button type="button" data-quick="read">${text.readAll}</button><button type="button" data-quick="off">${text.allOff}</button></p>
+    <div class="services" role="group" aria-label="${text.group}" aria-describedby="pick" data-off="${text.off}" data-read="${text.read}" data-change="${text.change}" data-send="${text.send}">${rows.join("")}</div>
+    <p class="empty" role="alert"><span${empty ? "" : " hidden"}>${text.empty}</span></p>
+    <p class="notes">${check ? text.seesLocal : text.sees} ${text.changes} ${text.unofficial}</p>
+    <details><summary>${text.lasting}</summary><p>${check ? text.lastingCheck : text.lastingHelp}</p></details>
+    <details class="technical"><summary>${text.technical}</summary>${details}<p>${text.receives}</p>
+      <dl><dt>${text.permissions}</dt><dd></dd>${offered.map(ability => `<dt>${text.services[ability.split(".")[0]!]![0]}: ${label(ability)}</dt><dd>${abilityScopes[ability].map(code).join(" ")}</dd>`).join("")}</dl>
+      <p>${text.protocol} ${["openid", "profile", "offline_access", "User.Read"].map(code).join(" ")}</p></details>`;
+};
+
 const js = `(() => {
-  const form = document.querySelector("form");
+  const form = document.querySelector("form"), rows = [...form.querySelectorAll(".svc")], words = form.querySelector(".services").dataset;
+  const list = new Intl.ListFormat(document.documentElement.lang, { type: "conjunction" }), empty = form.querySelector(".empty span");
+  const boxes = row => [...row.querySelectorAll("[name=choice]")];
+  function show() {
+    for (const row of rows) {
+      const all = boxes(row), on = all.filter(box => box.checked), master = row.querySelector(".all"), state = row.querySelector(".state");
+      if (master) { master.checked = on.length === all.length; master.indeterminate = on.length > 0 && on.length < all.length; }
+      const kinds = ["read", "change", "send"].filter(kind => on.some(box => box.dataset.kind === kind)).map(kind => words[kind]);
+      state.textContent = kinds.length ? list.format(kinds) : words.off;
+      row.classList.toggle("on", on.length > 0);
+    }
+  }
+  form.addEventListener("change", event => {
+    const row = event.target.closest(".svc");
+    if (!row) return;
+    empty.hidden = true;
+    const [read, ...more] = boxes(row);
+    if (event.target.matches(".all")) {
+      for (const box of [read, ...more]) box.checked = event.target.checked;
+      if (event.target.checked) row.querySelector("details").open = true;
+    } else if (event.target === read) { if (!read.checked) for (const box of more) box.checked = false; }
+    // Editing or sending always includes reading.
+    else if (event.target.checked) read.checked = true;
+    show();
+  });
+  for (const button of form.querySelectorAll("[data-quick]")) button.addEventListener("click", () => {
+    const reading = button.dataset.quick === "read";
+    for (const box of form.querySelectorAll("[name=choice]")) if (!reading || box.dataset.kind === "read") box.checked = reading;
+    empty.hidden = true;
+    show();
+  });
+  for (const element of form.querySelectorAll(".all,.quick")) element.hidden = false;
+  form.classList.add("live");
+  show();
+  // The first submit uses up this page. A second would only show an error.
   let sent = false;
   form.addEventListener("submit", event => {
     if (sent) return event.preventDefault();
+    if (event.submitter?.value === "allow" && !form.querySelector("[name=choice]:checked")) {
+      event.preventDefault();
+      empty.hidden = false;
+      return;
+    }
     sent = true;
     form.setAttribute("aria-busy", "true");
   });
-  addEventListener("pageshow", event => { if (event.persisted) { sent = false; form.removeAttribute("aria-busy"); } });
+  addEventListener("pageshow", event => { show(); if (event.persisted) { sent = false; form.removeAttribute("aria-busy"); } });
 })();`;
 
 const css = `
-.levels{min-width:0;margin:0;padding:0;border:0}
-.levels legend{padding:0;font-size:.875rem;font-weight:600}
-.level{margin-top:8px;border:1px solid var(--line);border-radius:10px}
-.level:has(:checked){border-color:var(--accent);background:color-mix(in srgb,var(--accent) 6%,var(--surface))}
-.level label{display:flex;align-items:flex-start;gap:12px;padding:14px 16px;cursor:pointer}
-.level input{flex:none;width:20px;height:20px;margin:2px 0;accent-color:var(--accent);cursor:pointer}
-.level label span span{display:block;margin-top:3px;font-size:.875rem;color:var(--muted)}
-.level strong{margin-right:6px}
-.level em{display:inline-block;padding:0 6px;border:1px solid;border-radius:5px;font-size:.8125rem;font-style:normal;font-weight:600;color:var(--warn)}
-.level details{margin:-8px 16px 8px 48px;border:0;background:none}
-.level summary{width:fit-content;padding:6px 0}
-.level details p{padding:0 0 6px}
-.level ul{display:flex;flex-wrap:wrap;gap:2px 14px;padding:0 0 6px;list-style:none}
-.content>.levels~p{font-size:.875rem}
+.content>p.pick{color:var(--ink)}
+.content>.quick{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.quick button{min-height:36px;padding:6px 14px;border:1px solid var(--line);border-radius:18px;background:var(--surface);color:var(--ink);font-size:.875rem;font-weight:600;cursor:pointer}
+.quick button:hover{border-color:var(--muted);background:var(--subtle)}
+.content>.services{margin-top:12px;border:1px solid var(--line);border-radius:10px}
+.svc{position:relative}
+.svc+.svc{border-top:1px solid var(--line)}
+.svc input{flex:none;width:20px;height:20px;margin:0;accent-color:var(--accent);cursor:pointer}
+.svc .all{position:absolute;left:14px;top:15px;z-index:1}
+.svc details{border:0;background:none;font-size:inherit}
+.svc summary,.svc .one{display:flex;align-items:center;gap:12px;min-height:50px;padding:10px 14px;color:var(--ink);font-weight:600;line-height:1.3;cursor:pointer;list-style:none}
+.svc summary::-webkit-details-marker{display:none}
+.live .svc summary{padding-left:46px}
+.svc summary:hover{text-decoration:none;background:var(--subtle)}
+.state{margin-left:auto;text-align:right;font-size:.875rem;font-weight:450;color:var(--muted)}
+.svc summary span,.svc .one span{overflow-wrap:normal}
+.svc:not(.on) .state{white-space:nowrap}
+.state::first-letter{text-transform:uppercase}
+.on .state{color:var(--accent);font-weight:600}
+.svc summary::after{content:"";flex:none;width:8px;height:8px;margin:0 4px;border:solid var(--muted);border-width:0 2px 2px 0;transform:rotate(-45deg);transition:transform .15s}
+.svc details[open] summary::after{transform:rotate(45deg)}
+.svc .one .state{margin-right:28px}
+.more{display:grid;gap:2px;padding:0 14px 10px 46px}
+.more label{display:flex;align-items:center;gap:10px;min-height:36px;font-size:.9375rem;line-height:1.3;cursor:pointer}
+.content>.empty{margin-top:8px;color:var(--danger);font-weight:600}
+.content>p.notes{font-size:.875rem}
+.technical dd code{display:inline-block;margin-right:6px}
+.actions{position:sticky;bottom:0;z-index:2}
+:root{scroll-padding-bottom:6rem}
 form[aria-busy] .actions button{opacity:.6;cursor:progress}
-@media (forced-colors:active){.level:has(:checked){outline:2px solid Highlight;outline-offset:-2px}}
+@media (pointer:coarse){.more label,.quick button{min-height:44px}}
+@media (max-height:560px){:root{scroll-padding-bottom:0}.actions{position:static}}
+@media (forced-colors:active){.svc summary::after{border-color:CanvasText}}
 `;
 export const choiceAssets = { css, js };

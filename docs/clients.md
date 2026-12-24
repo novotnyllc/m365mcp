@@ -5,7 +5,7 @@ A connected client sees three general tools, plus a named tool for each everyday
 | Tool | Input | Result |
 | --- | --- | --- |
 | `get_me` | `{}` | The verified identity of the connected account |
-| `microsoft365_discover` | `{"query"?: string}` | `{level, scopes, endpoints}` |
+| `microsoft365_discover` | `{"query"?: string}` | `{abilities, scopes, endpoints}` |
 | `microsoft365_execute` | `{path, method?, query?, headers?, body?, output?}` | `{status, headers, body}` or `{status, headers, download}` |
 
 ## Everyday lookups
@@ -29,7 +29,7 @@ These tools only read. A client can allow them without a prompt and still ask be
 
 ## Discover
 
-Call with `{}` to see the connection's [access level](permissions.md) and its scopes. A missing or blank query returns an empty `endpoints` list.
+Call with `{}` to see what the user [turned on](permissions.md) and the matching scopes. A missing or blank query returns an empty `endpoints` list.
 
 To look up an API, give the HTTP method and Graph path.
 
@@ -41,9 +41,7 @@ Use up to 256 characters. Each word must match the method, path or a matching sc
 
 Each result gives the `method`, versioned `path` and matching `scopes`. Discovery returns up to 12 results without paging. Use a more specific path to narrow the results.
 
-Discovery filters suggestions using Microsoft’s delegated permission metadata and the connection’s current scopes. An empty result can mean the metadata lacks a match. A suggested API may still require a license, role or access to the specific resource. You can send a request directly with `microsoft365_execute` whether or not it appears in discovery. Graph decides whether to allow it.
-
-On a Read-only connection, discovery lists only `GET` endpoints.
+Discovery filters suggestions using Microsoft’s delegated permission metadata and what the user turned on. An empty result can mean the metadata lacks a match. A suggested API may still require a license, role or access to the specific resource. You can send a request directly with `microsoft365_execute` whether or not it appears in discovery. The connector refuses it if it needs something the user left off. Otherwise Graph decides.
 
 ## Execute
 
@@ -52,7 +50,7 @@ Use the Microsoft Graph [v1.0 reference](https://learn.microsoft.com/graph/api/o
 | Field | Rule |
 | --- | --- |
 | `path` | Starts with `/v1.0/` or `/beta/`, or is a full `https://graph.microsoft.com` URL with a version |
-| `method` | `GET` by default. Standard and Elevated also accept `POST`, `PATCH`, `PUT` and `DELETE`. Read-only returns `read_only` for them |
+| `method` | `GET` by default. Also `POST`, `PATCH`, `PUT` and `DELETE`, when the user turned on what the change needs |
 | `query` | Use plain string, number or Boolean values. The connector URL-encodes them |
 | `headers` | `Prefer`, `ConsistencyLevel`, `If-Match`, `If-None-Match`, `Accept`, `Content-Type`, `Range`, `Content-Range` and `Workbook-Session-Id` |
 | `body` | Pass the JSON value directly without stringifying it. For text, send a string with an explicit non-JSON `Content-Type` |
@@ -70,7 +68,7 @@ Use `$select` and `$top` to keep results small. This request reads three fields 
 {"path": "/v1.0/me/messages", "query": {"$top": 5, "$select": "subject,from,receivedDateTime", "$orderby": "receivedDateTime desc"}}
 ```
 
-Create a calendar event. This runs immediately at Standard or Elevated.
+Create a calendar event. This runs immediately when calendar editing is on.
 
 ```json
 {"path": "/v1.0/me/events", "method": "POST", "body": {"subject": "Planning", "start": {"dateTime": "2030-01-15T10:00:00", "timeZone": "UTC"}, "end": {"dateTime": "2030-01-15T10:30:00", "timeZone": "UTC"}}}
@@ -96,7 +94,13 @@ Graph errors come back as results. A request without the needed scope looks like
 
 An error with a `detail` that says a change may have been made means Graph accepted the request but its response could not be returned. Do not send it again.
 
-For a 403, call `microsoft365_discover` with `{}` and compare the returned scopes with the endpoint’s documented permission options. If access is missing, explain what the request needs. Let the user decide whether to reconnect at a higher level. Do not start a new sign-in on your own.
+A request that needs something the user left off returns `turned_off` and names it. Tell the user what is missing and let them decide whether to connect again.
+
+```json
+{"error": "turned_off", "detail": "The user left this off: Mail: Send as you. Only the user can turn more on, by connecting again."}
+```
+
+For a 403, call `microsoft365_discover` with `{}` and compare the returned scopes with the endpoint’s documented permission options. If access is missing, explain what the request needs. Let the user decide whether to reconnect and turn more on. Do not start a new sign-in on your own.
 
 ## Files and large results
 
@@ -124,7 +128,7 @@ Clients that declare `download` in the draft [MCP files extension](https://githu
 - A request is at most 256 KiB and a response at most 512 KiB. Larger `GET` results return a [download](#files-and-large-results).
 - Each request has 15 seconds. A download has 15 seconds to start and no limit once it is running.
 - The connector sends each request once and never retries. After a timeout on a write, the change may or may not have happened. Read the resource before sending it again.
-- Creating, changing or deleting a Graph subscription returns `subscriptions_blocked`, or `read_only` on a Read-only connection.
+- Creating, changing or deleting a Graph subscription returns `subscriptions_blocked`.
 - For the next page, pass the entire `@odata.nextLink` URL unchanged as `path` and omit `query`.
 
 ## Confirm before writing

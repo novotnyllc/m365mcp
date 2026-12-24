@@ -46,7 +46,7 @@ flowchart LR
 1. Deploy with the closed policy and no route. Record the OIDC issuer and Worker subject from the deployment and compare them with your account.
 2. Complete [setup](setup.md) through consent verification.
 3. Bind a [custom domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) equal to `ISSUER`. The MCP endpoint is `ISSUER/mcp`. `ISSUER/mcp/v2` is the same server, for clients that keep an old name or tool list for the first address.
-4. Invite only one test member. Run the [Connection check](setup.md#operator-connection-check) at each level, confirm the level and permissions with `microsoft365_discover`, then test one read, renewal and revocation.
+4. Invite only one test member. Run the [Connection check](setup.md#operator-connection-check) once for each level, by turning on only reading, then calendar editing, then sending mail. Confirm the choices and permissions with `microsoft365_discover`, then test one read, renewal and revocation.
 5. Confirm that a guest, an uninvited member and a member of another tenant are refused.
 6. Keep invitations limited to the members who need this access.
 

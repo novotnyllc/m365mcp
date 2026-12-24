@@ -12,6 +12,8 @@ export type Grant = {
   generation: number;
   profileId: string;
   level: string;
+  // What the person turned on. Undefined for a connection that approved everything in its level.
+  selected?: readonly string[];
   scopes: readonly string[];
   recheck(): void;
   dispatch<T>(prepare: (bearer: string) => () => Promise<T>): Promise<T>;
@@ -29,8 +31,10 @@ export type BrokerOptions = {
   download?(target: unknown, grant: Grant, signal: AbortSignal): Promise<ReadableStream | null>;
   subtitle?: Summary;
   choiceAssets?: { css: string; js: string };
-  // Radio options named level. Check is true for the operator's own two-hour connection.
-  renderChoices(levels: readonly Level[], context: { language: string | null; check: boolean }): string;
+  // The level a submitted selection needs and the part of it to keep, or undefined when it is not valid.
+  resolve(chosen: readonly string[]): { level: string; selected: readonly string[] } | undefined;
+  // Options named choice. Details holds what the app says about itself, for people who want it. Empty follows a form with nothing chosen. Check is true for the operator's own two-hour connection.
+  renderChoices(levels: readonly Level[], context: { language: string | null; check: boolean; empty: boolean; details: string }): string;
 };
 
 type Stamp = Pick<Grant, 'clientId' | 'lineage' | 'generation'>;
@@ -39,12 +43,14 @@ type Family = RecordBinding & Stamp & {
   credential: Credential;
   absolute: number;
   app: string;
+  selected?: readonly string[];
   policy: string;
 };
 type Offer = {
   auth: Authorization;
   identity: Identity;
   app: string;
+  selected: readonly string[];
   policy: string;
   expires: number;
 };
@@ -232,7 +238,7 @@ export class Authority {
       this.vault.sql.exec('DELETE FROM broker_records WHERE id=?', id);
       const family: Family = {
         clientId, lineage: offer.lineage, generation: 1,
-        app: offer.app, policy: this.version,
+        app: offer.app, selected: offer.selected, policy: this.version,
         subject: subject(offer.identity), identity: offer.identity, credential: offer.credential,
         absolute: Date.now() + (clientId === this.issuer + checkPath ? checkLifetime : 90 * day), expires: 0,
       };
@@ -341,7 +347,7 @@ export class Authority {
     return {
       ...stamp(family), profileId: this.vault.profile(family.identity),
       identity: { ...family.identity, nickname: this.invited(family.identity).label?.trim() },
-      level: this.#level(family.app)!.id,
+      level: this.#level(family.app)!.id, selected: family.selected,
       get scopes() { return Object.freeze(live().credential.scopes); },
       recheck,
       dispatch: async prepare => {

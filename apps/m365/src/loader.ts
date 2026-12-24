@@ -1,6 +1,6 @@
 import type { WorkerEntrypoint } from "cloudflare:workers";
 import type { Signals } from "@m365mcp/broker/src/signals.ts";
-import type { Grant } from "@m365mcp/broker/src/oauth.ts";
+import type { Connection } from "./connection.ts";
 import { bridge, program } from "./bridge.ts";
 import { PROGRAM_SEAL } from "./program-version.ts";
 import { disposeRPC } from "./program-rpc.ts";
@@ -27,7 +27,7 @@ export function programs(storage: Pick<DurableObjectStorage, "sql" | "sync">, en
 
   return {
     enabled,
-    async run(grant: Grant, input: unknown, signal: AbortSignal): Promise<ProgramResult> {
+    async run(grant: Connection, input: unknown, signal: AbortSignal): Promise<ProgramResult> {
       if (!enabled || signal.aborted) {
         signals?.count("guest_denied");
         throw Error();

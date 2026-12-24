@@ -39,12 +39,13 @@ export function fixture(t) {
   const levels = Object.entries(levelScopes).map(([id, scopes]) => ({ id, clientId: apps[id], scopes: [...scopes] }));
   const options = {
     audience: 'api://' + crypto.randomUUID(), name: 'Fixture', levels,
-    renderChoices: options => options.map(({ id }, i) =>
-      `<input type="radio" name="level" value="${id}"${i ? '' : ' checked'}>`).join(''),
+    resolve: chosen => chosen.length === 1 && Object.hasOwn(levelScopes, chosen[0]) ? { level: chosen[0], selected: chosen } : undefined,
+    renderChoices: (options, { empty, details }) => details + (empty ? 'Nothing chosen' : '') + options.map(({ id }, i) =>
+      `<input type="radio" name="choice" value="${id}"${i ? '' : ' checked'}>`).join(''),
     async handle(request, grant) {
       assert.ok(!request.headers.has('Authorization') && !request.headers.has('Cookie'));
       return Response.json({
-        profile: grant.profileId, generation: grant.generation, lineage: grant.lineage, level: grant.level, scopes: grant.scopes,
+        profile: grant.profileId, generation: grant.generation, lineage: grant.lineage, level: grant.level, selected: grant.selected, scopes: grant.scopes,
       });
     },
   };
@@ -55,7 +56,7 @@ export function fixture(t) {
   }
   async function consent(page, level = 'read', decision = 'allow', headers) {
     return broker.fetch(post(issuer + '/oauth/consent', [
-      ['csrf', await csrf(page)], ['decision', decision], ...[level].flat().map(id => ['level', id]),
+      ['csrf', await csrf(page)], ['decision', decision], ...[level].flat().map(id => ['choice', id]),
     ], { Cookie: cookie(page), Origin: issuer, ...headers }));
   }
   function callback(page, claims = {}) {

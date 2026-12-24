@@ -53,7 +53,7 @@ async function connect(dispatch, microsoft, locale, pin = client_id) {
     assert.ok(html.includes("Example Cooperative") && html.includes(readLabel));
     assert.ok(html.includes(writeLabel) && html.includes(warning));
     const csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
-    const body = new URLSearchParams({ csrf, decision: "allow", level: html.match(/<input type="radio" name="level" value="([^"]+)" checked>/)[1] });
+    const body = new URLSearchParams({ csrf, decision: "allow", choice: html.match(/<input type="radio" name="choice" value="([^"]+)" checked>/)[1] });
     return send("/oauth/consent", { method: "POST", headers: { Cookie: cookie(page), Origin: ISSUER }, body });
   }
   async function callback(response) {

@@ -32,17 +32,18 @@ npm run build:example
 
 ## What the broker does for you
 
-The broker handles OAuth metadata, client metadata and registration, PKCE, the Entra sign-in, the access page, encrypted token storage, rotation and revocation. You supply five options.
+The broker handles OAuth metadata, client metadata and registration, PKCE, the Entra sign-in, the access page, encrypted token storage, rotation and revocation. You supply six options.
 
 | Option | Purpose |
 | --- | --- |
 | `name` | The name shown on the sign-in page |
 | `audience` | The identifier of the API whose delegated scopes you request |
 | `levels` | A list of `{id, clientId, scopes}` entries, least access first. Each has its own Entra application. The example has one |
-| `renderChoices` | Returns the HTML for the levels, as radio options named `level` |
+| `renderChoices` | Returns the HTML for the choices, as inputs named `choice` |
+| `resolve(chosen)` | Turns the submitted choices into `{level, selected}`, or returns nothing to show the page again |
 | `handle(request, grant)` | Your MCP handler, called after the broker has authenticated the connection |
 
-The grant has `level`, `scopes`, `identity` and `profileId`. Call `grant.dispatch(prepare)` to make a request with the user's delegated token and `grant.recheck()` to confirm the connection is still valid before releasing a result. Your handler decides what a request may do, and your API must validate the token it receives.
+The grant has `level`, `selected`, `scopes`, `identity` and `profileId`. Call `grant.dispatch(prepare)` to make a request with the user's delegated token and `grant.recheck()` to confirm the connection is still valid before releasing a result. Your handler decides what a request may do and must enforce any choice finer than a level, and your API must validate the token it receives.
 
 ## Adapt it
 

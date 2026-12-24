@@ -28,18 +28,18 @@ async function document(response, stage) {
 test('A missing organization or member name never exposes an ID as a display label', async t => {
   const f = fixture(t);
   for (const [language, member, organization] of [
-    ['en', 'Signed-in member', 'Organization name unavailable'],
-    ['es-ES', 'Miembro autenticado', 'Nombre de la organización no disponible'],
-    ['ja', 'サインイン済みのメンバー', '組織名を取得できません'],
+    ['en', 'a member', 'Organization name unavailable'],
+    ['es-ES', 'miembro', 'Nombre de la organización no disponible'],
+    ['ja', 'メンバー', '組織名を取得できません'],
   ]) {
     const login = await f.start();
     const callback = f.callback(login, { name: oid });
     callback.headers.set('Accept-Language', language);
     const html = await (await f.broker.fetch(callback)).text();
-    const visible = html.split('<details>')[0];
+    const visible = html.split('<dl>')[0];
     assert.ok(visible.includes(member) && visible.includes(organization));
     assert.ok(!visible.includes(oid) && !visible.includes(tid));
-    assert.ok(html.includes('(' + tid + ')') && html.includes('(' + oid + ')'));
+    assert.ok(html.includes('>' + tid + '<') && html.includes('>' + oid + '<'));
   }
 });
 

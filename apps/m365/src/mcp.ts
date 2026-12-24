@@ -4,9 +4,9 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
-import type { Grant } from "@m365mcp/broker/src/oauth.ts";
+import { canChange, type Connection } from "./connection.ts";
 import type { Programs } from "./loader.ts";
-import { about, call, filesExtension, readLevel, toolError, tools } from "./tools.ts";
+import { about, call, filesExtension, toolError, tools } from "./tools.ts";
 
 const current = "2026-07-28";
 const legacy = ["2025-11-25", "2025-06-18"];
@@ -49,8 +49,8 @@ function error(status: number, code: number, message: string, id?: number | stri
 }
 
 // Some clients read only the start, so say when to use this connection first.
-function instructions(grant: Grant) {
-  return about(grant, "When the user asks about any of these and does not name another account or service, use this connection. ") + (readLevel(grant) ? "This connection is Read-only. " : writes) + rules;
+function instructions(grant: Connection) {
+  return about(grant, "When the user asks about any of these and does not name another account or service, use this connection. ") + (canChange(grant) ? writes : "This connection can only read. ") + rules;
 }
 
 function accepts(headers: Headers) {
@@ -60,7 +60,7 @@ function accepts(headers: Headers) {
 
 // SDK v1 handles the legacy envelopes. Modern HTTP carries metadata on each request, without a session.
 export async function mcp(
-  request: Request, grant: Grant, programs?: Pick<Programs, "enabled" | "run">,
+  request: Request, grant: Connection, programs?: Pick<Programs, "enabled" | "run">,
 ) {
   const { headers } = request;
   // Someone with two accounts in one client needs a different name to say for each.

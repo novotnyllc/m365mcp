@@ -5,6 +5,7 @@ import { client, provider } from "@m365mcp/broker/test/provider.mjs";
 import { storage } from "@m365mcp/broker/test/storage.mjs";
 import { createApplication } from "../src/application.ts";
 import { delegatedScopes, levelScopes } from "@m365mcp/graph/src/scopes.ts";
+import { abilities, levelFor } from "@m365mcp/graph/src/abilities.ts";
 
 const issuer = "https://fixture.example";
 const resource = issuer + "/mcp";
@@ -40,7 +41,7 @@ function setup(t) {
   const callback = (page, claims = {}) => app.fetch(new Request(microsoft.callback(location(page), claims), {
     headers:{ Cookie:cookie(page) },
   }));
-  async function connect(level) {
+  async function connect(level, chosen = abilities.filter(ability => ["read-only", "standard", "elevated"].indexOf(levelFor([ability])) <= ["read-only", "standard", "elevated"].indexOf(level))) {
     const login = await start();
     assert.equal(login.status, 303);
     assert.equal(location(login).searchParams.get("scope"), "openid profile");
@@ -52,11 +53,11 @@ function setup(t) {
     assert.match(html, /Connector for M365/);
     assert.match(html, /Outlook, Teams, OneDrive and more/);
     assert.match(html, /Not affiliated with Microsoft/);
-    assert.match(html, /does not ask again before each action/);
-    assert.deepEqual(html.match(/value="[\w-]+" checked/g), ['value="read-only" checked']);
+    assert.match(html, /without asking you again/);
+    assert.doesNotMatch(html, / checked/);
     const delegated = await app.fetch(new Request(issuer + "/oauth/consent", {
       method:"POST", headers:{ Origin:issuer, Cookie:cookie(page) },
-      body:new URLSearchParams([["csrf",html.match(/name="csrf" value="([^"]+)"/)[1]],["decision","allow"],["level",level]]),
+      body:new URLSearchParams([["csrf",html.match(/name="csrf" value="([^"]+)"/)[1]],["decision","allow"],...chosen.map(value => ["choice",value])]),
     }));
     assert.equal(delegated.status, 303);
     assert.equal(location(delegated).searchParams.get("client_id"), apps[level]);
@@ -129,7 +130,7 @@ test("discovery filters the same account’s APIs by the current grant", async t
 test("an uninvited identity never reaches the scope picker or Graph", async t => {
   const {start,callback,requests} = setup(t);
   const denied = await callback(await start(), {oid:crypto.randomUUID()});
-  assert.doesNotMatch(await denied.text(), /name="level"/);
+  assert.doesNotMatch(await denied.text(), /name="choice"/);
   assert.equal(requests.length,0);
 });
 
@@ -143,4 +144,14 @@ test("missing, repeated or malformed application IDs stop the connector before a
     assert.throws(() => createApplication(db, { ...env, ...change }));
     assert.equal(count(), before);
   }
+});
+
+test("calendar editing alone blocks mail that Microsoft's token would allow", async t => {
+  const { connect, requests } = setup(t);
+  const calendar = await connect("standard", ["calendar.read", "calendar.edit"]);
+  assert.deepEqual((await calendar("microsoft365_discover")).abilities, ["calendar.read", "calendar.edit"]);
+  await assert.rejects(calendar("microsoft365_execute", { path: "/v1.0/me/messages" }));
+  assert.equal(requests.length, 0);
+  await calendar("microsoft365_execute", { method: "POST", path: "/v1.0/me/events", body: {} });
+  assert.equal(requests.length, 1);
 });

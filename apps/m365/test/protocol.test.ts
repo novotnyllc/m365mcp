@@ -4,13 +4,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { Grant } from "@m365mcp/broker/src/oauth.ts";
+import { abilities, abilityScopes } from "@m365mcp/graph/src/abilities.ts";
+import { connection, type Connection } from "../src/connection.ts";
 import { mcp } from "../src/mcp.ts";
 
 const url = new URL("https://example.test/mcp");
-const account: Grant = {
+const account: Connection = {
   identity: { tid: "tenant", oid: "subject", name: "Sam", email: "sam@a.example", nickname: "Example" },
-  profileId: "pr_first", lineage: "first", clientId: "client", generation: 1, level: "elevated", scopes: ["Mail.Read"],
+  profileId: "pr_first", lineage: "first", clientId: "client", generation: 1, level: "elevated", scopes: ["Mail.Read"], abilities,
   recheck() {},
   dispatch() { throw new Error("unexpected dispatch"); },
   link() { throw new Error("unexpected link"); },
@@ -146,7 +147,7 @@ test("closed inputs, local discovery and disabled guest code never dispatch a re
   ]) assert.equal((await json(post(body))).result.isError, true);
   for (const input of [{}, { query: "" }, { query: " \t " }]) {
     const { result } = await json(post(tool("microsoft365_discover", input)));
-    assert.deepEqual(singlePayload(result), { level: "elevated", scopes: ["Mail.Read"], endpoints: [] });
+    assert.deepEqual(singlePayload(result), { abilities, scopes: ["Mail.Read"], endpoints: [] });
   }
   const { result } = await json(post(tool("microsoft365_discover", {query: "messages"})));
   const found = singlePayload(result);
@@ -169,7 +170,7 @@ test("writes dispatch once with selected delegated credentials, including errors
     return next;
   });
   let valid = true, sent = 0;
-  const actor: Grant = {
+  const actor: Connection = {
     ...account, scopes: ["Mail.ReadWrite"], recheck() { if (!valid) throw new Error("withdrawn"); },
     dispatch(prepare) { sent++; return prepare("fixture-secret")(); },
   };
@@ -203,7 +204,7 @@ test("writes dispatch once with selected delegated credentials, including errors
   assert.equal(sent, 5);
   assert.equal(calls.length, 5);
   assert.deepEqual(calls.map(c => c.method), ["POST", "DELETE", "GET", "GET", "POST"]);
-  const revoked: Grant = { ...actor, async dispatch(prepare) {
+  const revoked: Connection = { ...actor, async dispatch(prepare) {
     replies.push(Response.json({ body: "private" }));
     const result = await actor.dispatch(prepare);
     valid = false;
@@ -301,7 +302,7 @@ test("everyday tools appear only with their scope and send one fixed read", asyn
     calls.push(req);
     return Response.json({ value: [] });
   });
-  const actor = (scopes: string[]): Grant => ({ ...account, scopes, dispatch(prepare) { return prepare("fixture-secret")(); } });
+  const actor = (scopes: string[]): Connection => ({ ...account, scopes, dispatch(prepare) { return prepare("fixture-secret")(); } });
   const names = async (scopes: string[]) => (await json(post(request("tools/list"), {}, actor(scopes)))).result.tools
     .filter((item: { name: string }) => /outlook|onedrive/.test(item.name));
   assert.deepEqual(await names(["User.Read", "Mail.Send", "Mail.ReadBasic", "Presence.Read"]), []);
@@ -380,7 +381,7 @@ test("instructions say when to use the connection without listing tools", async 
 test("every readable service has a named tool with a documented call and scope", async t => {
   const calls: Request[] = [];
   t.mock.method(globalThis, "fetch", async (req: Request) => { calls.push(req); return Response.json({ value: [] }); });
-  const actor = (scopes: string[]): Grant => ({ ...account, scopes, dispatch(prepare) { return prepare("fixture-secret")(); } });
+  const actor = (scopes: string[]): Connection => ({ ...account, scopes, dispatch(prepare) { return prepare("fixture-secret")(); } });
   const link = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0?context=%7b%7d";
   for (const [scope, name, input, path, method = "GET"] of [
     ["Chat.Read", "list_teams_chats", {}, "/me/chats"],
@@ -440,7 +441,7 @@ test("a file gives one link, in the files extension only when the client and fil
   let response = () => new Response("%PDF", { headers: { "content-type": "application/pdf", "content-length": "4" } });
   let full = false;
   t.mock.method(globalThis, "fetch", async () => response());
-  const actor: Grant = { ...account, dispatch(prepare) { return prepare("fixture-secret")(); },
+  const actor: Connection = { ...account, dispatch(prepare) { return prepare("fixture-secret")(); },
     link(request) { requests.push(request); return full ? undefined : { url: secret, expires: Date.UTC(2030, 0) }; } };
   const run = async (files: object | undefined, name = "get_outlook_attachment", input: object = { message_id: "m/1", attachment_id: "a=" }, modern = true) => {
     const _meta = { ...meta, "io.modelcontextprotocol/clientCapabilities": files ? { extensions: { "io.modelcontextprotocol/files": files } } : {} };
@@ -487,51 +488,60 @@ test("a file gives one link, in the files extension only when the client and fil
   assert.deepEqual(discovered.result.capabilities.extensions, { "io.modelcontextprotocol/files": {} });
 });
 
-test("a Read-only connection sends only GET and built-in searches, and is described that way", async t => {
+test("a connection uses only what is turned on, and is described that way", async t => {
   const calls: Request[] = [];
   t.mock.method(globalThis, "fetch", async (req: Request) => { calls.push(req); return Response.json({ value: [] }); });
-  const reader: Grant = { ...account, level: "read-only", scopes: levelScopes["read-only"], dispatch(prepare) { return prepare("fixture-secret")(); } };
-  const run = async (name: string, input: object, grant = reader) => (await json(post(tool(name, input), {}, grant))).result;
-  for (const input of [
-    ...["POST", "PUT", "PATCH", "DELETE"].map(method => ({ method, path: "/v1.0/me/events/id/forward", body: {} })),
-    { method: "POST", path: "/v1.0/$batch", body: { requests: [{ id: "1", method: "GET", url: "/me" }] } },
-  ]) {
-    const result = await run("microsoft365_execute", input);
-    assert.equal(result.isError, true);
-    const { error, detail } = singlePayload(result);
-    assert.equal(error, "read_only");
-    assert.match(detail, /Only the user can choose a higher level/);
-  }
-  for (const input of [{ path: "/v1.0/shares/x", headers: { Prefer: "redeemSharingLink" } }, { path: "/v1.0/me", body: {} }]) {
-    assert.deepEqual(singlePayload(await run("microsoft365_execute", input)), { error: "invalid_arguments" });
-  }
-  assert.equal(calls.length, 0);
-  assert.equal((await run("microsoft365_execute", { path: "/v1.0/me/messages" })).isError, false);
-  for (const name of ["search_sharepoint", "search_teams_messages"]) assert.equal((await run(name, { query: "x" })).isError, false);
-  assert.deepEqual(calls.map(call => call.method), ["GET", "POST", "POST"]);
-  const found = singlePayload(await run("microsoft365_discover", { query: "/me/events" }));
-  assert.equal(found.level, "read-only");
-  assert.ok(found.endpoints.length && found.endpoints.every((hit: { method: string }) => hit.method === "GET"));
-  const describe = async (grant: Grant) => {
+  const base = { ...account, scopes: levelScopes.elevated, dispatch(prepare: (bearer: string) => () => Promise<unknown>) { return prepare("fixture-secret")(); } } as Connection;
+  const run = async (grant: Connection, name: string, input: object) => (await json(post(tool(name, input), {}, grant))).result;
+  const describe = async (grant: Connection) => {
     const { result } = await json(post(request("tools/list"), {}, grant));
     const start = await json(post(request("initialize", { protocolVersion: "2025-06-18", capabilities: {},
       clientInfo: { name: "client", version: "1" } }), {}, grant));
-    return { execute: result.tools.at(-1), instructions: start.result.instructions as string };
+    return { names: result.tools.map((item: { name: string }) => item.name) as string[], execute: result.tools.at(-1), instructions: start.result.instructions as string };
   };
+  // Microsoft's token holds every permission here. Only the calendar may be used.
+  const calendar = connection({ ...base, selected: ["calendar.read", "calendar.edit"] });
+  assert.deepEqual(calendar.scopes.toSorted(), ["Calendars.Read", "Calendars.Read.Shared", "Calendars.ReadBasic", "Calendars.ReadWrite", "Place.Read.All", "User.Read"]);
+  const shown = await describe(calendar);
+  assert.deepEqual(shown.names, ["get_me", "list_outlook_calendar_events", "microsoft365_discover", "microsoft365_execute"]);
+  assert.match(shown.instructions, /calendar/);
+  assert.doesNotMatch(shown.instructions, /inbox|Teams|OneDrive/);
+  assert.equal((await run(calendar, "microsoft365_execute", { method: "POST", path: "/v1.0/me/events", body: {} })).isError, false);
+  for (const [input, detail] of [
+    [{ path: "/v1.0/me/messages" }, /left this off: Mail: Read\. Only the user/], [{ method: "POST", path: "/v1.0/me/sendMail", body: {} }, /Mail: Send as you/],
+    [{ method: "PATCH", path: "/v1.0/drives/d/items/i", body: {} }, /Edit SharePoint sites.*use \/me\/drive/], [{ path: "/v1.0/me/settings" }, /not covered/],
+  ] as const) {
+    const refused = singlePayload(await run(calendar, "microsoft365_execute", input));
+    assert.equal(refused.error, "turned_off");
+    assert.match(refused.detail, detail);
+  }
+  assert.equal((await json(post(tool("search_outlook_email", {}), {}, calendar), 400)).error.code, -32602);
+  const found = singlePayload(await run(calendar, "microsoft365_discover", { query: "/me/messages" }));
+  assert.deepEqual(found, { abilities: calendar.abilities, scopes: calendar.scopes, endpoints: [] });
+  assert.deepEqual(calls.map(call => call.method + " " + new URL(call.url).pathname), ["POST /v1.0/me/events"]);
+
+  const reader = connection({ ...base, selected: abilities.filter(ability => ability.endsWith(".read")) });
   const read = await describe(reader);
   assert.equal(read.execute.annotations.readOnlyHint, true);
-  assert.deepEqual(read.execute.inputSchema.properties.method.enum, ["GET"]);
-  assert.equal(read.execute.inputSchema.properties.body, undefined);
-  assert.doesNotMatch(read.execute.description + read.instructions, /Writes|Changes run/);
-  assert.match(read.instructions, /Read-only/);
-  const standard = await describe({ ...reader, level: "standard" });
-  assert.equal(standard.execute.annotations.destructiveHint, true);
-  assert.match(standard.instructions, /Changes run immediately/);
+  assert.match(read.instructions + read.execute.description, /can only read/);
+  assert.doesNotMatch(read.instructions + read.execute.description, /Writes run|Changes run/);
+  for (const name of ["search_sharepoint", "search_teams_messages"]) assert.equal((await run(reader, name, { query: "x" })).isError, false);
+  assert.equal((await run(reader, "microsoft365_execute", { method: "POST", path: "/v1.0/me/calendar/getSchedule", body: {} })).isError, false);
+  assert.equal(singlePayload(await run(reader, "microsoft365_execute", { method: "POST", path: "/v1.0/me/events/id/forward", body: {} })).error, "turned_off");
+});
+
+test("connections made before individual choices keep everything their level approved", () => {
+  for (const [level, count] of [["read-only", 9], ["standard", 15], ["elevated", 19]] as const) {
+    const before = connection({ ...account, level, scopes: levelScopes[level], selected: undefined });
+    assert.equal(before.abilities.length, count);
+    assert.deepEqual(before.scopes.toSorted(), [...levelScopes[level]].toSorted());
+    assert.ok(before.abilities.every(ability => abilityScopes[ability].every(scope => levelScopes[level].includes(scope))));
+  }
 });
 
 test("no level can create a subscription", async () => {
-  for (const level of ["standard", "elevated"]) {
-    const { result } = await json(post(tool("microsoft365_execute", { method: "POST", path: "/v1.0/subscriptions", body: {} }), {}, { ...account, level }));
+  for (const selected of [["mail.read", "mail.send"], undefined]) {
+    const { result } = await json(post(tool("microsoft365_execute", { method: "POST", path: "/v1.0/subscriptions", body: {} }), {}, connection({ ...account, scopes: levelScopes.elevated, selected })));
     assert.equal(singlePayload(result).error, "subscriptions_blocked");
     assert.match(singlePayload(result).detail, /never creates or changes/);
   }

@@ -21,10 +21,11 @@ async function lifecycle(f, client_id, redirect_uri, shown) {
   assert.equal(login.status, 303);
   const page = await f.broker.fetch(f.callback(login));
   const html = (await page.clone().text()).replace(/\s+/g, ' ');
-  assert.ok(html.includes('<strong><bdi dir="ltr">' + shown.destination + '</bdi></strong> <code dir="ltr">' + redirect_uri + '</code>'));
-  assert.ok(html.includes('<dt>Name supplied by the app</dt><dd><bdi>' + shown.name + '</bdi></dd>'));
+  // Names and addresses the app supplies stay in the technical details.
+  assert.ok(html.includes('<dt>Name supplied by the app</dt><dd><bdi dir="ltr">' + shown.name + '</bdi></dd>'));
+  assert.ok(html.includes('<dt>Return address</dt><dd><bdi dir="ltr">' + redirect_uri + '</bdi></dd>'));
   assert.equal(/<dt>App information from<\/dt><dd><bdi dir="ltr">([^<]+)/.exec(html)?.[1], shown.host);
-  assert.equal(/A local app on this device|Your device chooses/.exec(html)?.[0], shown.note);
+  assert.match(html, /<p class="lead">Only continue if you started this\. If not, close this tab\.<\/p>/);
   // form-action would also block redirects made by the client's own callback.
   assert.doesNotMatch(page.headers.get('Content-Security-Policy'), /form-action/);
   const back = location(await f.broker.fetch(f.callback(await f.consent(page, 'read'))));
@@ -50,7 +51,7 @@ for (const document of documents) {
     const f = fixture(t);
     f.upstream.documents[document.client_id] = document;
     await lifecycle(f, document.client_id, document.redirect_uris.at(-1),
-      { name: document.client_name, host: new URL(document.client_id).host, destination: new URL(document.redirect_uris.at(-1)).host });
+      { name: document.client_name, host: new URL(document.client_id).host});
   });
 }
 
@@ -68,8 +69,8 @@ test('A client without published metadata registers itself, including with an ap
   assert.equal((await f.start({ client_id, redirect_uri: 'http://localhost:9111/cb?x=1' })).status, 303);
   assert.equal((await f.start({ client_id, redirect_uri: 'https://evil.example/' })).status, 400);
   assert.equal((await f.start({ client_id: client_id.slice(0, -12) + 'AAAAAAAAAAAA', redirect_uri: redirect_uris[0] })).status, 400);
-  await lifecycle(f, client_id, redirect_uris[0], { name: 'Cursor', destination: 'cursor:', note: 'Your device chooses' });
-  await lifecycle(f, client_id, redirect_uris[2], { name: 'Cursor', destination: 'localhost:9000', note: 'A local app on this device' });
+  await lifecycle(f, client_id, redirect_uris[0], { name: 'Cursor' });
+  await lifecycle(f, client_id, redirect_uris[2], { name: 'Cursor' });
 });
 
 test('Registration refuses unsafe return addresses and malformed bodies', async t => {
@@ -129,7 +130,7 @@ test('Return addresses match as the client wrote them, with any loopback port', 
     ['http://LOCALHOST:3333/cb', 'http://LOCALHOST:4444/cb', 303],
     ['https://client.example/a', 'https://client.example/b/../a', 400],
   ]) assert.equal((await f.start({ client_id: await register1(registered), redirect_uri: uri })).status, status, uri);
-  await lifecycle(f, await register1('http://localhost:3333'), 'http://localhost:3333', { name: 'Name unavailable', destination: 'localhost:3333', note: 'A local app on this device' });
+  await lifecycle(f, await register1('http://localhost:3333'), 'http://localhost:3333', { name: 'Name unavailable' });
 });
 
 test('Browser clients can use the public and bearer endpoints from any origin, but not the consent form', async t => {
@@ -244,20 +245,17 @@ test('Every address describes itself and shares one server', async t => {
   assert.deepEqual(steps.map(row => row.step), ['/mcp']);
 });
 
-test('The page shows the real destination for lookalike, international and long return addresses', async t => {
+test('The technical details keep the exact return address for lookalike, international and long ones', async t => {
   const f = fixture(t);
-  for (const [redirect_uri, host] of [
-    ['https://claude.ai.evil.example/api/mcp/auth_callback', 'claude.ai.evil.example'],
-    ['https://xn--clude-vta.ai/%63laude.ai?next=claude.ai', 'xn--clude-vta.ai'],
-    ['https://client.example:8443/' + 'claude.ai/'.repeat(40), 'client.example:8443'],
+  for (const redirect_uri of [
+    'https://claude.ai.evil.example/api/mcp/auth_callback',
+    'https://xn--clude-vta.ai/%63laude.ai?next=claude.ai',
+    'https://client.example:8443/' + 'claude.ai/'.repeat(40),
   ]) {
     const client_name = 'Claude\u202e\u0007 (claude.ai)';
     const { client_id } = await (await register(f, { client_name, redirect_uris: [redirect_uri] })).json();
     const page = await f.broker.fetch(f.callback(await f.start({ client_id, redirect_uri })));
     const html = await page.text();
-    assert.ok(html.includes('<strong><bdi dir="ltr">' + host + '</bdi></strong>') && html.includes('>' + redirect_uri + '</code>'));
-    assert.ok(html.includes('<bdi>Claude claude.ai</bdi>'));
-    assert.ok(html.indexOf(redirect_uri) < html.indexOf('name="level"'));
-    assert.match(html, /<strong>Someone sent you this link or you don’t recognize the return address\? Close this tab\.<\/strong>/);
+    assert.ok(html.includes('<bdi dir="ltr">' + redirect_uri + '</bdi>') && html.includes('<bdi dir="ltr">Claude claude.ai</bdi>'));
   }
 });
