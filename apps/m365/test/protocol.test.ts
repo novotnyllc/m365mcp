@@ -269,12 +269,12 @@ test("instructions and tool descriptions name the account and only the services 
     return [start.result.instructions, discover.description, execute.description] as string[];
   };
   for (const text of await describe(["Mail.Read", "Calendars.Read", "Files.Read"])) {
-    assert.ok(text.startsWith("This connector provides access to email (Outlook inbox), calendar, OneDrive files and Excel. "));
+    assert.ok(text.startsWith("This connector provides access to the user's work in M365 (Microsoft 365): email (Outlook inbox), calendar, OneDrive files and Excel. "));
     assert.match(text, /It is connected to the Microsoft 365 account sam@a\.example \(Example\)\. /);
     assert.doesNotMatch(text, /Teams|SharePoint|OneNote/);
   }
   for (const text of await describe(["Mail.Send", "People.Read"])) {
-    assert.match(text, /access to sending email, people directory\. /);
+    assert.match(text, /: sending email, people directory\. /);
   }
   for (const text of await describe(["User.Read"])) assert.match(text, /^It is connected to the Microsoft 365 account sam@a\.example/);
   for (const scope of delegatedScopes) {
@@ -310,6 +310,7 @@ test("everyday tools appear only with their scope and send one fixed read", asyn
     ["search_outlook_email", "read_outlook_email", "list_outlook_calendar_events", "search_onedrive_files"]);
   for (const item of listed) {
     assert.equal(item.annotations.readOnlyHint, true);
+    assert.equal(item.annotations.openWorldHint, false);
     assert.equal(item.inputSchema.type, "object");
     assert.equal(item.inputSchema.additionalProperties, false);
     assert.match(item.description, /sam@a\.example/);
@@ -358,19 +359,18 @@ test("everyday tools appear only with their scope and send one fixed read", asyn
   assert.equal(calls.length, 0);
 });
 
-test("instructions say when to use the connection and name only tools it has", async () => {
+test("instructions say when to use the connection without listing tools", async () => {
   const start = async (scopes: string[]) => (await json(post(request("initialize", { protocolVersion: "2025-06-18",
     capabilities: {}, clientInfo: { name: "client", version: "1" } }), {}, { ...account, scopes }))).result.instructions as string;
   const mail = await start(["Mail.Read"]);
   assert.ok(mail.indexOf("does not name another account or service, use this connection.") < 300);
-  assert.match(mail, /Start with the tool named for the service/);
+  assert.doesNotMatch(mail, /search_outlook_email|microsoft365_/);
   assert.doesNotMatch(mail, /onedrive|calendar/i);
   const tasks = await start(["Presence.Read"]);
   assert.match(tasks, /use this connection/);
-  assert.doesNotMatch(tasks, /Start with/);
   const none = await start(["User.Read"]);
-  assert.doesNotMatch(none, /use this connection|Start with/);
-  assert.match(none, /Writes run immediately/);
+  assert.doesNotMatch(none, /use this connection/);
+  assert.match(none, /Changes run immediately/);
 });
 
 test("every readable service has a named tool with a documented call and scope", async t => {
