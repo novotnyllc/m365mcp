@@ -30,7 +30,7 @@ test('SF1–3 count synthetic callback, identity and assertion denials without s
   counts(f.db, { callback_binding: 2 });
   assert.equal((await f.choices({ acct: 1 })).status, 503);
   assert.equal((await f.choices({ oid: crypto.randomUUID() })).status, 400);
-  const delegated = await f.select(['Mail.Read']);
+  const delegated = await f.select('read');
   assert.equal((await f.broker.fetch(f.callback(delegated, { oid: other }))).status, 503);
   const calls = f.upstream.calls.length;
   f.env.ENTRA_OIDC_SUBJECT = 'worker:sibling';

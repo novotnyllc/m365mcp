@@ -9,7 +9,12 @@ export const resource = issuer + '/mcp';
 export const tid = '11111111-1111-1111-1111-111111111111';
 export const oid = '22222222-2222-2222-2222-222222222222';
 export const other = '33333333-3333-3333-3333-333333333333';
-const clientId = '44444444-4444-4444-4444-444444444444';
+export const apps = {
+  read: '44444444-4444-4444-4444-444444444444',
+  files: '55555555-5555-5555-5555-555555555555',
+  send: '66666666-6666-6666-6666-666666666666',
+};
+const levelScopes = { read: ['Mail.Read'], files: ['Mail.Read', 'Files.Read'], send: ['Mail.Read', 'Files.Read', 'Mail.Send'] };
 const verifier = opaque();
 export const auth = {
   client_id: client, redirect_uri: 'http://127.0.0.1:28822/callback', response_type: 'code',
@@ -24,20 +29,22 @@ export const post = (url, fields, headers) => new Request(url, {
 
 export function fixture(t) {
   const db = storage();
-  const upstream = provider(t, { tid, oid, clientId, name: '<signed>' });
+  const upstream = provider(t, { tid, oid, clientId: Object.values(apps), name: '<signed>' });
   const env = {
-    ISSUER: issuer, ENTRA_CLIENT_ID: clientId, ENTRA_OIDC: upstream.assertion, ...upstream.pins,
+    ISSUER: issuer, ENTRA_CLIENT_ID: apps.send, ENTRA_OIDC: upstream.assertion, ...upstream.pins,
     BROKER_KEYS: JSON.stringify({ active: 'a', keys: { a: opaque() } }),
   };
-  const tenant = { invited: [oid, other], scopes: ['Mail.Read', 'Files.Read', 'Mail.Send', 'User.Read'] };
+  const tenant = { invited: [oid, other], scopes: [...levelScopes.send] };
   const policy = { version: 'v1', tenants: { [tid]: tenant } };
-  const scopes = [...tenant.scopes, 'Calendars.Read'].map(id => ({ id, label: id, description: 'Enable ' + id }));
+  const levels = Object.entries(levelScopes).map(([id, scopes]) => ({ id, clientId: apps[id], scopes: [...scopes] }));
   const options = {
-    audience: 'api://' + crypto.randomUUID(), name: 'Fixture', scopes,
+    audience: 'api://' + crypto.randomUUID(), name: 'Fixture', levels,
+    renderChoices: options => options.map(({ id }, i) =>
+      `<input type="radio" name="level" value="${id}"${i ? '' : ' checked'}>`).join(''),
     async handle(request, grant) {
       assert.ok(!request.headers.has('Authorization') && !request.headers.has('Cookie'));
       return Response.json({
-        profile: grant.profileId, generation: grant.generation, lineage: grant.lineage, scopes: grant.scopes,
+        profile: grant.profileId, generation: grant.generation, lineage: grant.lineage, level: grant.level, scopes: grant.scopes,
       });
     },
   };
@@ -46,9 +53,9 @@ export function fixture(t) {
     const request = new Request(issuer + '/authorize?' + new URLSearchParams({ ...auth, ...params }));
     return broker.fetch(request);
   }
-  async function consent(page, selected = [], decision = 'allow', headers) {
+  async function consent(page, level = 'read', decision = 'allow', headers) {
     return broker.fetch(post(issuer + '/oauth/consent', [
-      ['csrf', await csrf(page)], ['decision', decision], ...selected.map(id => ['scope', id]),
+      ['csrf', await csrf(page)], ['decision', decision], ...[level].flat().map(id => ['level', id]),
     ], { Cookie: cookie(page), Origin: issuer, ...headers }));
   }
   function callback(page, claims = {}) {
@@ -59,11 +66,11 @@ export function fixture(t) {
     const login = await start();
     return broker.fetch(callback(login, claims));
   }
-  async function select(selected) {
-    return consent(await choices(), selected);
+  async function select(level) {
+    return consent(await choices(), level);
   }
-  async function code(selected = ['Mail.Read']) {
-    const page = await select(selected);
+  async function code(level) {
+    const page = await select(level);
     const result = await broker.fetch(callback(page));
     assert.equal(result.status, 303);
     const url = new URL(location(result));
@@ -79,8 +86,8 @@ export function fixture(t) {
       code_verifier: verifier, ...overrides,
     }));
   }
-  async function connect(selected) {
-    const response = await exchange(await code(selected));
+  async function connect(level) {
+    const response = await exchange(await code(level));
     assert.equal(response.status, 200);
     return response.json();
   }
@@ -101,6 +108,6 @@ export function fixture(t) {
     broker = new Broker(db, { ...env, BROKER_POLICY: JSON.stringify(policy) }, options);
   }
   restart();
-  return { db, env, upstream, tenant, policy, options, restart, scopes, start, consent, callback,
+  return { db, env, upstream, tenant, policy, options, restart, levels, start, consent, callback,
     choices, select, code, exchange, connect, refresh, revoke, call, get broker() { return broker; } };
 }

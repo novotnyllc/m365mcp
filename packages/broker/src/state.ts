@@ -16,9 +16,12 @@ export type BrokerEnv = {
 };
 
 export type Tenant = { label?: string; invited: string[]; scopes: string[] };
+// Stored connections in any other format end once, at upgrade.
+export const recordFormat = 'levels-v1:';
+
 export type Policy = { version: string; tenants: Record<string, Tenant> };
 
-const guid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+export const guid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 function strings(items: unknown): items is string[] {
   return Array.isArray(items) && items.every(item => typeof item === 'string' && item.length > 0)
     && new Set(items).size === items.length;
@@ -204,7 +207,7 @@ export class Vault {
       this.cleanup();
       this.sql.exec('CREATE TABLE IF NOT EXISTS broker_policy(id INTEGER PRIMARY KEY, version TEXT)');
       const prior = this.sql.exec<{ version: string }>('SELECT version FROM broker_policy WHERE id=1').toArray()[0];
-      if (!prior?.version.startsWith('client-v1:')) {
+      if (!prior?.version.startsWith(recordFormat)) {
         // Records in another credential format cannot be used here. Keep only unlinked replay evidence.
         this.sql.exec("DELETE FROM broker_tokens WHERE kind NOT IN ('spent','redeemed')");
         this.sql.exec("UPDATE broker_tokens SET lineage=''");

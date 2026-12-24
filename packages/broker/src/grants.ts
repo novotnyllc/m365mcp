@@ -1,15 +1,17 @@
 import { checkPath, Denied, digest, opaque, requireValid, type Authorization } from './clients.ts';
-import { graphAudience, hasWorkerPins, InteractionRequired, renew, type Credential, type EntraConfig, type Identity } from './entra.ts';
+import { hasWorkerPins, InteractionRequired, renew, type Credential, type EntraConfig, type Identity } from './entra.ts';
 import { Signals } from './signals.ts';
-import { policy, subject, Vault, workloadScope, type BrokerEnv, type Policy, type RecordBinding } from './state.ts';
+import { guid, policy, recordFormat, subject, Vault, workloadScope, type BrokerEnv, type Policy, type RecordBinding } from './state.ts';
 
-export type Scope = { id: string; label: string; description: string };
+// One Entra application and exactly the delegated permissions it grants.
+export type Level = { id: string; clientId: string; scopes: readonly string[] };
 export type Grant = {
   identity: Identity;
   clientId: string;
   lineage: string;
   generation: number;
   profileId: string;
+  level: string;
   scopes: readonly string[];
   recheck(): void;
   dispatch<T>(prepare: (bearer: string) => () => Promise<T>): Promise<T>;
@@ -21,15 +23,14 @@ export type BrokerOptions = {
   signals?: Signals;
   name: string;
   audience: string;
-  scopes: readonly Scope[];
+  // Least access first. The first level also signs people in.
+  levels: readonly Level[];
   handle(request: Request, grant: Grant): Promise<Response>;
   download?(target: unknown, grant: Grant, signal: AbortSignal): Promise<ReadableStream | null>;
   subtitle?: Summary;
-  describeChoice?(scope: Scope, language: string | null): Pick<Scope, 'label' | 'description'>;
   choiceAssets?: { css: string; js: string };
-  renderChoices?(identity: Identity, scopes: readonly Scope[], context: {
-    clientName: string; language: string | null;
-  }): string;
+  // Radio options named level. Check is true for the operator's own two-hour connection.
+  renderChoices(levels: readonly Level[], context: { language: string | null; check: boolean }): string;
 };
 
 type Stamp = Pick<Grant, 'clientId' | 'lineage' | 'generation'>;
@@ -37,14 +38,13 @@ type Family = RecordBinding & Stamp & {
   identity: Identity;
   credential: Credential;
   absolute: number;
-  format: 'scope-v1' | 'graph-v2';
-  selected?: readonly string[];
+  app: string;
   policy: string;
 };
 type Offer = {
   auth: Authorization;
   identity: Identity;
-  selected: readonly string[];
+  app: string;
   policy: string;
   expires: number;
 };
@@ -69,12 +69,10 @@ export class Authority {
   readonly options: BrokerOptions;
   readonly vault: Vault;
   readonly signals: Signals;
-  readonly entra: EntraConfig;
+  readonly #entra: Omit<EntraConfig, 'clientId'>;
   readonly policy: Policy;
   readonly version: string;
   readonly issuer: string;
-  readonly #format: Family['format'];
-  readonly #catalog: readonly Scope[];
   readonly #renewals = new Map<string, Promise<void>>();
 
   constructor(storage: DurableObjectStorage, env: BrokerEnv, options: BrokerOptions) {
@@ -82,9 +80,8 @@ export class Authority {
     this.options = options;
     this.policy = policy(env);
     this.signals = options.signals ?? new Signals(storage);
-    this.entra = {
+    this.#entra = {
       signals: this.signals,
-      clientId: env.ENTRA_CLIENT_ID,
       redirectUri: this.issuer + '/oauth/callback',
       assertion: env.ENTRA_OIDC,
       assertionIssuer: env.ENTRA_OIDC_ISSUER,
@@ -94,18 +91,23 @@ export class Authority {
     };
     // A first deployment can learn its Worker identity while invitations are closed.
     requireValid(typeof env.ENTRA_OIDC?.getToken === 'function');
-    requireValid(hasWorkerPins(this.entra) || (env.ENTRA_OIDC_ISSUER === undefined &&
+    requireValid(hasWorkerPins(this.#entra) || (env.ENTRA_OIDC_ISSUER === undefined &&
       env.ENTRA_OIDC_SUBJECT === undefined && Object.values(this.policy.tenants).every(t => !t.invited.length)));
-    this.#catalog = options.scopes.map(({ id, label, description }) => Object.freeze({ id, label, description }));
-    const ids = this.#catalog.map(scope => scope.id);
-    requireValid(ids.every(workloadScope) && new Set(ids.map(id => id.toLowerCase())).size === ids.length);
-    for (const tenant of Object.values(this.policy.tenants)) {
-      requireValid(tenant.scopes.every(id => ids.includes(id)));
+    const { levels } = options;
+    const [first] = levels;
+    const unique = (values: string[]) => new Set(values).size === values.length;
+    requireValid(first && unique(levels.map(level => level.id)) && unique(levels.map(level => level.clientId)));
+    for (const { clientId, scopes } of levels) {
+      requireValid(typeof clientId === 'string' && guid.test(clientId) && scopes.length &&
+        scopes.every(workloadScope) && unique(scopes.map(scope => scope.toLowerCase())));
     }
-    // Previous Graph grants and unfinished forms predate disclosure of prior consent.
-    this.#format = options.audience === graphAudience ? 'graph-v2' : 'scope-v1';
-    const flow = this.#format === 'scope-v1' ? 'connect' : this.#format;
-    this.version = 'client-v1:' + digest(JSON.stringify([flow, this.policy, ids, env.ISSUER + checkPath]));
+    for (const tenant of Object.values(this.policy.tenants)) {
+      // An organization without the first level would have nothing to choose.
+      requireValid(tenant.scopes.every(id => levels.some(level => level.scopes.includes(id))) &&
+        first.scopes.every(id => tenant.scopes.includes(id)));
+    }
+    this.version = recordFormat + digest(JSON.stringify([this.policy,
+      levels.map(({ id, clientId, scopes }) => [id, clientId, scopes]), env.ISSUER + checkPath]));
     this.vault = new Vault(storage, env, options.audience, this.signals);
     this.vault.reconcile(this.policy, this.version, id => this.#reconcile(id));
   }
@@ -116,27 +118,31 @@ export class Authority {
     return tenant;
   }
 
-  choices(identity: Identity) {
-    const allowed = this.invited(identity).scopes;
-    return this.#catalog.filter(scope => allowed.includes(scope.id));
+  // Only a stored application ID selects the application. A callback never does.
+  config(app: string): EntraConfig {
+    requireValid(this.#level(app));
+    return { ...this.#entra, clientId: app };
   }
 
-  selection(identity: Identity, selected: readonly string[]) {
-    const ids = new Set(selected);
-    requireValid(ids.size === selected.length);
-    const scopes = this.choices(identity).filter(scope => ids.has(scope.id));
-    requireValid(scopes.length === ids.size);
-    return scopes;
+  #level(app: string) {
+    return this.options.levels.find(level => level.clientId === app);
+  }
+
+  choices(identity: Identity) {
+    const allowed = this.invited(identity).scopes;
+    return this.options.levels.filter(level => level.scopes.every(scope => allowed.includes(scope)));
+  }
+
+  // The credential must hold exactly the permissions of a level this person may still use.
+  #permits({ identity, app, credential }: Pick<Family, 'identity' | 'app' | 'credential'>) {
+    const level = this.#level(app);
+    const tenant = this.policy.tenants[identity.tid];
+    return !!level && !!tenant?.invited.includes(identity.oid) && level.scopes.every(id => tenant.scopes.includes(id)) &&
+      credential.scopes.length === level.scopes.length && level.scopes.every(id => credential.scopes.includes(id));
   }
 
   #allowed(family: Family) {
-    if (family.format !== this.#format || typeof family.clientId !== 'string') return false;
-    const { tid, oid } = family.identity;
-    const tenant = this.policy.tenants[tid];
-    const { scopes } = family.credential;
-    return tenant?.invited.includes(oid) && scopes.length &&
-      scopes.every(id => tenant.scopes.includes(id)) &&
-      (family.format !== 'graph-v2' || (family.selected?.length && family.selected.every(id => scopes.includes(id))));
+    return typeof family.clientId === 'string' && this.#permits(family);
   }
 
   #save(family: Family) {
@@ -170,11 +176,7 @@ export class Authority {
   #checkConsent(offer: Offer, credential: Credential) {
     this.vault.checkPolicy(this.version);
     this.signals.check(offer.expires > Date.now() && offer.policy === this.version, 'stale');
-    const scopes = this.selection(offer.identity, offer.selected);
-    requireValid(credential.expiresAt > Date.now() && scopes.length &&
-      (this.#format === 'graph-v2' || scopes.length === credential.scopes.length) &&
-      scopes.every(scope => credential.scopes.includes(scope.id)));
-    this.selection(offer.identity, credential.scopes);
+    requireValid(credential.expiresAt > Date.now() && this.#permits({ ...offer, credential }));
   }
 
   issue(offer: Offer, credential: Credential) {
@@ -230,7 +232,7 @@ export class Authority {
       this.vault.sql.exec('DELETE FROM broker_records WHERE id=?', id);
       const family: Family = {
         clientId, lineage: offer.lineage, generation: 1,
-        format: this.#format, selected: offer.selected, policy: this.version,
+        app: offer.app, policy: this.version,
         subject: subject(offer.identity), identity: offer.identity, credential: offer.credential,
         absolute: Date.now() + (clientId === this.issuer + checkPath ? checkLifetime : 90 * day), expires: 0,
       };
@@ -250,9 +252,9 @@ export class Authority {
 
   async #renew(family: Family) {
     const { identity, credential } = family;
-    const scopes = family.selected ?? credential.scopes;
+    const { scopes } = credential;
     try {
-      const renewed = await renew(this.entra, identity, credential, scopes, () => {
+      const renewed = await renew(this.config(family.app), identity, credential, scopes, () => {
         this.#renewing(family);
       });
       this.vault.storage.transactionSync(() => {
@@ -339,6 +341,7 @@ export class Authority {
     return {
       ...stamp(family), profileId: this.vault.profile(family.identity),
       identity: { ...family.identity, nickname: this.invited(family.identity).label?.trim() },
+      level: this.#level(family.app)!.id,
       get scopes() { return Object.freeze(live().credential.scopes); },
       recheck,
       dispatch: async prepare => {

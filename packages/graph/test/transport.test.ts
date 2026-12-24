@@ -242,3 +242,22 @@ test("a download refuses failures and redirects, and stops when the connection e
   f.revoke();
   await assert.rejects(graphDownload(f.grant, { path }), /revoked/);
 });
+
+test("subscriptions can be read but never created or changed, directly or in a batch", async t => {
+  const f = fixture(t);
+  const blocked = { code: "subscriptions_blocked" };
+  for (const target of ["/subscriptions", "/subscriptions/", "/Subscriptions/id", "/%73ubscriptions", "/subscriptions('id')",
+    "/subscriptions/id/reauthorize", "/subscriptions?$select=id"]) {
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      for (const version of ["/v1.0", "/beta"]) {
+        await assert.rejects(graphRequest(f.grant, { path: version + target, method }), blocked, method + target);
+        await assert.rejects(graphRequest(f.grant, { path: version + "/$batch", method: "POST",
+          body: { requests: [{ id: "a", method: "GET", url: "/me" }, { id: "b", method, url: target }] } }), blocked);
+      }
+    }
+  }
+  assert.equal(f.calls, 0);
+  await graphRequest(f.grant, { path: "/v1.0/subscriptions" });
+  await graphRequest(f.grant, { path: "/v1.0/subscriptionsReport", method: "POST" });
+  assert.equal(f.calls, 2);
+});

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { opaque } from '../src/clients.ts';
-import { auth, cookie, csrf, fixture, issuer, location, other, post, resource } from './flow.mjs';
+import { apps, auth, cookie, csrf, fixture, issuer, location, other, post, resource } from './flow.mjs';
 
 test('SF1 discovery advertises exact resource, public clients, PKCE, issuer and registration', async t => {
   const { broker } = fixture(t);
@@ -62,12 +62,14 @@ test('SF1 isolate tabs, require one-use cookie + CSRF, bind both OAuth legs', as
   assert.equal((await f.broker.fetch(callback)).status, 400);
   const html = await choices.clone().text();
   assert.match(html, /&lt;signed&gt;/);
-  assert.doesNotMatch(html, /<signed>|<input\b[^>]*\bchecked\b|forbidden/);
-  assert.equal((await f.consent(choices, ['Mail.Read'], 'allow', { Cookie: cookie(b) })).status, 400);
-  assert.equal((await f.consent(choices, ['Mail.Read'], 'allow', { Origin: 'https://foreign.example' })).status, 400);
-  const delegated = await f.consent(choices, ['Mail.Read']);
-  assert.equal((await f.consent(choices, ['Mail.Read'])).status, 400);
-  assert.equal(new URL(location(delegated)).searchParams.get('scope'), f.options.audience + '/Mail.Read openid profile offline_access');
+  assert.doesNotMatch(html, /<signed>|forbidden/);
+  assert.equal((await f.consent(choices, 'read', 'allow', { Cookie: cookie(b) })).status, 400);
+  assert.equal((await f.consent(choices, 'read', 'allow', { Origin: 'https://foreign.example' })).status, 400);
+  const delegated = await f.consent(choices, 'files');
+  assert.equal((await f.consent(choices, 'files')).status, 400);
+  assert.equal(new URL(location(login)).searchParams.get('client_id'), apps.read);
+  assert.equal(new URL(location(delegated)).searchParams.get('client_id'), apps.files);
+  assert.equal(new URL(location(delegated)).searchParams.get('scope'), f.options.audience + '/Mail.Read ' + f.options.audience + '/Files.Read openid profile offline_access');
   for (const key of ['nonce', 'state', 'code_challenge']) {
     assert.notEqual(new URL(location(login)).searchParams.get(key), new URL(location(delegated)).searchParams.get(key));
   }
@@ -77,19 +79,23 @@ test('SF1 isolate tabs, require one-use cookie + CSRF, bind both OAuth legs', as
   assert.equal(f.db.sql.exec("SELECT * FROM broker_records WHERE kind='code'").length, 0);
 });
 
-test('SF2 membership invitation, tenant and permission choices fail closed', async t => {
+test('SF2 membership invitation, tenant and level choices fail closed', async t => {
   const f = fixture(t);
   for (const claims of [{ oid: crypto.randomUUID() }, { tid: crypto.randomUUID() }, { acct: 1 }]) {
     const result = await f.choices(claims);
     assert.ok(result.status >= 400);
     assert.doesNotMatch(await result.text(), /signed|ReadWrite/);
   }
-  for (const choices of [['Mail.Read', 'Mail.Read'], ['unknown'], ['Calendars.Read'], ['forbidden']]) {
-    assert.equal((await f.select(choices)).status, 400);
+  f.tenant.scopes = ['Mail.Read', 'Files.Read'];
+  f.restart();
+  assert.doesNotMatch(await (await f.choices()).text(), /value="send"/);
+  // Repeated, missing, unknown and unavailable levels, an application ID and the retired field.
+  for (const level of [['read', 'files'], ['read', 'read'], [], 'unknown', 'send', apps.read, 'Mail.Read']) {
+    const result = await f.select(level);
+    assert.equal(result.status, 400);
+    assert.equal(location(result), null);
   }
-  const empty = await f.select([]);
-  assert.match(await empty.clone().text(), /Choose at least one permission/);
-  const cancel = await f.consent(empty, [], 'cancel');
+  const cancel = await f.consent(await f.choices(), [], 'cancel');
   assert.equal(new URL(location(cancel)).searchParams.get('error'), 'access_denied');
   assert.equal(new URL(location(cancel)).searchParams.get('state'), auth.state);
   assert.equal(new URL(location(cancel)).searchParams.get('iss'), issuer);
@@ -119,7 +125,7 @@ test('SF7 admission bounded before serving additional forms and duplicate POST p
   const request = post(issuer + '/oauth/consent',
     [['csrf', await csrf(page)], ['decision', 'allow'], ['decision', 'cancel']], { Cookie: cookie(page), Origin: issuer });
   assert.equal((await f.broker.fetch(request)).status, 400);
-  await f.consent(page, [], 'cancel');
+  await f.consent(page, 'read', 'cancel');
   for (let i = 0; i < 192; i++) assert.equal((await f.start()).status, 303);
   assert.equal((await f.start()).status, 400);
   assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 192);
@@ -208,7 +214,7 @@ test('SF7 a saturated public pool cannot consume the slots reserved for authenti
   for (let i = 0; i < 3; ++i) assert.equal((await f.start()).status, 400);
   assert.equal(f.upstream.calls.length, calls);
   f.restart();
-  const delegated = await f.consent(authenticated, ['Mail.Read']);
+  const delegated = await f.consent(authenticated, 'read');
   const callback = await f.broker.fetch(f.callback(delegated));
   const token = await f.exchange(new URL(location(callback)).searchParams.get('code'));
   assert.equal(token.status, 200);
@@ -235,7 +241,7 @@ test('SF1 a provider decline or failed exchange expires only the bound callback 
   const f = fixture(t);
   const otherLogin = await f.start();
   for (const stage of ['identity', 'delegated', 'token']) {
-    const login = stage === 'delegated' ? await f.select(['Mail.Read']) : await f.start();
+    const login = stage === 'delegated' ? await f.select('read') : await f.start();
     const callback = f.callback(login);
     const url = new URL(callback.url);
     if (stage !== 'token') {

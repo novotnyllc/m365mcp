@@ -17,11 +17,11 @@ flowchart TB
         Oidc["Workers OIDC issuer"]
     end
     subgraph Microsoft
-        Entra["Entra ID registration with a federated credential"]
+        Entra["Three Entra ID registrations with a federated credential"]
         Graph["Microsoft Graph"]
     end
     Client -->|"opaque MCP bearer"| Worker
-    Browser -->|"sign-in and scope selection"| Worker
+    Browser -->|"sign-in and level selection"| Worker
     Worker --- Store
     Secrets -.-> Worker
     Oidc -->|"short-lived assertion"| Worker
@@ -35,9 +35,9 @@ flowchart TB
 | Opaque MCP bearer | The MCP client | Selects one connection. It carries no Microsoft token |
 | Workers OIDC assertion | The Worker, at run time | Authenticates the Worker to Entra |
 | Delegated access and refresh tokens | The encrypted grant store | Call Graph for one user. No tool returns them |
-| Storage keys and policy | Worker secret bindings | Encrypt stored state and list invited tenants, members and allowed scopes |
+| Storage keys and policy | Worker secret bindings | Encrypt stored state and list invited tenants, members and allowed permissions |
 
-The application registration has no password or certificate, and the repository contains no credential.
+The application registrations have no password or certificate, and the repository contains no credential.
 
 ## Sign-in
 
@@ -49,20 +49,22 @@ sequenceDiagram
     participant Worker as Connector Worker
     participant Entra as Microsoft Entra ID
     Client->>Worker: Authorization request with PKCE
-    Worker->>Entra: Sign-in for identity
+    Worker->>Entra: Sign-in for identity with the Read-only application
     Entra-->>Worker: Tenant and member
     Worker->>Worker: Check invitation and tenant policy
-    Worker-->>User: One page of scopes, all off
-    User->>Worker: Select scopes and choose Connect
-    Worker->>Entra: Request those scope names and the protocol scopes
+    Worker-->>User: One page of access levels
+    User->>Worker: Choose a level and Connect
+    Worker->>Entra: That level's application and its permissions
     Entra-->>Worker: Authorization code
     Worker->>Entra: Redeem with a Workers OIDC assertion
     Entra-->>Worker: Delegated tokens
-    Worker->>Worker: Require returned scopes to equal the request, then encrypt and store
+    Worker->>Worker: Require the same user and exactly that level, then encrypt and store
     Worker-->>Client: Code, then an opaque MCP bearer
 ```
 
-The Worker names the selected Graph scopes, together with `openid`, `profile` and `offline_access`, at authorization, at the code exchange and at each refresh. It does not narrow the token. Only the [setup script](setup.md#grant-consent) uses `.default` for the one-time admin consent link. Microsoft can return more than was requested, because a token can carry [previously granted permissions](https://learn.microsoft.com/en-us/entra/architecture/authorize-applications-resources-workloads) for the same person and application. The Worker accepts a token when every requested scope is present and every returned Graph scope is in the tenant's configured list. The connection then has every scope in the token, and `microsoft365_discover` reports them.
+The first trip to Microsoft requests only `openid` and `profile` and leads only to the page. It can never create a connection. MCP guidance says to set `state` after the user approves. This connector sets it earlier because the page needs a verified account, and the second trip uses a new `state`, `nonce` and PKCE verifier.
+
+The application for the second trip comes from the encrypted sign-in record. Nothing in the callback can select it. The connection stores that application and one Microsoft token pair, and always renews with the same application. See [access levels](permissions.md).
 
 ## A request
 
@@ -85,13 +87,13 @@ The Worker sends each request once and never retries. A file or large result ret
 
 | Limit | Set by | Effect |
 | --- | --- | --- |
-| Registered permissions | The application registration | The full list of Graph scopes the software can ever request |
+| Registered permissions | Each level's application registration | The most a connection at that level can hold |
 | Consent | A tenant administrator or, where the tenant allows it, the user | Microsoft's approval of those scopes for the organization or person |
-| Tenant policy | The operator | Invited tenants and members, and the scopes each tenant's connections may hold |
-| Selected scopes | The user, for each connection | The scopes requested for this connection. Microsoft can add earlier grants, so this is a request and the token decides |
+| Tenant policy | The operator | Invited tenants and members, and the levels each tenant offers |
+| Access level | The user, for each connection | The application used for sign-in and renewal, and so the exact permissions in the token |
 | The user's own access | Microsoft 365 | Graph returns only what this person can already reach |
 
-The connector adds no per-operation rules and no approval step for writes. The MCP client decides when to ask the user before a write.
+The connector adds two fixed rules. Read-only connections send only GET and the built-in searches, and no connection can create or change a [subscription](permissions.md#subscriptions-are-blocked-at-every-level). It has no approval step for writes. The MCP client decides when to ask the user before a write.
 
 ## Clients
 
@@ -106,7 +108,7 @@ A return address must match exactly. A loopback address may use a different port
 
 Connections last up to 90 days, and 30 days without use. The operator's [Connection check](setup.md#operator-connection-check) ends 2 hours after the code exchange. Every client uses S256 PKCE, a code valid for at most 60 seconds, access tokens of at most 15 minutes and a rotating refresh token. Credentials are bound to the client that obtained them.
 
-A client identifier is a public, self-declared name. Matching one authenticates nothing. Access comes from the invited user signing in and confirming scopes on a page that names the client. The page shows the host of the metadata document, or of the return address for a registered client, beside the self-declared name.
+A client identifier is a public, self-declared name. Matching one authenticates nothing. Access comes from the invited user signing in and choosing a level on a page that shows the self-declared name, the host of the metadata document if there is one, and the full return address.
 
 ## Discovery metadata
 

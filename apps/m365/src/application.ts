@@ -1,16 +1,20 @@
 import { Broker, type BrokerEnv } from "@m365mcp/broker/src/oauth.ts";
+import { levelScopes, type LevelName } from "@m365mcp/graph/src/scopes.ts";
+import { graphDownload } from "@m365mcp/graph/src/transport.ts";
 import { choiceAssets, renderChoices, subtitle } from "./consent.ts";
-import { scopes } from "./scopes.ts";
 import type { Programs } from "./loader.ts";
 import { mcp } from "./mcp.ts";
-import { graphDownload } from "@m365mcp/graph/src/transport.ts";
 
-export type Env = BrokerEnv;
+// ENTRA_CLIENT_ID stays the Elevated application, because stored records are encrypted under it.
+export type Env = BrokerEnv & { ENTRA_READ_CLIENT_ID: string; ENTRA_STANDARD_CLIENT_ID: string };
 
 export function createApplication(storage: DurableObjectStorage, env: Env, programs?: Programs) {
+  const level = (id: LevelName, clientId: string) => ({ id, clientId, scopes: levelScopes[id] });
   return new Broker(storage, env, {
     name: "Connector for M365", subtitle,
-    audience: "https://graph.microsoft.com", scopes,
+    audience: "https://graph.microsoft.com",
+    levels: [level("read-only", env.ENTRA_READ_CLIENT_ID), level("standard", env.ENTRA_STANDARD_CLIENT_ID),
+      level("elevated", env.ENTRA_CLIENT_ID)],
     renderChoices, choiceAssets,
     handle: (request, grant) => mcp(request, grant, programs),
     download: (target, grant, signal) => {

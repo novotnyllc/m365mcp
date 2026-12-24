@@ -19,7 +19,7 @@ export type GraphResult = {
 };
 
 export class GraphError extends Error {
-  readonly code: "invalid_arguments" | "too_large" | "provider_error" | "timeout";
+  readonly code: "invalid_arguments" | "subscriptions_blocked" | "too_large" | "provider_error" | "timeout";
   // Graph accepted a request that can make changes, so repeating it is not safe.
   readonly accepted: boolean;
   constructor(code: GraphError["code"], accepted = false) {
@@ -81,6 +81,14 @@ function address(path: unknown, query?: unknown) {
   return url;
 }
 
+// A subscription makes Microsoft send later mail and messages to an outside address without the agent.
+// Permissions that only read allow it, so no access level can prevent it.
+function subscriptions(url: URL, method: string) {
+  if (method !== "GET" && /^\/(?:v1\.0|beta)\/subscriptions(?:[/(]|$)/i.test(decodeURIComponent(url.pathname))) {
+    throw new GraphError("subscriptions_blocked");
+  }
+}
+
 // Only native JSON batches of same-service relative requests. Graph supplies
 // the outer credential to each part. Do not allow nested header overrides.
 function batch(url: URL, method: string, body: unknown) {
@@ -90,8 +98,9 @@ function batch(url: URL, method: string, body: unknown) {
   for (const part of body.requests) {
     check(object(part) && typeof part.method === "string" && methods.has(part.method) &&
       typeof part.url === "string" && /^\/[^/]/.test(part.url));
-    const path = address("/" + url.pathname.split("/")[1] + part.url).pathname;
-    check(!/\/\$batch(?:\/|$)/i.test(decodeURIComponent(path)));
+    const target = address("/" + url.pathname.split("/")[1] + part.url);
+    check(!/\/\$batch(?:\/|$)/i.test(decodeURIComponent(target.pathname)));
+    subscriptions(target, part.method);
     requestHeaders(part.headers);
   }
 }
@@ -104,6 +113,7 @@ function prepare(input: unknown, readOnly: boolean) {
   const url = address(path, query);
   const headers = requestHeaders(fields);
   if (readOnly) check(!/redeemSharingLink/i.test(headers.get("prefer") ?? ""));
+  subscriptions(url, method);
   batch(url, method, body);
   let content: string | undefined;
   if (body !== undefined) {

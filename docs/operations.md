@@ -1,25 +1,29 @@
 # Operate
 
-Keep a private record of the Cloudflare account, Worker name and version, Durable Object namespace, client ID, key IDs and policy version. Keep secret values in a secret manager.
+Keep a private record of the Cloudflare account, Worker name and version, Durable Object namespace, three client IDs, key IDs and policy version. Keep secret values in a secret manager.
 
 ## Publish a version
 
-Build from a reviewed checkout, upload, and compare the deployed bindings with your record before activating. Keep the previous version available for rollback. A version that changes the scope list needs the registration updated and consent verified again before any tenant uses the new scopes.
+Build from a reviewed checkout, upload, and compare the deployed bindings with your record before activating. Keep the previous version available for rollback. A version that changes a level's permissions needs its registration updated and consent verified first, and ends connections at that level.
 
-The upgrade that accepts any client retires all earlier connections and unfinished sign-ins once. Existing users must reconnect and review the warning about previously granted permissions. If there are no active connections, nobody needs to reconnect. Updating the discovery index alone does not retire connections.
+The upgrade to access levels ends all earlier connections and unfinished sign-ins once, because they hold every permission. Users reconnect and choose a level. Client registrations are kept. Set all three client IDs first, and move all traffic to the new version at once, because each switch between the two formats ends every connection. Rolling back to the earlier version also ends connections and brings back tokens with every permission.
 
 ## Change access
 
 | Goal | Action |
 | --- | --- |
 | Remove a person | Delete their object ID from `invited` and upload the policy. All their connections stop |
-| Remove a scope from a tenant | Delete it from `scopes`. Connections that hold it stop |
+| Stop offering a level to a tenant | Delete that level's added permissions from `scopes`. Connections at that level and above stop. A tenant must keep all of Read-only |
 | Remove a tenant | Delete its entry |
 | Stop everything | Upload `{"version": "v1", "tenants": {}}` |
 
 Removing access in the policy leaves Microsoft consent in place. A tenant administrator revokes consent in the Entra admin center.
 
 A user can also revoke a connection from a client that supports revocation. Deleting a connection only in the client may leave it valid, so use the policy when a device or client is lost.
+
+## A level stops working for one person
+
+The daily `scope` total rises and that person cannot connect at one level, while others can. They have probably consented to an extra permission on that level's application. In the Entra admin center, open the application's permissions, remove the grant for that user and leave the administrator grant in place. Then ask them to reconnect.
 
 ## Rotate storage keys
 

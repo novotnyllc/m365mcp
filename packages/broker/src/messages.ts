@@ -3,18 +3,23 @@ export function localeFor(language?: string | null) {
   return primary === 'es' || primary === 'ja' ? primary : 'en';
 }
 
-const en = (clientName: string) => ({
+const en = {
   appearance: 'Appearance',
   system: 'System',
   light: 'Light',
   dark: 'Dark',
   cancel: 'Cancel',
-  checkAccount: `Can’t verify the account? Cancel and start again in ${clientName} to choose the right one.`,
-  own: `Continue only if you started this request in ${clientName}.`,
-  checkWarning: 'Only continue if you started this check. The local client can use all granted permissions for up to two hours.',
-  choose: `Choose permissions to request for ${clientName}`,
-  choiceHelp: `Choose the permissions to request for ${clientName}.`,
-  empty: 'No access options are available for this account.',
+  choose: 'Choose an access level',
+  appName: 'Name supplied by the app',
+  unnamed: 'Name unavailable',
+  metadata: 'App information from',
+  returns: 'Check the return address',
+  local: 'A local app on this device receives the response. It can’t be identified.',
+  scheme: 'Your device chooses which app opens this address.',
+  start: 'Only continue if you started this connection yourself.',
+  startCheck: 'Only continue if you started this connection check yourself. It lasts two hours at most.',
+  close: 'Someone sent you this link or you don’t recognize the return address? Close this tab.',
+  wrong: 'Wrong account or organization? Cancel and start again in your app.',
   admin: 'Administrator consent',
   verify: 'Verify permissions in Microsoft Entra',
   instructions: 'Return to the operator who requested consent. Verify the application permissions in Microsoft Entra. This page cannot confirm consent.',
@@ -26,24 +31,28 @@ const en = (clientName: string) => ({
   invalidHelp: 'The request may have expired, been used already or no longer match your account.',
   outageHelp: 'We couldn’t verify the result. Close this window and return to your client.',
   connect: 'Connect',
-  noneHelp: 'Choose at least one permission to connect.',
   recovery: 'Start again in your client.',
-});
+};
 
-export type Messages = ReturnType<typeof en>;
+type Messages = typeof en;
 
-const es = (clientName: string): Messages => ({
+const es: Messages = {
   appearance: 'Apariencia',
   system: 'Sistema',
   light: 'Claro',
   dark: 'Oscuro',
   cancel: 'Cancelar',
-  checkAccount: `¿No reconoces la cuenta? Cancela y vuelve a empezar en ${clientName} para elegir la correcta.`,
-  own: `Continúa solo si iniciaste esta solicitud en ${clientName}.`,
-  checkWarning: 'Continúa solo si iniciaste esta comprobación. El cliente local podrá usar todos los permisos concedidos durante un máximo de dos horas.',
-  choose: `Elige qué permisos solicitar para ${clientName}`,
-  choiceHelp: `Elige qué permisos solicitar para ${clientName}.`,
-  empty: 'No hay opciones de acceso disponibles para esta cuenta.',
+  choose: 'Elige un nivel de acceso',
+  appName: 'Nombre indicado por la aplicación',
+  unnamed: 'Nombre no disponible',
+  metadata: 'Información de la aplicación publicada en',
+  returns: 'Comprueba la dirección de retorno',
+  local: 'Una aplicación local de este dispositivo recibe la respuesta. No se puede identificar.',
+  scheme: 'Tu dispositivo decide qué aplicación abre esta dirección.',
+  start: 'Continúa solo si tú iniciaste la conexión.',
+  startCheck: 'Continúa solo si tú iniciaste la comprobación de conexión. Dura dos horas como máximo.',
+  close: '¿Te enviaron este enlace o no reconoces la dirección de retorno? Cierra esta pestaña.',
+  wrong: '¿La cuenta o la organización son incorrectas? Cancela y vuelve a empezar desde tu aplicación.',
   admin: 'Consentimiento del administrador',
   verify: 'Verifica los permisos en Microsoft Entra',
   instructions: 'Vuelve a contactar con quien solicitó el consentimiento. Verifica los permisos de la aplicación en Microsoft Entra. Esta página no puede confirmar el consentimiento.',
@@ -55,22 +64,26 @@ const es = (clientName: string): Messages => ({
   invalidHelp: 'La solicitud puede haber caducado, haberse usado ya o no corresponder a tu cuenta.',
   outageHelp: 'No pudimos verificar el resultado. Cierra esta ventana y vuelve a tu cliente.',
   connect: 'Conectar',
-  noneHelp: 'Elige al menos un permiso para conectar.',
   recovery: 'Vuelve a empezar en tu cliente.',
-});
+};
 
-const ja = (clientName: string): Messages => ({
+const ja: Messages = {
   appearance: '外観',
   system: 'システム',
   light: 'ライト',
   dark: 'ダーク',
   cancel: 'キャンセル',
-  checkAccount: `アカウントを確認できない場合はキャンセルし、${clientName} からやり直して正しいアカウントを選んでください。`,
-  own: `${clientName} からご自身で要求した場合のみ続行してください。`,
-  checkWarning: 'ご自身で接続確認を開始した場合のみ続行してください。ローカルクライアントは、付与されたすべての権限を最長 2 時間利用できます。',
-  choose: `${clientName} が要求する権限を選択`,
-  choiceHelp: `${clientName} が要求する権限を選択してください。`,
-  empty: 'このアカウントで選択できる権限はありません。',
+  choose: 'アクセスレベルを選択',
+  appName: 'アプリが申告した名前',
+  unnamed: '名前を取得できません',
+  metadata: 'アプリ情報の提供元',
+  returns: '戻り先を確認してください',
+  local: 'このデバイス上のローカルアプリが応答を受け取ります。アプリを特定することはできません。',
+  scheme: 'このアドレスを開くアプリはデバイスが決定します。',
+  start: 'ご自身で接続を開始した場合のみ続行してください。',
+  startCheck: 'ご自身で接続確認を開始した場合のみ続行してください。有効期間は最長 2 時間です。',
+  close: '誰かから届いたリンクを開いた場合や、戻り先に心当たりがない場合は、このタブを閉じてください。',
+  wrong: 'アカウントや組織が違う場合は、キャンセルしてアプリからやり直してください。',
   admin: '管理者の同意',
   verify: 'Microsoft Entra で権限を確認',
   instructions: '同意を依頼した担当者に連絡し、Microsoft Entra でアプリの権限を確認してください。このページでは同意の有無を確認できません。',
@@ -82,10 +95,8 @@ const ja = (clientName: string): Messages => ({
   invalidHelp: '要求が期限切れ、使用済み、またはアカウントと一致しない可能性があります。',
   outageHelp: '結果を確認できませんでした。このウィンドウを閉じてクライアントに戻ってください。',
   connect: '接続',
-  noneHelp: '接続するには、権限を 1 つ以上選択してください。',
   recovery: 'クライアントからやり直してください。',
-});
+};
 
 const catalogs = { en, es, ja };
-// Stages without a client never show these client sentences.
-export const messages = (language?: string | null, name = '') => catalogs[localeFor(language)](name);
+export const messages = (language?: string | null) => catalogs[localeFor(language)];

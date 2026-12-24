@@ -1,9 +1,9 @@
-import { messages, type Messages } from './messages.ts';
+import { messages } from './messages.ts';
 import { escape, screen } from './screen.ts';
-import { authorization, checkPath, digest, form, opaque, parameters, required,
+import { authorization, checkPath, digest, form, loopback, opaque, parameters, required,
   requireValid, type Authorization } from './clients.ts';
 import { authorizeUrl, redeem, type Identity, type Leg } from './entra.ts';
-import { Authority, browserLifetime, type Scope } from './grants.ts';
+import { Authority, browserLifetime, type Level } from './grants.ts';
 import { subject } from './state.ts';
 
 type Stage = 'identity' | 'choices' | 'delegated';
@@ -11,20 +11,22 @@ type Page = {
   stage: Stage;
   auth: Authorization;
   expires: number;
+  app?: string;
   identity?: Identity;
   leg?: Leg;
   verifier?: string;
 };
 type Pending = Page & { cookieHash: string; policy: string };
 
-function picker(choices: readonly Scope[], text: Messages) {
-  const options = choices.map(r => `<li><label class="option">
-    <input type="checkbox" name="scope" value="${escape(r.id)}">
-    <span><strong>${escape(r.label)}</strong><span>${escape(r.description)}</span>
-    <code>${escape(r.id)}</code></span></label></li>`);
-  return options.length
-    ? `<p>${escape(text.choiceHelp)}</p><ul class="options">${options.join('')}</ul>`
-    : `<p>${text.empty}</p>`;
+// The host is where the browser goes next. It keeps any punycode, and the full address is never shortened.
+function destination({ label, host, redirect }: Authorization, text: ReturnType<typeof messages>) {
+  const url = new URL(redirect);
+  const web = /^https?:$/.test(url.protocol);
+  const note = !web ? text.scheme : loopback.includes(url.hostname) ? text.local : '';
+  return `<dl class="details return"><dt>${text.appName}</dt><dd><bdi>${escape(label || text.unnamed)}</bdi></dd>
+    ${host ? `<dt>${text.metadata}</dt><dd><bdi dir="ltr">${escape(host)}</bdi></dd>` : ''}
+    <dt>${text.returns}</dt><dd><strong><bdi dir="ltr">${escape(web ? url.host : url.protocol)}</bdi></strong>
+      <code dir="ltr">${escape(redirect)}</code>${note && `<span>${note}</span>`}</dd></dl>`;
 }
 
 function redirect(location: string) {
@@ -41,7 +43,6 @@ export class Browser {
   readonly authority: Authority;
   readonly request: Request;
   readonly language: string | null;
-  #name?: string;
   readonly url: URL;
   release?: () => void;
   expiredCallbackCookie?: string;
@@ -53,13 +54,8 @@ export class Browser {
     this.language = request.headers.get('Accept-Language');
   }
 
-  get #clientName() {
-    requireValid(this.#name);
-    return this.#name;
-  }
-
   get text() {
-    return messages(this.language, this.#clientName);
+    return messages(this.language);
   }
 
   #save(page: Page, key: string, response: Response) {
@@ -90,8 +86,6 @@ export class Browser {
       requireValid(item.policy === this.authority.version && item.cookieHash === digest(secret) &&
         callback === (item.stage === 'identity' || item.stage === 'delegated'));
     });
-    this.#name = page.auth.clientName;
-    requireValid(this.#name);
     return page;
   }
 
@@ -103,24 +97,18 @@ export class Browser {
     return this.#login({ stage: 'identity', auth, expires: Date.now() + browserLifetime });
   }
 
-  #login(page: Page, scopes?: readonly string[]) {
+  // Without a chosen level this only identifies the person, and can never create a connection.
+  #login(page: Page, level?: Level) {
+    const scopes = level?.scopes;
+    const app = (level ?? this.authority.options.levels[0]!).clientId;
     const verifier = opaque();
     const leg: Leg = {
       state: opaque(), nonce: opaque(), challenge: digest(verifier),
       identity: scopes ? page.identity : undefined, scopes: scopes ?? [],
     };
-    const url = authorizeUrl(this.authority.entra, leg);
-    return this.#save({ ...page, stage: scopes ? 'delegated' : 'identity', leg, verifier },
+    const url = authorizeUrl(this.authority.config(app), leg);
+    return this.#save({ ...page, stage: scopes ? 'delegated' : 'identity', app, leg, verifier },
       leg.state, redirect(url));
-  }
-
-  #describe(scopes: readonly Scope[]) {
-    const { describeChoice } = this.authority.options;
-    return scopes.map(scope => {
-      if (!describeChoice) return scope;
-      const { label, description } = describeChoice(scope, this.language);
-      return { ...scope, label, description };
-    });
   }
 
   #finish(auth: Authorization, code?: string) {
@@ -131,46 +119,36 @@ export class Browser {
     return redirect(auth.redirect + (auth.redirect.includes('?') ? '&' : '?') + params);
   }
 
-  #choices(auth: Authorization, identity: Identity, expires: number, empty = false) {
+  #choices(auth: Authorization, identity: Identity, expires: number) {
     const { name, subtitle, choiceAssets, renderChoices } = this.authority.options;
-    const choices = this.authority.choices(identity);
-    const html = renderChoices?.(identity, choices, {
-      language: this.language, clientName: this.#clientName,
-    });
-    const content = html === undefined ? picker(this.#describe(choices), this.text)
-      : `<div class="picker">${html}</div>`;
-    const text = this.text;
-    const warning = auth.clientId === this.authority.issuer + checkPath
-      ? `<p class="warning">${text.checkWarning}</p>` : `<p>${escape(text.own)}</p>`;
-    const alert = empty ? `<p role="alert" class="warning">${text.noneHelp}</p>` : '';
+    const { text, language } = this;
+    const check = auth.clientId === this.authority.issuer + checkPath;
     const csrf = opaque();
-    const clientName = this.#clientName;
     const nickname = this.authority.invited(identity).label?.trim();
     return this.#save({ stage: 'choices', auth, identity, expires }, csrf, screen({
-      stage: 'choices', title: text.choose, name, subtitle, clientName, identity: { ...identity, nickname },
-      content: warning + alert + content,
-      form: { csrf, label: choices.length ? text.connect : undefined },
-      assets: choiceAssets, language: this.language,
+      stage: 'choices', title: text.choose, name, subtitle, identity: { ...identity, nickname }, language,
+      content: destination(auth, text) +
+        `<p${check ? ' class="warning"' : ''}>${check ? text.startCheck : text.start} <strong>${text.close}</strong> ${text.wrong}</p>` +
+        renderChoices(this.authority.choices(identity), { language, check }),
+      form: { csrf }, assets: choiceAssets,
     }));
   }
 
   async post() {
     requireValid(this.request.headers.get('Origin') === this.authority.issuer && !this.url.search, 'consent');
-    const params = parameters(await form(this.request), ['csrf', 'decision', 'scope'], 'scope');
+    const params = parameters(await form(this.request), ['csrf', 'decision', 'level']);
     const key = required(params, 'csrf');
     const page = this.#take(key, false);
     const { auth, stage, expires, identity } = page;
     const decision = required(params, 'decision');
     requireValid(stage === 'choices' && identity && (decision === 'cancel' || decision === 'allow'), 'consent');
-    const selected = params.getAll('scope');
     let response: Response;
     if (decision === 'cancel') {
       response = this.#finish(auth);
-    } else if (!selected.length) {
-      response = this.#choices(auth, identity, expires, true);
     } else {
-      this.authority.selection(identity, selected);
-      response = this.#login({ stage, auth, identity, expires }, selected);
+      const level = this.authority.choices(identity).find(({ id }) => id === params.get('level'));
+      requireValid(level, 'consent');
+      response = this.#login({ stage, auth, identity, expires }, level);
     }
     response.headers.append('Set-Cookie', cookie(key, '', 0));
     return response;
@@ -182,8 +160,8 @@ export class Browser {
       'error_description', 'error_uri', 'error_subcode']);
     const key = required(params, 'state');
     const page = this.#take(key, true);
-    const { leg, verifier, auth, expires } = page;
-    requireValid(leg && leg.state === key && verifier);
+    const { leg, verifier, auth, expires, app } = page;
+    requireValid(app && leg && leg.state === key && verifier);
     // Expire only the cookie that proved this consumed transaction. Provider
     // declines and token failures use the same final response path as success.
     this.expiredCallbackCookie = cookie(key, '', 0);
@@ -191,7 +169,7 @@ export class Browser {
       requireValid(!params.has('code'));
       return this.#finish(auth);
     }
-    const { identity, credential } = await redeem(this.authority.entra, leg, required(params, 'code'), verifier, params.get('iss'));
+    const { identity, credential } = await redeem(this.authority.config(app), leg, required(params, 'code'), verifier, params.get('iss'));
     this.authority.signals.check(expires > Date.now(), 'stale');
     this.authority.invited(identity);
     let response: Response;
@@ -199,7 +177,7 @@ export class Browser {
       response = this.#choices(auth, identity, expires);
     } else {
       this.authority.signals.check(credential && page.identity && subject(page.identity) === subject(identity), 'identity');
-      const code = this.authority.issue({ auth, identity, selected: leg.scopes, expires, policy: page.policy }, credential);
+      const code = this.authority.issue({ auth, identity, app, expires, policy: page.policy }, credential);
       response = this.#finish(auth, code);
     }
     return response;

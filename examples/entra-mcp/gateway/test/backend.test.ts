@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Scope } from "@m365mcp/broker/src/oauth.ts";
 import { handle, scopes } from "../src/backend.ts";
 
 const [read, write] = scopes;
@@ -10,7 +9,7 @@ const writeCall = rpc("tools/call", { name: "fixture_write", arguments: { target
 const result = (text: string) => ({ content: [{ type: "text", text }] });
 const wire = (text: string) => ({ jsonrpc: "2.0", id: 1, result: result(text) });
 
-function harness(selected: readonly Scope[], respond = () => Response.json(wire("sample"))) {
+function harness(selected: readonly { id: string }[], respond = () => Response.json(wire("sample"))) {
   const calls: Request[] = [];
   const reasons: string[] = [];
   const dispatches: string[] = [];

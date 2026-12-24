@@ -64,7 +64,7 @@ test('Browser errors and admin instructions stay separate from protocol errors a
   assert.ok(!html.includes('<form') && !html.includes(resource));
 });
 
-test('One scope picker after Microsoft sign-in, no added scopes, client-bound cancel', async t => {
+test('One level page after Microsoft sign-in, least access checked, client-bound cancel', async t => {
   const f = fixture(t);
   f.tenant.label = 'Example & Co';
   f.options.name = name;
@@ -77,14 +77,15 @@ test('One scope picker after Microsoft sign-in, no added scopes, client-bound ca
   assert.match(html, /For &lt;work&gt;/);
   assert.match(html, /data-theme="system"/);
   assert.match(html, /value="allow">Connect/);
-  assert.doesNotMatch(html, /checked>|value="disconnect"|name="right"|Review choices/);
-  assert.equal((await f.consent(page, [], 'disconnect')).status, 400);
-  const first = await f.connect();
+  assert.deepEqual(html.match(/value="\w+" checked/g), ['value="read" checked']);
+  assert.equal((await f.consent(page, 'read', 'disconnect')).status, 400);
+  const first = await f.connect('send');
   const choices = await f.choices();
-  assert.doesNotMatch(await choices.clone().text(), /checked>|value="disconnect"/);
-  const cancel = await f.consent(choices, ['Mail.Send'], 'cancel', browser);
+  // A higher earlier connection never changes the default.
+  assert.deepEqual((await choices.clone().text()).match(/value="\w+" checked/g), ['value="read" checked']);
+  const cancel = await f.consent(choices, 'send', 'cancel', browser);
   assert.equal(cancel.status, 303);
   assert.match(cancel.headers.get('Location'), /error=access_denied/);
-  assert.equal((await f.consent(choices, ['Mail.Send'])).status, 400);
-  assert.deepEqual((await (await f.call(first.access_token)).json()).scopes, ['Mail.Read']);
+  assert.equal((await f.consent(choices, 'send')).status, 400);
+  assert.deepEqual((await (await f.call(first.access_token)).json()).scopes, ['Mail.Read', 'Files.Read', 'Mail.Send']);
 });

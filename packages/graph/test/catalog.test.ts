@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { delegatedScopes, discover } from "../src/catalog.ts";
+import { levelScopes } from "../src/scopes.ts";
 
 test("the 54 published delegated scopes are unchanged and exclude identity-only permissions", () => {
   assert.equal(new Set(delegatedScopes).size, 54);
@@ -51,4 +52,22 @@ test("broad discovery is bounded and deterministic without leaking unrelated gra
   assert.ok(hits.every(h => h.method === "GET" && h.path.startsWith("/v1.0/")));
   assert.equal(new Set(hits.map(h => h.path)).size, hits.length);
   assert.deepEqual(discover("/chats/{id}}/messages/forwardToChat", delegatedScopes), []);
+});
+
+test("levels are cumulative, add nothing new, and only the first one lacks changes", () => {
+  const { standard, elevated, "read-only": read } = levelScopes;
+  assert.deepEqual([read.length, standard.length, elevated.length], [40, 48, 54]);
+  assert.deepEqual(standard.slice(0, 40), read);
+  assert.deepEqual(elevated.slice(0, 48), standard);
+  assert.deepEqual(elevated.filter(scope => !/ReadWrite|Send|Create/.test(scope)), read);
+  assert.deepEqual(elevated.slice(48).toSorted(), ["ChannelMessage.Send", "Chat.ReadWrite", "ChatMessage.Send",
+    "Mail.Send", "MailboxSettings.ReadWrite", "Sites.ReadWrite.All"]);
+});
+
+test("Read-only discovery finds reads even when many changes match first", () => {
+  const { "read-only": read } = levelScopes;
+  assert.ok(discover("/me/events", read).some(hit => hit.method !== "GET"));
+  const hits = discover("/me/events", read, true);
+  assert.ok(hits.length > 0 && hits.every(hit => hit.method === "GET"));
+  assert.deepEqual(discover("POST /me/events", read, true), []);
 });

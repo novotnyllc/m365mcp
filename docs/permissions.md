@@ -1,60 +1,52 @@
-# Scopes and warnings
+# Access levels and permissions
 
 The connector uses Microsoft Graph delegated permissions. It acts as the signed-in user and can reach only what that user can already reach. It requests no application permissions.
 
-## The scope list
+## The levels
 
-[packages/graph/src/scopes.ts](../packages/graph/src/scopes.ts) holds the complete list of Graph scopes the connector can request. The application registration lists the same scopes, and the [setup script](setup.md) checks that they match. The sign-in page offers the subset that tenant policy allows.
+[packages/graph/src/scopes.ts](../packages/graph/src/scopes.ts) defines the exact permissions of each level.
 
-The list covers mail, calendar, contacts and people, files, OneNote, tasks, Teams and chat, online meetings, sites and user profiles. Read the file for the exact names. For the meaning of each scope, use Microsoft's [permissions reference](https://learn.microsoft.com/en-us/graph/permissions-reference).
+| Level | Permissions | Adds |
+| --- | --- | --- |
+| Read-only | 40 | Every permission without `ReadWrite`, `Send` or `Create` in its name |
+| Standard | 48 | `Mail.ReadWrite`, `Calendars.ReadWrite`, `Files.ReadWrite`, `Tasks.ReadWrite`, `Contacts.ReadWrite`, `Notes.ReadWrite`, `Notes.Create`, `ShortNotes.ReadWrite` |
+| Elevated | 54 | `Mail.Send`, `ChatMessage.Send`, `ChannelMessage.Send`, `Chat.ReadWrite`, `MailboxSettings.ReadWrite`, `Sites.ReadWrite.All` |
 
-Sign-in also requests the protocol scopes `openid`, `profile` and `offline_access` for identity and renewal. They are disclosed on the sign-in page, are separate from the selectable Graph scopes and give no access to Microsoft 365 data.
+Each level has its own Entra application registration with only those permissions and the protocol scopes `openid`, `profile` and `offline_access`. Microsoft can return every permission an application was ever granted, whatever one sign-in requests, so separate applications are what keep the levels apart.
 
-No Graph scope is required or implied. Each one is selected on its own, including `User.Read`.
+The connector requests a level’s permissions by name and accepts only a token that holds exactly those permissions. The same check applies at every renewal. A token with one missing or one extra permission is refused, and at renewal it ends the connection. `microsoft365_discover` reports the level and its permissions.
 
-## Write scopes act immediately
+For the meaning of each permission, use Microsoft’s [permissions reference](https://learn.microsoft.com/en-us/graph/permissions-reference).
 
-The connector sends writes directly to Graph without another approval step. A client can restrict an individual call to GET with `_meta["openai/readOnly"] = true`. That flag leaves the connection's scopes unchanged.
+## Read-only also has a rule in the connector
 
-| Scope pattern | What Microsoft permits |
-| --- | --- |
-| `*.Read`, `*.ReadBasic`, `*.Read.All`, `*.Read.Shared` | Reading |
-| `*.ReadWrite`, `*.ReadWrite.All` | Reading, creating, changing and deleting |
-| `Mail.Send`, `ChatMessage.Send`, `ChannelMessage.Send` | Sending as the user |
-| `Notes.Create` | Creating OneNote content |
+Some Graph read permissions allow changes. `Calendars.Read` allows [forwarding an invitation](https://learn.microsoft.com/en-us/graph/api/event-forward?view=graph-rest-1.0) and `Tasks.Read` allows [deleting a To Do list](https://learn.microsoft.com/en-us/graph/api/todotasklist-delete?view=graph-rest-1.0). On a Read-only connection, `microsoft365_execute` therefore accepts only GET. Free/busy lookup, meeting-time suggestions, bulk presence, batches and custom Microsoft Search requests use POST and need Standard. The named searches work at every level.
 
-Points that are easy to miss.
+Graph can still act on some reads. It can [set up a user’s OneDrive](https://learn.microsoft.com/en-us/graph/api/drive-get?view=graph-rest-1.0) in response to a GET.
 
-- **Excel.** Workbook requests run under `Files.ReadWrite`. That scope permits changing cells, tables and sheets, and it also permits replacing and deleting any file the user can edit. No narrower Graph scope exists for workbook reads through a session that also blocks writes.
+## Subscriptions are blocked at every level
+
+A Graph [subscription](https://learn.microsoft.com/en-us/graph/api/subscription-post-subscriptions?view=graph-rest-1.0) makes Microsoft send new mail or messages to an outside address without any further request, and read permissions allow it. The connector refuses to create, change or delete one, directly or in a batch. Reading existing subscriptions works.
+
+## Writes act immediately
+
+The connector sends writes directly to Graph without another approval step. A client can restrict an individual call to GET with `_meta["openai/readOnly"] = true`.
+
+- **Excel.** Workbook requests run under `Files.ReadWrite`, which also permits replacing and deleting any file the user can edit.
 - **Mail.** `Mail.ReadWrite` permits deleting and moving messages and editing drafts. `Mail.Send` permits sending without a draft.
-- **Sites.** `Sites.ReadWrite.All` covers every site the user can edit.
-- **Scopes ending in `.All`** apply across the organization to whatever the user can reach.
+- **Sites.** `Sites.ReadWrite.All` covers every site the user can edit. `Files.ReadWrite` covers some files in sites too.
+- **Permissions ending in `.All`** apply across the organization to whatever the user can reach.
 
-An administrator who wants a read-only deployment should leave write scopes out of the tenant policy. That list is the only limit the connector applies. A user's selection does not guarantee a read-only connection.
-
-## Effective scopes
-
-The connector requests the selected Graph scope names explicitly, with the protocol scopes, at authorization, at the code exchange and at each refresh. The Worker does not narrow what Microsoft returns. Only the setup script uses `https://graph.microsoft.com/.default`, in the one-time [admin consent link](setup.md#grant-consent).
-
-Microsoft decides which scopes a token carries. A token can include [previously granted permissions](https://learn.microsoft.com/en-us/entra/architecture/authorize-applications-resources-workloads) for the same person and application, including write and send scopes that were left unchecked this time. Those scopes are usable on the connection.
-
-The connector applies two checks to every token.
-
-- Every requested scope is present.
-- Every Graph scope in the token is in the tenant's configured list.
-
-A token that fails either check is refused. `microsoft365_discover` reports the scopes the connection actually has, which can be more than the user selected.
-
-A request that needs a scope the connection lacks reaches Graph and comes back as Graph's own error, normally status 403.
+A request that needs a permission the connection lacks reaches Graph and comes back as Graph’s own error, normally status 403.
 
 ## Consent
 
-Microsoft must have consent on record for each scope before it issues a token. Many of these scopes need an administrator. Tenant-wide admin consent for the whole registered list is the supported path, described in [setup](setup.md#grant-consent). Each person chooses which scopes the connector requests. Microsoft determines which scopes the returned token includes and may include earlier grants.
+Microsoft must have consent on record before it issues a token. Tenant-wide administrator consent for all three applications is the supported path, described in [setup](setup.md#grant-consent).
 
-Keep invitations tightly limited. The tenant policy must cover all Graph scopes previously granted to this app, even for a test with only `Mail.Read` checked. If Microsoft includes a scope outside the policy, the broker refuses the token. Resolve unwanted grants in Entra before inviting members.
+If one person consents to an extra permission on one of the applications, their sign-ins at that level fail. See [operations](operations.md#a-level-stops-working-for-one-person).
 
 ## Limits
 
 - [Discovery](clients.md#discover) matches the HTTP method and path against delegated permissions. Its results do not restrict execution or guarantee access.
-- Some Graph APIs need licenses, roles or policies that a scope alone does not provide.
+- Some Graph APIs need licenses, roles or policies that a permission alone does not provide.
 - Beta endpoints can change without notice.

@@ -4,7 +4,7 @@ import { digest, opaque } from "@m365mcp/broker/src/clients.ts";
 import { client, provider } from "@m365mcp/broker/test/provider.mjs";
 import { storage } from "@m365mcp/broker/test/storage.mjs";
 import { createApplication } from "../src/application.ts";
-import { delegatedScopes } from "@m365mcp/graph/src/catalog.ts";
+import { delegatedScopes, levelScopes } from "@m365mcp/graph/src/scopes.ts";
 
 const issuer = "https://fixture.example";
 const resource = issuer + "/mcp";
@@ -13,8 +13,9 @@ const cookie = page => page.headers.getSetCookie()[0].split(";")[0];
 const location = page => new URL(page.headers.get("location"));
 
 function setup(t) {
-  const [tid, oid, clientId] = Array.from({length:3}, () => crypto.randomUUID());
-  const microsoft = provider(null, { tid, oid, clientId });
+  const [tid, oid, ...ids] = Array.from({length:5}, () => crypto.randomUUID());
+  const apps = {"read-only":ids[0], standard:ids[1], elevated:ids[2]};
+  const microsoft = provider(null, { tid, oid, clientId:ids });
   const db = storage();
   t.after(() => db.db.close());
   const requests = [];
@@ -26,7 +27,7 @@ function setup(t) {
     return request.method === "POST" ? new Response(null, {status:202}) : Response.json({value:[]});
   });
   const env = {
-    ISSUER:issuer, ENTRA_CLIENT_ID:clientId, ENTRA_OIDC:microsoft.assertion, ...microsoft.pins,
+    ISSUER:issuer, ENTRA_CLIENT_ID:apps.elevated, ENTRA_READ_CLIENT_ID:apps["read-only"], ENTRA_STANDARD_CLIENT_ID:apps.standard, ENTRA_OIDC:microsoft.assertion, ...microsoft.pins,
     BROKER_KEYS:JSON.stringify({active:"a", keys:{a:opaque()}}),
     BROKER_POLICY:JSON.stringify({version:"test", tenants:{[tid]:{invited:[oid],label:"Sample tenant",scopes:delegatedScopes}}}),
   };
@@ -39,10 +40,11 @@ function setup(t) {
   const callback = (page, claims = {}) => app.fetch(new Request(microsoft.callback(location(page), claims), {
     headers:{ Cookie:cookie(page) },
   }));
-  async function connect(selected) {
+  async function connect(level) {
     const login = await start();
     assert.equal(login.status, 303);
     assert.equal(location(login).searchParams.get("scope"), "openid profile");
+    assert.equal(location(login).searchParams.get("client_id"), apps["read-only"]);
     const page = await callback(login);
     const html = await page.text();
     assert.equal(page.status, 200);
@@ -50,16 +52,15 @@ function setup(t) {
     assert.match(html, /Connector for M365/);
     assert.match(html, /Outlook, Teams, OneDrive and more/);
     assert.match(html, /Not affiliated with Microsoft/);
-    assert.match(html, /without a second confirmation/);
-    assert.equal((html.match(/name="scope" value="/g) ?? []).length, 54);
-    assert.doesNotMatch(html, /name="scope"[^>]*checked/);
+    assert.match(html, /does not ask again before each action/);
+    assert.deepEqual(html.match(/value="[\w-]+" checked/g), ['value="read-only" checked']);
     const delegated = await app.fetch(new Request(issuer + "/oauth/consent", {
       method:"POST", headers:{ Origin:issuer, Cookie:cookie(page) },
-      body:new URLSearchParams([["csrf",html.match(/name="csrf" value="([^"]+)"/)[1]],["decision","allow"],
-        ...selected.map(id => ["scope",id])]),
+      body:new URLSearchParams([["csrf",html.match(/name="csrf" value="([^"]+)"/)[1]],["decision","allow"],["level",level]]),
     }));
     assert.equal(delegated.status, 303);
-    const wanted = [...selected.map(id => "https://graph.microsoft.com/" + id),"openid","profile","offline_access"].sort();
+    assert.equal(location(delegated).searchParams.get("client_id"), apps[level]);
+    const wanted = [...levelScopes[level].map(id => "https://graph.microsoft.com/" + id),"openid","profile","offline_access"].sort();
     assert.deepEqual(location(delegated).searchParams.get("scope").split(" ").sort(), wanted);
     const completed = await callback(delegated);
     assert.equal(completed.status, 303);
@@ -86,35 +87,35 @@ function setup(t) {
       return data;
     };
   }
-  return {requests,connect,callback,start};
+  return {requests,connect,callback,start,env,db};
 }
 
-test("only selected Graph scopes, no implicit profile lookup or second connector confirmation", async t => {
+test("each level holds exactly its Graph scopes, with no implicit profile lookup or second connector confirmation", async t => {
   const {connect,requests} = setup(t);
-  const read = await connect(["Mail.Read"]);
+  const read = await connect("read-only");
   const me = await read("get_me");
   assert.ok(me.id);
   assert.equal(me.name, "Sample");
-  assert.deepEqual((await read("microsoft365_discover")).scopes, ["Mail.Read"]);
+  assert.deepEqual((await read("microsoft365_discover")).scopes.toSorted(), levelScopes["read-only"].toSorted());
   assert.equal(requests.length,0);
-  const sent = await connect(["Mail.Send"]);
+  const sent = await connect("elevated");
   assert.equal((await sent("get_me")).id, me.id);
-  assert.deepEqual((await sent("microsoft365_discover")).scopes, ["Mail.Send"]);
+  assert.deepEqual((await sent("microsoft365_discover")).scopes.toSorted(), delegatedScopes.toSorted());
   assert.equal(requests.length,0);
   const input = {method:"POST",path:"/v1.0/me/sendMail",body:{message:{subject:"Synthetic"}}};
   assert.equal((await sent("microsoft365_execute",input)).status,202);
   assert.equal(requests.length,1);
   assert.equal(requests[0].url, "https://graph.microsoft.com/v1.0/me/sendMail");
   assert.deepEqual(await requests[0].json(), input.body);
-  assert.deepEqual((await read("microsoft365_discover")).scopes, ["Mail.Read"]);
+  assert.deepEqual((await read("microsoft365_discover")).scopes.toSorted(), levelScopes["read-only"].toSorted());
   assert.deepEqual((await read("microsoft365_execute",{path:"/v1.0/me/messages"})).body, {value:[]});
   assert.equal(requests.length,2);
 });
 
 test("discovery filters the same account’s APIs by the current grant", async t => {
   const { connect, requests } = setup(t);
-  const read = await connect(["Mail.Read"]);
-  const send = await connect(["Mail.Send"]);
+  const read = await connect("read-only");
+  const send = await connect("elevated");
   const endpoints = async (call, query) => (await call("microsoft365_discover", { query })).endpoints;
   const messages = await endpoints(read, "GET /v1.0/me/messages");
   assert.ok(messages.some(e => e.method === "GET" && e.path === "/v1.0/me/messages" && e.scopes.includes("Mail.Read")));
@@ -128,6 +129,18 @@ test("discovery filters the same account’s APIs by the current grant", async t
 test("an uninvited identity never reaches the scope picker or Graph", async t => {
   const {start,callback,requests} = setup(t);
   const denied = await callback(await start(), {oid:crypto.randomUUID()});
-  assert.doesNotMatch(await denied.text(), /name="scope"|scope-picker/);
+  assert.doesNotMatch(await denied.text(), /name="level"/);
   assert.equal(requests.length,0);
+});
+
+test("missing, repeated or malformed application IDs stop the connector before any stored connection changes", async t => {
+  const { env, db, connect } = setup(t);
+  await connect("standard");
+  const count = () => db.sql.exec("SELECT * FROM broker_records").length;
+  const before = count();
+  for (const change of [{ ENTRA_READ_CLIENT_ID: undefined }, { ENTRA_STANDARD_CLIENT_ID: "" }, { ENTRA_READ_CLIENT_ID: env.ENTRA_CLIENT_ID },
+    { ENTRA_STANDARD_CLIENT_ID: env.ENTRA_READ_CLIENT_ID }]) {
+    assert.throws(() => createApplication(db, { ...env, ...change }));
+    assert.equal(count(), before);
+  }
 });
