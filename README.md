@@ -11,7 +11,7 @@ Connect an MCP client to Microsoft Graph through a Cloudflare Worker. At sign-in
 - `get_me` identifies the connected account.
 - [Everyday lookups](docs/clients.md#everyday-lookups) such as `search_outlook_email`, `search_teams_messages` and `list_planner_tasks` read one service each. A connection lists only those its scopes allow.
 - `microsoft365_discover` lists the scopes Microsoft granted and filters [endpoint suggestions](docs/clients.md#discover) by those scopes.
-- `microsoft365_execute` sends one Graph request and returns the status, selected headers and response body.
+- `microsoft365_execute` sends one Graph request and returns the status, selected headers and response body. Files and large results come back as [single-use download links](docs/clients.md#files-and-large-results).
 
 For example, to list the five most recent messages, use `search_outlook_email` with a limit of 5, or `microsoft365_execute` with a mail read scope.
 

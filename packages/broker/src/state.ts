@@ -57,7 +57,7 @@ export type RecordBinding = {
   expires: number;
 };
 
-type Kind = 'browser' | 'code' | 'family';
+type Kind = 'browser' | 'code' | 'family' | 'download';
 type Sealed = RecordBinding & { id: string; kind: Kind; kid: string; body: string };
 type Token = { id: string; kind: 'access' | 'refresh' | 'spent' | 'redeemed'; lineage: string; generation: number; expires: number };
 type KeyRing = { active: string; keys: Record<string, string> };
@@ -184,7 +184,7 @@ export class Vault {
     // records for invited users completing sign-in.
     const { count, starts } = this.sql.exec<{ count: number; starts: number }>(`
       SELECT count(*) AS count, count(CASE WHEN kind='browser' AND subject='' THEN 1 END) AS starts
-      FROM broker_records WHERE kind!='family' AND expires>?`, Date.now()).one();
+      FROM broker_records WHERE kind IN ('browser','code') AND expires>?`, Date.now()).one();
     this.signals.check(count < 256 && (!publicStart || starts < 192), 'admission');
   }
 

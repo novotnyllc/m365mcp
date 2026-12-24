@@ -62,6 +62,24 @@ const presets = [
     }),
   }),
   preset({
+    name: "list_outlook_attachments", title: "List Outlook email attachments",
+    description: "List the attachments on one Outlook email with name, type and approximate size, using an id from search_outlook_email.",
+    scopes: mailScopes,
+    input: z.strictObject({ message_id: id }),
+    // Without $select, Graph includes the contents of every file.
+    request: ({ message_id }) => ({ path: "/v1.0/me/messages/" + encodeURIComponent(message_id) + "/attachments",
+      query: { $select: "id,name,contentType,size,isInline" } }),
+  }),
+  preset({
+    name: "get_outlook_attachment", title: "Get an Outlook email attachment",
+    description: "Get a download for the original file of one Outlook email attachment of any size, using ids from list_outlook_attachments.",
+    scopes: mailScopes,
+    input: z.strictObject({ message_id: id, attachment_id: id }),
+    request: ({ message_id, attachment_id }) => ({
+      path: "/v1.0/me/messages/" + encodeURIComponent(message_id) + "/attachments/" + encodeURIComponent(attachment_id) + "/$value",
+    }),
+  }),
+  preset({
     name: "list_outlook_calendar_events", title: "List Outlook calendar events",
     description: "List Outlook calendar events and meetings, including recurring ones. Give start and end with a UTC offset, such as 2030-01-15T00:00:00-05:00. The default is the next seven days. Returned times are in UTC.",
     scopes: ["Calendars.ReadBasic", "Calendars.Read", "Calendars.Read.Shared", "Calendars.ReadWrite"],

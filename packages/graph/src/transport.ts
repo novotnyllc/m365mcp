@@ -12,10 +12,14 @@ export type GraphRequest = {
   headers?: Record<string, string>;
   body?: unknown;
 };
-export type GraphResult = { status: number; headers: Record<string, string>; body: unknown };
+export type GraphResult = {
+  status: number; headers: Record<string, string>; body: unknown;
+  // Set when a successful read belongs outside the result. Open it with graphDownload.
+  download?: { file: boolean; size?: number };
+};
 
 export class GraphError extends Error {
-  readonly code: "invalid_arguments" | "too_large" | "provider_error" | "timeout";
+  readonly code: "invalid_arguments" | "too_large" | "response_unavailable" | "provider_error" | "timeout";
   constructor(code: GraphError["code"]) {
     super(code);
     this.code = code;
@@ -113,21 +117,45 @@ function prepare(input: unknown, readOnly: boolean) {
       content = body;
     }
   }
+  // Compression would hide the exact length of a file.
+  if (method === "GET") headers.set("accept-encoding", "identity");
   return { url, headers, method, content };
+}
+
+function checked(input: unknown, readOnly = false) {
+  try { return prepare(input, readOnly); }
+  catch (error) { throw error instanceof GraphError ? error : new GraphError("invalid_arguments"); }
+}
+
+function outgoing({ url, headers, method, content }: ReturnType<typeof prepare>, bearer: string, signal: AbortSignal) {
+  headers.set("authorization", "Bearer " + bearer);
+  return new Request(url.href, { method, headers, body: content, redirect: "manual", signal });
+}
+
+function exactLength({ headers }: Response) {
+  const length = headers.get("content-length") ?? "";
+  return !headers.has("content-encoding") && /^\d{1,15}$/.test(length) ? Number(length) : undefined;
 }
 
 function isJSON(type: string) {
   return /(?:\/|\+)json\s*(?:;|$)/i.test(type);
 }
 
-async function responseBody(response: Response, signal: AbortSignal, bearer: string) {
+function isText(type: string) {
+  return isJSON(type) || /^text\/|(?:\/|\+)xml\b/i.test(type);
+}
+
+// The body stays out of the result because it is a file, is too large or the caller asked for a link.
+const omitted = Symbol();
+
+async function responseBody(response: Response, signal: AbortSignal, bearer: string, omit: boolean) {
   if (!response.body) return null;
   const reader = response.body.getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener("abort", cancel, { once: true });
   try {
     if (response.status >= 300 && response.status < 400) return null;
-    if (Number(response.headers.get("content-length")) > outputLimit) throw new GraphError("too_large");
+    if (Number(response.headers.get("content-length")) > outputLimit) return omitted;
     const bytes = new Uint8Array(outputLimit);
     let size = 0;
     for (;;) {
@@ -135,7 +163,7 @@ async function responseBody(response: Response, signal: AbortSignal, bearer: str
       const part = await reader.read();
       if (part.done) break;
       if (!part.value.length) throw new GraphError("provider_error");
-      if (size + part.value.length > outputLimit) throw new GraphError("too_large");
+      if (omit || size + part.value.length > outputLimit) return omitted;
       bytes.set(part.value, size);
       size += part.value.length;
     }
@@ -144,8 +172,7 @@ async function responseBody(response: Response, signal: AbortSignal, bearer: str
     const data = bytes.subarray(0, size);
     if (Buffer.from(data.buffer, 0, size).includes(bearer)) throw new GraphError("provider_error");
     if (isJSON(type)) return parseUniqueJSON(new TextDecoder("utf-8", { fatal: true }).decode(data));
-    if (/^text\/|(?:\/|\+)xml\b/i.test(type)) return new TextDecoder().decode(data);
-    return { base64: Buffer.from(data).toString("base64") };
+    return new TextDecoder().decode(data);
   } finally {
     signal.removeEventListener("abort", cancel);
     cancel();
@@ -155,17 +182,15 @@ async function responseBody(response: Response, signal: AbortSignal, bearer: str
 // Graph evaluates the delegated token. Never retry here, even on timeout:
 // the service may already have committed a write.
 export async function graphRequest(grant: GraphGrant, input: unknown, signal?: AbortSignal,
-  options?: { readOnly?: boolean }): Promise<GraphResult> {
-  let prepared: ReturnType<typeof prepare>;
-  try { prepared = prepare(input, options?.readOnly === true); }
-  catch (error) { throw error instanceof GraphError ? error : new GraphError("invalid_arguments"); }
+  options?: { readOnly?: boolean; link?: boolean }): Promise<GraphResult> {
+  const prepared = checked(input, options?.readOnly);
+  const { method, url } = prepared;
+  check(!options?.link || method === "GET");
   const timeout = AbortSignal.timeout(15_000);
   const stop = signal ? AbortSignal.any([timeout, signal]) : timeout;
   if (stop.aborted) throw new GraphError("timeout");
   return grant.dispatch(bearer => {
-    const { url, headers, method, content } = prepared;
-    headers.set("authorization", "Bearer " + bearer);
-    const request = new Request(url.href, { method, headers, body: content, redirect: "manual", signal: stop });
+    const request = outgoing(prepared, bearer, stop);
     return async () => {
       try {
         stop.throwIfAborted();
@@ -179,16 +204,49 @@ export async function graphRequest(grant: GraphGrant, input: unknown, signal?: A
           const value = response.headers.get(name);
           if (value) safe[name] = value;
         }
-        const result = { status: response.status, headers: safe, body: await responseBody(response, stop, bearer) };
+        const text = isText(safe["content-type"] ?? "");
+        const file = !text || /\/\$value$/i.test(decodeURIComponent(url.pathname));
+        const body = await responseBody(response, stop, bearer, !text || (response.ok && (file || options?.link === true)));
         stop.throwIfAborted();
+        const result = { status: response.status, headers: safe, body: body === omitted ? null : body };
         const wire = JSON.stringify(result);
-        if (Buffer.byteLength(wire) > outputLimit) throw new GraphError("too_large");
         if (wire.includes(bearer)) throw new GraphError("provider_error");
-        return result;
+        if (body !== omitted && Buffer.byteLength(wire) <= outputLimit) return result;
+        if (!response.ok) {
+          if (!text) return result;
+          throw new GraphError("too_large");
+        }
+        // Graph accepted the request, so a change may have been made.
+        if (method !== "GET") throw new GraphError("response_unavailable");
+        return { ...result, body: null, download: { file, size: response.status === 200 ? exactLength(response) : undefined } };
       } catch (error) {
         if (stop.aborted) throw new GraphError("timeout");
         throw error instanceof GraphError ? error : new GraphError("provider_error");
       }
     };
   });
+}
+
+// Repeat a read and pass its original bytes on. Only the wait for Graph to answer is timed.
+export async function graphDownload(grant: GraphGrant, input: unknown): Promise<ReadableStream | null> {
+  const prepared = checked(input);
+  check(prepared.method === "GET");
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 15_000);
+  try {
+    return await grant.dispatch(bearer => {
+      const request = outgoing(prepared, bearer, stop.signal);
+      return async () => {
+        const response = await fetch(request);
+        if (!response.ok || response.redirected) throw new GraphError("provider_error");
+        const size = exactLength(response);
+        return size === undefined ? response.body : response.body?.pipeThrough(new FixedLengthStream(size)) ?? null;
+      };
+    });
+  } catch (error) {
+    stop.abort();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }

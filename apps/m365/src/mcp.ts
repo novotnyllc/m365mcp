@@ -6,7 +6,7 @@ import { z } from "zod";
 import { boundedText, parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
 import type { Grant } from "@m365mcp/broker/src/oauth.ts";
 import type { Programs } from "./loader.ts";
-import { about, call, toolError, tools } from "./tools.ts";
+import { about, call, filesExtension, toolError, tools } from "./tools.ts";
 
 const current = "2026-07-28";
 const legacy = ["2025-11-25", "2025-06-18"];
@@ -37,6 +37,10 @@ const rpc = JSONRPCRequestSchema.extend({
 const empty = z.strictObject({ _meta: metadata.optional() });
 const initialize = InitializeRequestParamsSchema.strict().extend(empty.shape);
 const invocation = z.strictObject({ _meta: callMetadata.optional(), name: z.string(), arguments: raw.optional() });
+// This draft has no named revision yet, so any other revision is unknown.
+const downloads = z.object({ extensions: z.object({
+  [filesExtension]: z.object({ download: z.looseObject({}), revision: z.undefined().optional() }),
+}) });
 const privateHeaders = { "Cache-Control": "private, no-store" };
 
 function error(status: number, code: number, message: string, id?: number | string, data?: object) {
@@ -113,13 +117,14 @@ export async function mcp(
     const invocationParams = invocation.safeParse(params);
     if (!invocationParams.success) return invalid();
     const { name, arguments: input = {} } = invocationParams.data;
-    const result = await call(grant, name, input, request.signal, meta.data["openai/readOnly"], programs);
+    const result = await call(grant, name, input, request.signal, meta.data["openai/readOnly"], programs,
+      modern && downloads.safeParse(meta.data[capabilitiesField]).success);
     return result ? done(result, 2 * 1024 * 1024) : invalid();
   }
   if (!empty.safeParse(params).success) return invalid();
   if (method === "notifications/initialized" && !modern) return new Response(null, { status: 202, headers: privateHeaders });
   if (method === "server/discover" && modern) {
-    return done({ supportedVersions: supported, capabilities, instructions: instructions(grant), ...cache, _meta: { "io.modelcontextprotocol/serverInfo": serverInfo } });
+    return done({ supportedVersions: supported, capabilities: { ...capabilities, extensions: { [filesExtension]: {} } }, instructions: instructions(grant), ...cache, _meta: { "io.modelcontextprotocol/serverInfo": serverInfo } });
   }
   if (method === "ping") return done({});
   if (method === "tools/list") return done({ tools: tools(grant, programs?.enabled), ...(modern && cache) });
