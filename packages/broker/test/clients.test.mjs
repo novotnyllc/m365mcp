@@ -130,9 +130,9 @@ test('SF1 no implicit client for protected progress, absent request IDs or unrec
 test('SF1 duration and local operator warning appear only for Connection check in every locale', async t => {
   const f = fixture(t);
   for (const [language, warning, connect] of [
-    ['en', 'Only continue if you started this connection check yourself. It lasts two hours at most.', 'Connect'],
-    ['es', 'Continúa solo si tú iniciaste la comprobación de conexión. Dura dos horas como máximo.', 'Conectar'],
-    ['ja', 'ご自身で接続確認を開始した場合のみ続行してください。有効期間は最長 2 時間です。', '接続'],
+    ['en', 'Only continue if you started this connection check. It lasts two hours at most.', 'Connect'],
+    ['es', 'Continúa solo si tú iniciaste esta comprobación de conexión. Dura dos horas como máximo.', 'Conectar'],
+    ['ja', 'ご自身で接続確認を始めた場合のみ続けてください。有効期間は最長 2 時間です。', '接続'],
   ]) {
     for (const client_id of [codex, check]) {
       const callback = f.callback(await f.start({ client_id }));

@@ -1,8 +1,18 @@
-# Access levels and permissions
+# Permissions
 
 The connector uses Microsoft Graph delegated permissions. It acts as the signed-in user and can reach only what that user can already reach. It requests no application permissions.
 
+## What a user can turn on
+
+[packages/graph/src/abilities.ts](../packages/graph/src/abilities.ts) groups the permissions into the choices on the [sign-in page](consent.md) and decides which choices each Graph request needs. The connector checks every request, every part of a batch and every download against them. A request that needs something left off returns `turned_off` and never reaches Graph.
+
+The check reads the address, `$expand` and `$select`, and for some requests the body. When an address is not one it recognizes, it refuses the request unless the user turned everything on.
+
+Microsoft's token can hold more than the user chose, because it covers a whole level. Anything finer than a level is enforced by the connector alone.
+
 ## The levels
+
+The connector picks the lowest level that covers the user's choices. The user never sees the level.
 
 [packages/graph/src/scopes.ts](../packages/graph/src/scopes.ts) defines the exact permissions of each level.
 
@@ -14,13 +24,13 @@ The connector uses Microsoft Graph delegated permissions. It acts as the signed-
 
 Each level has its own Entra application registration with only those permissions and the protocol scopes `openid`, `profile` and `offline_access`. Microsoft can return every permission an application was ever granted, whatever one sign-in requests, so separate applications are what keep the levels apart.
 
-The connector requests a level’s permissions by name and accepts only a token that holds exactly those Graph permissions. Entra can add the identity scope `email`, which gives no access to data. The same check applies at every renewal. A token with one missing or one extra permission is refused, and at renewal it ends the connection. `microsoft365_discover` reports the level and its permissions.
+The connector requests a level’s permissions by name and accepts only a token that holds exactly those Graph permissions. Entra can add the identity scope `email`, which gives no access to data. The same check applies at every renewal. A token with one missing or one extra permission is refused, and at renewal it ends the connection. `microsoft365_discover` reports the user's choices and the permissions they include.
 
 For the meaning of each permission, use Microsoft’s [permissions reference](https://learn.microsoft.com/en-us/graph/permissions-reference).
 
-## Read-only also has a rule in the connector
+## Reading never includes changes
 
-Some Graph read permissions allow changes. `Calendars.Read` allows [forwarding an invitation](https://learn.microsoft.com/en-us/graph/api/event-forward?view=graph-rest-1.0) and `Tasks.Read` allows [deleting a To Do list](https://learn.microsoft.com/en-us/graph/api/todotasklist-delete?view=graph-rest-1.0). On a Read-only connection, `microsoft365_execute` therefore accepts only GET. Free/busy lookup, meeting-time suggestions, bulk presence, batches and custom Microsoft Search requests use POST and need Standard. The named searches work at every level.
+Some Graph read permissions allow changes. `Calendars.Read` allows [forwarding an invitation](https://learn.microsoft.com/en-us/graph/api/event-forward?view=graph-rest-1.0) and `Tasks.Read` allows [deleting a To Do list](https://learn.microsoft.com/en-us/graph/api/todotasklist-delete?view=graph-rest-1.0). The connector therefore treats every request other than GET as a change, apart from a short list that only reads, such as free/busy lookup, meeting-time suggestions, bulk presence and Microsoft Search. A change needs the matching choice.
 
 Graph can still act on some reads. It can [set up a user’s OneDrive](https://learn.microsoft.com/en-us/graph/api/drive-get?view=graph-rest-1.0) in response to a GET.
 
@@ -37,7 +47,7 @@ The connector sends writes directly to Graph without another approval step. A cl
 - **Sites.** `Sites.ReadWrite.All` covers every site the user can edit. `Files.ReadWrite` covers some files in sites too.
 - **Permissions ending in `.All`** apply across the organization to whatever the user can reach.
 
-A request that needs a permission the connection lacks reaches Graph and comes back as Graph’s own error, normally status 403.
+A request can pass the connector's check and still lack a permission Graph wants. It comes back as Graph’s own error, normally status 403.
 
 ## Consent
 
@@ -47,6 +57,6 @@ If one person consents to an extra permission on one of the applications, their 
 
 ## Limits
 
-- [Discovery](clients.md#discover) matches the HTTP method and path against delegated permissions. Its results do not restrict execution or guarantee access.
+- [Discovery](clients.md#discover) matches the HTTP method and path against delegated permissions. Its results do not guarantee access.
 - Some Graph APIs need licenses, roles or policies that a permission alone does not provide.
 - Beta endpoints can change without notice.

@@ -17,7 +17,7 @@ The MCP client, its model, other users and all content returned by Graph are unt
 | Clients | Any client with valid published metadata or its own registration. S256 PKCE and a return address the client declared. Metadata reads are HTTPS only, follow no redirects and have size, time and concurrency limits |
 | Identity | Signed ID token checks, enrolled tenant, invited member. Guests are refused |
 | Access levels | One Entra application for each level. A token must hold exactly the level's permissions at sign-in and at every renewal |
-| Read-only | Accepts only GET in `microsoft365_execute`, because some read permissions allow changes |
+| User choices | Every request, batch part and download is checked against what the user turned on. Addresses the connector does not recognize are refused unless everything is on |
 | Subscriptions | Creating, changing and deleting Graph subscriptions is refused at every level, also in a batch |
 | Isolation | Each credential maps to one connection and one account. Tools accept no account selector |
 | Tokens | Microsoft tokens stay in encrypted storage and are never returned by a tool. MCP credentials are stored as digests |
@@ -30,20 +30,20 @@ The MCP client, its model, other users and all content returned by Graph are unt
 
 These follow from the design. Plan for them.
 
-- **No confirmation of writes.** At Standard or Elevated, a request to send, change or delete runs at once. The MCP client is the only place a user is asked.
-- **No narrowing within a level.** A permission allows everything Microsoft says it allows. `Files.ReadWrite` includes editing and deleting files, and `.All` permissions span the organization.
-- **No control over the client's other tools.** At any level, a model misled by something it reads can pass that content on through its own web access or another connector. Read-only limits this connection to read requests and does not prevent leaks.
-- **No filtering of content.** Graph responses go to the client and its model as returned. Mail, documents and chat messages can carry instructions aimed at the model. A model that follows them can use everything the connection's level allows.
+- **No confirmation of writes.** A request to send, change or delete runs at once if the user turned it on. The MCP client is the only place a user is asked.
+- **No Microsoft enforcement of single choices.** Microsoft enforces the level. The connector enforces the choices within it by reading the request, so a mistake there could allow something the level permits. A choice also covers everything its permissions allow. Editing files includes deleting them, and `.All` permissions span the organization.
+- **No control over the client's other tools.** A model misled by something it reads can pass that content on through its own web access or another connector. Leaving editing and sending off does not prevent leaks.
+- **No filtering of content.** Graph responses go to the client and its model as returned. Mail, documents and chat messages can carry instructions aimed at the model. A model that follows them can use everything the user turned on.
 - **No sign-in on a download link.** Anyone who gets an unused link can download that one response. A misled model could pass it on.
 - **No record of requests.** The connector stores no history of Graph requests. It keeps a short timeline of sign-in steps without client or account details. Use Microsoft 365 audit logs.
-- **No proof of who started a sign-in.** Client identifiers are public names. Anyone can register a client under any name. A user who approves a sign-in they did not start gives that client the level they chose. The page shows where the browser returns, so check that address.
+- **No proof of who started a sign-in.** Client identifiers are public names. Anyone can register a client under any name. A user who approves a sign-in they did not start gives that client what they turned on. The page tells people to continue only if they started the sign-in. The client's name and return address are under Technical details.
 
 ## Recommendations
 
 - Offer Read-only to a tenant first. Add levels only when its administrator accepts immediate writes.
 - Invite named members. Keep the list short.
 - Use a client that confirms writes with the user and shows the exact request.
-- Prefer one connection for each purpose, at the lowest level that works.
+- Prefer one connection for each purpose, with only what it needs turned on.
 - Keep [JavaScript reads](programs.md) off unless qualified.
 - Test the deployed Worker for refusal of guests, uninvited members, foreign tenants, a changed redirect and a reused code before opening access.
 

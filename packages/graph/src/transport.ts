@@ -1,8 +1,10 @@
 import { Buffer } from "node:buffer";
 import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
+import { abilities, needs, type Ability } from "./abilities.ts";
 
 export type GraphGrant = {
-  scopes: readonly string[];
+  // What the person turned on. Microsoft's token can allow more, so every request is checked against this.
+  abilities: readonly Ability[];
   dispatch<T>(prepare: (bearer: string) => () => Promise<T>): Promise<T>;
 };
 export type GraphRequest = {
@@ -19,13 +21,16 @@ export type GraphResult = {
 };
 
 export class GraphError extends Error {
-  readonly code: "invalid_arguments" | "subscriptions_blocked" | "too_large" | "provider_error" | "timeout";
+  readonly code: "invalid_arguments" | "turned_off" | "subscriptions_blocked" | "too_large" | "provider_error" | "timeout";
   // Graph accepted a request that can make changes, so repeating it is not safe.
   readonly accepted: boolean;
-  constructor(code: GraphError["code"], accepted = false) {
+  // For turned_off, what the request needs. Empty when the address is not recognized.
+  readonly missing: readonly Ability[];
+  constructor(code: GraphError["code"], accepted = false, missing: readonly Ability[] = []) {
     super(code);
     this.code = code;
     this.accepted = accepted;
+    this.missing = missing;
   }
 }
 
@@ -70,13 +75,12 @@ function address(path: unknown, query?: unknown) {
   if (query !== undefined) {
     check(object(query));
     for (const [key, value] of Object.entries(query)) {
-      check(/^[\w$@.-]+$/.test(key) && !url.searchParams.has(key) &&
-        (typeof value === "string" || typeof value === "boolean" || Number.isFinite(value)));
+      check(!url.searchParams.has(key) && (typeof value === "string" || typeof value === "boolean" || Number.isFinite(value)));
       url.searchParams.append(key, String(value));
     }
   }
   for (const key of url.searchParams.keys()) {
-    check(!/^(?:access_token|authorization|_method|x-http-method(?:-override)?)$/i.test(key));
+    check(/^[\w$@.-]+$/.test(key) && !/^(?:access_token|authorization|_method|x-http-method(?:-override)?)$/i.test(key));
   }
   check(url.href.length <= 16_384);
   return url;
@@ -91,10 +95,17 @@ function subscriptions(url: URL, method: string) {
   if (method !== "GET" && /\/subscriptions(?=[/(;\s]|$)/iu.test(route)) throw new GraphError("subscriptions_blocked");
 }
 
+function permitted(selected: readonly Ability[], request: Pick<GraphRequest, "method" | "body">, url: URL, prefer?: string | null) {
+  if (abilities.every(ability => selected.includes(ability))) return;
+  const wanted = needs(request, url, prefer ?? "");
+  const missing = wanted?.filter(ability => !selected.includes(ability));
+  if (!missing || missing.length) throw new GraphError("turned_off", false, missing);
+}
+
 // Only native JSON batches of same-service relative requests. Graph supplies
 // the outer credential to each part. Do not allow nested header overrides.
-function batch(url: URL, method: string, body: unknown) {
-  if (!/\/\$batch(?:\/|$)/i.test(decodeURIComponent(url.pathname))) return;
+function batch(url: URL, method: string, body: unknown, selected: readonly Ability[]) {
+  if (!/\/\$batch(?:\/|$)/i.test(decodeURIComponent(url.pathname))) return false;
   check(method === "POST" && /^\/(beta|v1\.0)\/\$batch$/.test(url.pathname) && object(body) &&
     Object.keys(body).length === 1 && Array.isArray(body.requests) && body.requests.length > 0 && body.requests.length <= 20);
   for (const part of body.requests) {
@@ -104,11 +115,12 @@ function batch(url: URL, method: string, body: unknown) {
     const target = address("/" + url.pathname.split("/")[1] + part.url);
     check(!/\/\$batch(?:\/|$)/i.test(decodeURIComponent(target.pathname)));
     subscriptions(target, part.method);
-    requestHeaders(part.headers);
+    permitted(selected, part as GraphRequest, target, requestHeaders(part.headers).get("prefer"));
   }
+  return true;
 }
 
-function prepare(input: unknown, readOnly: boolean) {
+function prepare(input: unknown, readOnly: boolean, selected: readonly Ability[]) {
   check(object(input) && Object.keys(input).every(k => ["path", "method", "query", "body", "headers"].includes(k)));
   const { method = "GET", path, query, body, headers: fields } = input;
   check(typeof method === "string" && methods.has(method) && (!readOnly || method === "GET"));
@@ -117,7 +129,9 @@ function prepare(input: unknown, readOnly: boolean) {
   const headers = requestHeaders(fields);
   if (readOnly) check(!/redeemSharingLink/i.test(headers.get("prefer") ?? ""));
   subscriptions(url, method);
-  batch(url, method, body);
+  // Graph could apply a batch's own preference to every part.
+  if (batch(url, method, body, selected)) check(!/redeemSharingLink/i.test(headers.get("prefer") ?? ""));
+  else permitted(selected, { method: method as GraphRequest["method"], body }, url, headers.get("prefer"));
   let content: string | undefined;
   if (body !== undefined) {
     check(method !== "GET");
@@ -138,8 +152,8 @@ function prepare(input: unknown, readOnly: boolean) {
   return { url, headers, method, content };
 }
 
-function checked(input: unknown, readOnly = false) {
-  try { return prepare(input, readOnly); }
+function checked(input: unknown, selected: readonly Ability[], readOnly = false) {
+  try { return prepare(input, readOnly, selected); }
   catch (error) { throw error instanceof GraphError ? error : new GraphError("invalid_arguments"); }
 }
 
@@ -199,7 +213,7 @@ async function responseBody(response: Response, signal: AbortSignal, bearer: str
 // the service may already have committed a write.
 export async function graphRequest(grant: GraphGrant, input: unknown, signal?: AbortSignal,
   options?: { readOnly?: boolean; link?: boolean }): Promise<GraphResult> {
-  const prepared = checked(input, options?.readOnly);
+  const prepared = checked(input, grant.abilities, options?.readOnly);
   const { method, url } = prepared;
   check(!options?.link || method === "GET");
   const timeout = AbortSignal.timeout(15_000);
@@ -244,7 +258,7 @@ export async function graphRequest(grant: GraphGrant, input: unknown, signal?: A
 
 // Repeat a read and pass its original bytes on. Only the wait for Graph to answer is timed.
 export async function graphDownload(grant: GraphGrant, input: unknown, expected?: number, signal?: AbortSignal): Promise<ReadableStream | null> {
-  const prepared = checked(input);
+  const prepared = checked(input, grant.abilities);
   const { method, headers } = prepared;
   check(method === "GET");
   // A link gives the whole file. The first read already redeemed any sharing link.

@@ -1,42 +1,50 @@
-# Sign in and choose an access level
+# Sign in and choose what a client can do
 
 ## Connect
 
 1. Start sign-in from your MCP client. The browser goes to Microsoft first.
 2. Sign in with your Microsoft work account. Only invited members of enrolled organizations can continue.
-3. One page shows your account, the app and the address your browser will return to. Check all three. If someone sent you the link or you don’t recognize the return address, close the tab.
-4. Choose an access level and select **Connect**. The browser goes to Microsoft once more, usually without a prompt.
+3. One page shows your account and what the client can use. Continue only if you started this sign-in yourself. If someone sent you the link, close the tab.
+4. Tick what the client can use and select **Connect**. The browser goes to Microsoft once more, usually without a prompt.
 5. Return to the client and refresh its tool list.
 
-| Level | What the client can do |
-| --- | --- |
-| **Read-only** | Read and search the data you can access |
-| **Standard** | Also create, edit and delete mail, events, files, contacts, tasks and notes, and draft email. Calendar changes can send invitations. Files and notebooks can be shared, including by public link where your organization allows it |
-| **Elevated** | Also send email and Teams messages as you, change mailbox rules, and edit or delete documents and list items on SharePoint sites you can edit |
+Everything starts off. The checkbox beside a service turns all of it on or off. Open a service to choose each part.
 
-Read-only is selected at first every time. The page lists the exact Microsoft permissions of each level and shows only the levels your organization offers, in English, Spanish or Japanese.
+| Service | Read | Also available |
+| --- | --- | --- |
+| **Mail** | Yes | Edit, delete and draft. Send as you. Change settings, forwarding rules and automatic replies |
+| **Calendar** | Yes | Edit, delete and invite people |
+| **Files and SharePoint** | Yes | Edit, delete and share your files. Edit, delete and share any file you can edit, including SharePoint |
+| **Teams chats and channels** | Yes | Send as you and manage chats |
+| **Meetings, recordings and transcripts** | Yes | |
+| **Tasks** | Yes | Edit and delete |
+| **Contacts** | Yes | Edit and delete |
+| **OneNote and sticky notes** | Yes | Edit, delete and share |
+| **People in your organization** | Yes | |
+
+Every choice includes reading that service. **Read only** ticks every Read box and nothing else. The page shows only what your organization offers, in English, Spanish or Japanese. Technical details lists the client's own name, the address your browser returns to and the Microsoft permissions behind each choice.
 
 ```mermaid
 flowchart TD
     A["Start sign-in in the client"] --> B["Sign in with Microsoft"]
     B --> C{"Invited member"}
     C -->|no| D["Access denied"]
-    C -->|yes| E["One page of access levels"]
+    C -->|yes| E["One page of choices"]
     E -->|Cancel| D
-    E -->|Connect| F["Microsoft issues a token for that level"]
+    E -->|Connect| F["Microsoft issues a token"]
     F --> G["Connection ready"]
 ```
 
-## What a level allows
+## What your choices allow
 
-Each level has its own Microsoft application. The connection’s token holds exactly that level’s permissions, so Microsoft enforces the limit.
+The connector refuses any request that needs something you left off. Microsoft adds a second limit, because each connection uses the least powerful of three Microsoft applications that covers your choices. See [permissions](permissions.md).
 
-The connector sends a write to Microsoft as soon as the client requests it. Your MCP client decides whether to ask you first, so check how it confirms actions before you choose Standard or Elevated.
+The connector sends a write to Microsoft as soon as the client requests it. Your MCP client decides whether to ask you first, so check how it confirms actions before you turn on editing or sending.
 
-Your client and its model can see everything Graph returns. Returned content, such as an email body, can contain misleading instructions. Treat it as untrusted. Read-only limits this connection to read requests and built-in searches. It does not stop a client from passing on what it has read.
+Your client and its model can see everything Graph returns. Returned content, such as an email body, can contain misleading instructions. Treat it as untrusted. Leaving editing and sending off does not stop a client from passing on what it has read.
 
 ## Change or remove access
 
-Each connection is independent and keeps its level. To change level, connect again. The earlier connection stays active, so disconnect it first when you move to a lower level.
+Each connection is independent and keeps its choices. To change them, connect again. The earlier connection stays active, so disconnect it first when you want to allow less.
 
 To end a connection, revoke it from a client that supports revocation, or ask the operator to cut it off. Deleting a connection only in the client may leave it valid on the service. A connection expires after 30 days without use, or after 90 days at most. Ending it does not undo sent messages, invitations, shared links or mailbox rules, and leaves your organization’s Microsoft consent in place.

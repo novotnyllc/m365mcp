@@ -90,11 +90,18 @@ test('SF2 membership invitation, tenant and level choices fail closed', async t 
   f.restart();
   assert.doesNotMatch(await (await f.choices()).text(), /value="send"/);
   // Repeated, missing, unknown and unavailable levels, an application ID and the retired field.
-  for (const level of [['read', 'files'], ['read', 'read'], [], 'unknown', 'send', apps.read, 'Mail.Read']) {
+  for (const level of [['read', 'files'], ['read', 'read'], 'unknown', 'send', apps.read, 'Mail.Read']) {
     const result = await f.select(level);
     assert.equal(result.status, 400);
     assert.equal(location(result), null);
   }
+  // Nothing chosen shows the page again, once, with a new form.
+  const first = await f.choices();
+  const again = await f.consent(first, []);
+  assert.equal(again.status, 200);
+  assert.match(await again.clone().text(), /Nothing chosen/);
+  assert.equal((await f.consent(first, 'read')).status, 400);
+  assert.equal((await f.consent(again, 'read')).status, 303);
   const cancel = await f.consent(await f.choices(), [], 'cancel');
   assert.equal(new URL(location(cancel)).searchParams.get('error'), 'access_denied');
   assert.equal(new URL(location(cancel)).searchParams.get('state'), auth.state);

@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import { z } from "zod";
 import { parseUniqueJSON } from "@m365mcp/broker/src/body.ts";
-import type { Grant } from "@m365mcp/broker/src/oauth.ts";
+import type { Connection } from "./connection.ts";
 import { graphRequest } from "@m365mcp/graph/src/transport.ts";
 
 export const program = z.strictObject({
@@ -15,7 +15,7 @@ function decode(value: unknown, limit: number) {
   return parseUniqueJSON(value);
 }
 
-export function bridge(grant: Grant, controller: AbortController, deadline: number) {
+export function bridge(grant: Connection, controller: AbortController, deadline: number) {
   const { signal } = controller;
   let calls = 0, active = 0, bytes = 0;
   function recheck() {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { abilities } from "../src/abilities.ts";
 import { graphDownload, graphRequest, type GraphGrant } from "../src/transport.ts";
 
 const path = "/v1.0/me/messages";
@@ -12,7 +13,7 @@ function fixture(t: TestContext, respond: () => Response = () => Response.json({
   const requests: Request[] = [];
   let dispatches = 0, live = true, ready = false;
   const grant: GraphGrant = {
-    scopes: ["User.Read"],
+    abilities,
     async dispatch(prepare) {
       dispatches++;
       const start = prepare(token);

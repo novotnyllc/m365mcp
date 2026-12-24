@@ -21,7 +21,7 @@ flowchart TB
         Graph["Microsoft Graph"]
     end
     Client -->|"opaque MCP bearer"| Worker
-    Browser -->|"sign-in and level selection"| Worker
+    Browser -->|"sign-in and choices"| Worker
     Worker --- Store
     Secrets -.-> Worker
     Oidc -->|"short-lived assertion"| Worker
@@ -52,9 +52,9 @@ sequenceDiagram
     Worker->>Entra: Sign-in for identity with the Read-only application
     Entra-->>Worker: Tenant and member
     Worker->>Worker: Check invitation and tenant policy
-    Worker-->>User: One page of access levels
-    User->>Worker: Choose a level and Connect
-    Worker->>Entra: That level's application and its permissions
+    Worker-->>User: One page of choices
+    User->>Worker: Tick what the client can use and Connect
+    Worker->>Entra: The lowest level that covers the choices
     Entra-->>Worker: Authorization code
     Worker->>Entra: Redeem with a Workers OIDC assertion
     Entra-->>Worker: Delegated tokens
@@ -75,13 +75,13 @@ sequenceDiagram
     participant Graph as Microsoft Graph
     Client->>Worker: microsoft365_execute with method, path, query, headers and body
     Worker->>Worker: Check the connection, invitation and policy
-    Worker->>Worker: Validate the path, headers and size
+    Worker->>Worker: Validate the path, headers and size, and compare the request with the user's choices
     Worker->>Graph: One request with the user's token
     Graph-->>Worker: Status, headers and body
     Worker-->>Client: The same status and body, without tokens
 ```
 
-The Worker sends each request once and never retries. A file or large result returns a [single-use link](clients.md#files-and-large-results) instead, and opening the link repeats that read and streams it. The Worker does not interpret the request beyond these checks. Microsoft Graph decides whether the user's scopes and the user's own permissions allow it.
+The Worker sends each request once and never retries. A file or large result returns a [single-use link](clients.md#files-and-large-results) instead, and opening the link repeats that read and streams it. The Worker works out which [choices](permissions.md#what-a-user-can-turn-on) a request needs from its address and, for some requests, its body. Microsoft Graph decides whether the user's scopes and the user's own permissions allow it.
 
 ## What limits access
 
@@ -90,10 +90,10 @@ The Worker sends each request once and never retries. A file or large result ret
 | Registered permissions | Each level's application registration | The most a connection at that level can hold |
 | Consent | A tenant administrator or, where the tenant allows it, the user | Microsoft's approval of those scopes for the organization or person |
 | Tenant policy | The operator | Invited tenants and members, and the levels each tenant offers |
-| Access level | The user, for each connection | The application used for sign-in and renewal, and so the exact permissions in the token |
+| Choices | The user, for each connection | What the connector lets through, and the lowest level that covers it. The level sets the application used for sign-in and renewal, and so the exact permissions in the token |
 | The user's own access | Microsoft 365 | Graph returns only what this person can already reach |
 
-The connector adds two fixed rules. Read-only connections send only GET and the built-in searches, and no connection can create or change a [subscription](permissions.md#subscriptions-are-blocked-at-every-level). It has no approval step for writes. The MCP client decides when to ask the user before a write.
+The connector adds one fixed rule. No connection can create or change a [subscription](permissions.md#subscriptions-are-blocked-at-every-level). It has no approval step for writes. The MCP client decides when to ask the user before a write.
 
 ## Clients
 
@@ -108,7 +108,7 @@ A return address must match exactly. A loopback address may use a different port
 
 Connections last up to 90 days, and 30 days without use. The operator's [Connection check](setup.md#operator-connection-check) ends 2 hours after the code exchange. Every client uses S256 PKCE, a code valid for at most 60 seconds, access tokens of at most 15 minutes and a rotating refresh token. Credentials are bound to the client that obtained them.
 
-A client identifier is a public, self-declared name. Matching one authenticates nothing. Access comes from the invited user signing in and choosing a level on a page that shows the self-declared name, the host of the metadata document if there is one, and the full return address.
+A client identifier is a public, self-declared name. Matching one authenticates nothing. Access comes from the invited user signing in and choosing what to allow. The self-declared name, the host of the metadata document if there is one, and the full return address are under Technical details on that page.
 
 ## Discovery metadata
 

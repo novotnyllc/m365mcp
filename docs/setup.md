@@ -69,7 +69,7 @@ node scripts/setup-entra.ts --subscription "$SUBSCRIPTION" --tenant "$TENANT" --
 
 Add `--show-tenant-label` in an interactive terminal to print the organization's display name for the policy. Consent in a customer tenant is separate from the home registration. Verify each tenant on its own.
 
-Administrator consent lets members connect at that level without a Microsoft prompt. Each person still chooses the level for each connection.
+Administrator consent lets members connect at that level without a Microsoft prompt. Each person still chooses what each client can use.
 
 ## Write the policy
 
@@ -108,4 +108,4 @@ Replace `"..."` with the rest of the list. The connector does not start if a ten
 
 ## Operator connection check
 
-The broker includes a client named **Connection check** for testing the sign-in and token path without a host application. Its identifier is the issuer origin followed by `/clients/connection-check.json`, and its connections end 2 hours after sign-in. Choose the lowest level the test needs, keep its credentials in memory and revoke the connection when finished. Continue a sign-in only when you started it yourself.
+The broker includes a client named **Connection check** for testing the sign-in and token path without a host application. Its identifier is the issuer origin followed by `/clients/connection-check.json`, and its connections end 2 hours after sign-in. Turn on only what the test needs, keep its credentials in memory and revoke the connection when finished. Continue a sign-in only when you started it yourself.

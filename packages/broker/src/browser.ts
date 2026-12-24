@@ -1,6 +1,6 @@
 import { messages } from './messages.ts';
 import { escape, screen } from './screen.ts';
-import { authorization, checkPath, digest, form, loopback, opaque, parameters, required,
+import { authorization, checkPath, digest, form, opaque, parameters, required,
   requireValid, type Authorization } from './clients.ts';
 import { authorizeUrl, redeem, type Identity, type Leg } from './entra.ts';
 import { Authority, browserLifetime, type Level } from './grants.ts';
@@ -12,21 +12,18 @@ type Page = {
   auth: Authorization;
   expires: number;
   app?: string;
+  selected?: readonly string[];
   identity?: Identity;
   leg?: Leg;
   verifier?: string;
 };
 type Pending = Page & { cookieHash: string; policy: string };
 
-// The host is where the browser goes next. It keeps any punycode, and the full address is never shortened.
-function destination({ label, host, redirect }: Authorization, text: ReturnType<typeof messages>) {
-  const url = new URL(redirect);
-  const web = /^https?:$/.test(url.protocol);
-  const note = !web ? text.scheme : loopback.includes(url.hostname) ? text.local : '';
-  return `<dl class="details return"><dt>${text.appName}</dt><dd><bdi>${escape(label || text.unnamed)}</bdi></dd>
-    ${host ? `<dt>${text.metadata}</dt><dd><bdi dir="ltr">${escape(host)}</bdi></dd>` : ''}
-    <dt>${text.returns}</dt><dd><strong><bdi dir="ltr">${escape(web ? url.host : url.protocol)}</bdi></strong>
-      <code dir="ltr">${escape(redirect)}</code>${note && `<span>${note}</span>`}</dd></dl>`;
+// What the app says about itself and where it returns. Few people can judge these, so they stay out of the way.
+function technical({ label, host, redirect }: Authorization, { tid, oid }: Identity, text: ReturnType<typeof messages>) {
+  const row = (name: string, value: string) => `<dt>${name}</dt><dd><bdi dir="ltr">${escape(value)}</bdi></dd>`;
+  return '<dl>' + row(text.appName, label || text.unnamed) + (host ? row(text.metadata, host) : '') + row(text.returns, redirect) +
+    row(text.tenant, tid) + row(text.account, oid) + '</dl>';
 }
 
 function redirect(location: string) {
@@ -119,7 +116,7 @@ export class Browser {
     return redirect(auth.redirect + (auth.redirect.includes('?') ? '&' : '?') + params);
   }
 
-  #choices(auth: Authorization, identity: Identity, expires: number) {
+  #choices(auth: Authorization, identity: Identity, expires: number, empty = false) {
     const { name, subtitle, choiceAssets, renderChoices } = this.authority.options;
     const { text, language } = this;
     const check = auth.clientId === this.authority.issuer + checkPath;
@@ -127,16 +124,15 @@ export class Browser {
     const nickname = this.authority.invited(identity).label?.trim();
     return this.#save({ stage: 'choices', auth, identity, expires }, csrf, screen({
       stage: 'choices', title: text.choose, name, subtitle, identity: { ...identity, nickname }, language,
-      content: destination(auth, text) +
-        `<p${check ? ' class="warning"' : ''}>${check ? text.startCheck : text.start} <strong>${text.close}</strong> ${text.wrong}</p>` +
-        renderChoices(this.authority.choices(identity), { language, check }),
+      lead: check ? text.startCheck : text.start,
+      content: renderChoices(this.authority.choices(identity), { language, check, empty, details: technical(auth, identity, text) }),
       form: { csrf }, assets: choiceAssets,
     }));
   }
 
   async post() {
     requireValid(this.request.headers.get('Origin') === this.authority.issuer && !this.url.search, 'consent');
-    const params = parameters(await form(this.request), ['csrf', 'decision', 'level']);
+    const params = parameters(await form(this.request), ['csrf', 'decision', 'choice'], 'choice');
     const key = required(params, 'csrf');
     const page = this.#take(key, false);
     const { auth, stage, expires, identity } = page;
@@ -146,9 +142,12 @@ export class Browser {
     if (decision === 'cancel') {
       response = this.#finish(auth);
     } else {
-      const level = this.authority.choices(identity).find(({ id }) => id === params.get('level'));
-      requireValid(level, 'consent');
-      response = this.#login({ stage, auth, identity, expires }, level);
+      const chosen = params.getAll('choice');
+      const wanted = new Set(chosen).size === chosen.length ? this.authority.options.resolve(chosen) : undefined;
+      const level = this.authority.choices(identity).find(({ id }) => id === wanted?.level);
+      requireValid(!chosen.length || (wanted && level), 'consent');
+      response = wanted && level ? this.#login({ stage, auth, identity, expires, selected: wanted.selected }, level)
+        : this.#choices(auth, identity, expires, true);
     }
     response.headers.append('Set-Cookie', cookie(key, '', 0));
     return response;
@@ -160,7 +159,7 @@ export class Browser {
       'error_description', 'error_uri', 'error_subcode']);
     const key = required(params, 'state');
     const page = this.#take(key, true);
-    const { leg, verifier, auth, expires, app } = page;
+    const { leg, verifier, auth, expires, app, selected } = page;
     requireValid(app && leg && leg.state === key && verifier);
     // Expire only the cookie that proved this consumed transaction. Provider
     // declines and token failures use the same final response path as success.
@@ -176,8 +175,8 @@ export class Browser {
     if (page.stage === 'identity') {
       response = this.#choices(auth, identity, expires);
     } else {
-      this.authority.signals.check(credential && page.identity && subject(page.identity) === subject(identity), 'identity');
-      const code = this.authority.issue({ auth, identity, app, expires, policy: page.policy }, credential);
+      this.authority.signals.check(credential && selected && page.identity && subject(page.identity) === subject(identity), 'identity');
+      const code = this.authority.issue({ auth, identity, app, selected, expires, policy: page.policy }, credential);
       response = this.#finish(auth, code);
     }
     return response;

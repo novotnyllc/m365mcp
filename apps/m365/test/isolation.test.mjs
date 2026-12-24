@@ -17,7 +17,7 @@ export class Authority extends DurableObject {
     let valid = true;
     if (revoke) setTimeout(() => valid = false, 30);
     const grant = {
-      scopes: ["Mail.Read"], recheck() { if (!valid) throw Error(); },
+      scopes: ["Mail.Read"], abilities: ["mail.read"], recheck() { if (!valid) throw Error(); },
       async dispatch(prepare) {
         if (delay) await new Promise(r => setTimeout(r, delay));
         this.recheck();
@@ -114,7 +114,7 @@ test("guest refuses writes, code generation, host overrides, large results and i
     'return {data:await import("node:process")}', '// export\nreturn {data:1}',
   ]) assert.deepEqual(await send(code), denied, code);
   assert.equal(requests.length, 0);
-  assert.deepEqual(await send('return {data:await read({path:"/beta/large"})}'), denied);
+  assert.deepEqual(await send('return {data:await read({path:"/beta/me/messages/large"})}'), denied);
   assert.equal(requests.length, 1);
 });
 

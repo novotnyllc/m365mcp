@@ -88,11 +88,8 @@ strong{font-weight:625}
 .progress{gap:10px;color:var(--muted);font-size:.8125rem;font-weight:550;margin-bottom:12px}
 .account{margin-top:18px;gap:12px;background:var(--subtle);border-radius:10px;padding:14px}
 .account svg{color:var(--muted)}
-.account>div{flex:1;min-width:0}
-.member{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
 .account small{display:block;color:var(--muted);font-size:.8125rem}
-.member strong{font-size:.9375rem}
-.account bdi{display:inline-block;max-width:100%;vertical-align:bottom}
+.lead{margin-top:8px;color:var(--muted)}
 .content{margin-top:18px}
 .content>:not(:first-child){margin-top:16px}
 .content>p{color:var(--muted);font-size:.9375rem}
@@ -103,10 +100,6 @@ summary{padding:12px 16px;cursor:pointer;color:var(--accent);font-weight:600}
 summary:hover{text-decoration:underline}
 details>dl,details>p{padding:0 16px 16px}
 details>p{color:var(--muted)}
-.account details{border:none;background:transparent;font-size:.8125rem}
-.account summary{padding:6px 0 0}
-.account details>dl{padding:8px 0 0;grid-template-columns:auto minmax(0,1fr)}
-.account details dd{font-family:ui-monospace,monospace;font-size:.75rem}
 dl{display:grid;grid-template-columns:minmax(96px,30%) minmax(0,1fr);gap:10px 14px}
 dt{color:var(--muted)}
 dd{min-width:0}
@@ -121,10 +114,6 @@ code{font-family:ui-monospace,"Cascadia Code",monospace;font-size:.875em;white-s
 .actions button:hover,.appearance select:hover{border-color:var(--muted);background:var(--subtle)}
 .actions button[value=allow]:hover{background:color-mix(in srgb,var(--accent) 85%,var(--ink));color:var(--accent-ink)}
 [data-stage=error] .progress{color:var(--danger)}
-.return{display:block}
-.return dt:not(:first-child){margin-top:10px}
-.return dd>*{display:block}
-.return dd>span{color:var(--muted)}
 @media (max-width:540px){
   :root{--gutter:20px}
   body{padding:12px}
@@ -140,13 +129,10 @@ code{font-family:ui-monospace,"Cascadia Code",monospace;font-size:.875em;white-s
   .actions{gap:8px;padding-block:16px}
   .actions button{padding-inline:10px;font-size:.875rem}
   .actions button[value=allow]{flex:1}
-  .account details>dl,.member{display:block}
-  .member>div+div{margin-top:8px}
   body[data-stage=choices]{padding:6px;--gutter:14px}
   [data-stage=choices] .brand{padding-block:9px}
   [data-stage=choices] .section{padding-block:14px}
   [data-stage=choices] .account{padding:10px 12px;margin-top:10px}
-  [data-stage=choices] .member>div+div{margin-top:4px}
   [data-stage=choices] .content{margin-top:12px}
   [data-stage=choices] .actions{padding-block:10px}
   dl{display:block}
@@ -175,31 +161,14 @@ function brand(name: string, text: ReturnType<typeof messages>, subtitle?: strin
       </select></label></header>`;
 }
 
-const accountText = {
-  en: { member: 'Signed in as', fallback: 'Signed-in member', organization: 'Organization',
-    missing: 'Organization name unavailable', details: 'Account details', tenant: 'Tenant ID', id: 'Account ID' },
-  es: { member: 'Sesión iniciada como', fallback: 'Miembro autenticado', organization: 'Organización',
-    missing: 'Nombre de la organización no disponible', details: 'Detalles de la cuenta', tenant: 'ID de inquilino', id: 'ID de cuenta' },
-  ja: { member: 'サインイン中のアカウント', fallback: 'サインイン済みのメンバー', organization: '組織',
-    missing: '組織名を取得できません', details: 'アカウントの詳細', tenant: 'テナント ID', id: 'アカウント ID' },
-};
-
-function account(identity: Identity, language?: string | null) {
-  const locale = localeFor(language);
-  const text = accountText[locale];
-  const { email, oid, tid } = identity;
+function account(identity: Identity, text: ReturnType<typeof messages>) {
   const label = (value?: string) => value && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value) ? value : '';
-  const name = label(identity.name);
-  const organization = label(identity.nickname);
-  return `<div class="account" lang="${locale}">${icon('M20 21v-2a6 6 0 0 0-6-6h-4a6 6 0 0 0-6 6v2M16 6a4 4 0 1 1-8 0 4 4 0 1 1 8 0',24)}
-    <div><div class="member"><div><small>${text.member}</small>
-      <strong><bdi>${escape(name || email || text.fallback)}</bdi></strong>
-      ${email && name && email !== name ? `<small><bdi>${escape(email)}</bdi></small>` : ''}</div>
-      <div><small>${text.organization}</small><strong><bdi>${escape(organization || text.missing)}</bdi></strong></div>
-    </div><details><summary>${text.details}</summary><dl>
-      <dt>${text.tenant}</dt><dd><bdi>(${escape(tid)})</bdi></dd>
-      ${email ? '' : `<dt>${text.id}</dt><dd><bdi>(${escape(oid)})</bdi></dd>`}
-    </dl></details></div></div>`;
+  const name = label(identity.name), { email } = identity;
+  const person = `<strong><bdi>${escape(name || email || text.member)}</bdi></strong>` +
+    (email && name && email !== name ? ` (<bdi>${escape(email)}</bdi>)` : '');
+  // A function, so that a name containing $& is not read as a pattern.
+  return `<div class="account">${icon('M20 21v-2a6 6 0 0 0-6-6h-4a6 6 0 0 0-6 6v2M16 6a4 4 0 1 1-8 0 4 4 0 1 1 8 0', 20)}
+    <p>${text.signed.replace('{person}', () => person)}<small><bdi>${escape(label(identity.nickname) || text.noOrganization)}</bdi>. ${text.wrong}</small></p></div>`;
 }
 
 type Screen = {
@@ -207,6 +176,7 @@ type Screen = {
   name: string;
   subtitle?: BrokerOptions['subtitle'];
   title: string;
+  lead?: string;
   content: string;
   identity?: Identity;
   language?: string | null;
@@ -216,7 +186,7 @@ type Screen = {
 };
 
 export function screen(options: Screen) {
-  const { name, title, stage, identity, form, content, status = 200 } = options;
+  const { name, title, lead, stage, identity, form, content, status = 200 } = options;
   const assets = stage === 'choices' ? options.assets : undefined;
   requireValid(!assets || (!/<\/style/i.test(assets.css) && !/<\/script/i.test(assets.js)));
   const nonce = opaque();
@@ -229,8 +199,8 @@ export function screen(options: Screen) {
     <style nonce="${nonce}">${css}\n${assets?.css ?? ''}</style></head>
     <body data-stage="${stage}"><main>${brand(name, text, subtitle)}
     ${form ? `<form method="post" action="/oauth/consent"><input type="hidden" name="csrf" value="${escape(form.csrf)}">` : ''}
-    <div class="section">${progress && `<div class="progress">${progress}</div>`}<h1>${escape(title)}</h1>
-    ${identity ? account(identity, options.language) : ''}<div class="content">${content}
+    <div class="section">${progress && `<div class="progress">${progress}</div>`}<h1>${escape(title)}</h1>${lead ? `<p class="lead">${lead}</p>` : ''}
+    ${identity ? account(identity, text) : ''}<div class="content">${content}
     </div></div>
     ${form ? `<footer class="actions">
       <button name="decision" value="cancel" formnovalidate>${text.cancel}</button>
