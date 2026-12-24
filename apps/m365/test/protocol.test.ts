@@ -509,7 +509,7 @@ test("a connection uses only what is turned on, and is described that way", asyn
   assert.equal((await run(calendar, "microsoft365_execute", { method: "POST", path: "/v1.0/me/events", body: {} })).isError, false);
   for (const [input, detail] of [
     [{ path: "/v1.0/me/messages" }, /left this off: Mail: Read\. Only the user/], [{ method: "POST", path: "/v1.0/me/sendMail", body: {} }, /Mail: Send as you/],
-    [{ method: "PATCH", path: "/v1.0/drives/d/items/i", body: {} }, /edit, delete and share in SharePoint.*use \/me\/drive/], [{ path: "/v1.0/me/extensions" }, /not covered/],
+    [{ method: "PATCH", path: "/v1.0/drives/d/items/i", body: {} }, /including SharePoint.*use \/me\/drive/], [{ path: "/v1.0/me/extensions" }, /not covered/],
   ] as const) {
     const refused = singlePayload(await run(calendar, "microsoft365_execute", input));
     assert.equal(refused.error, "turned_off");

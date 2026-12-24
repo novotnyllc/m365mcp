@@ -75,13 +75,12 @@ function address(path: unknown, query?: unknown) {
   if (query !== undefined) {
     check(object(query));
     for (const [key, value] of Object.entries(query)) {
-      check(/^[\w$@.-]+$/.test(key) && !url.searchParams.has(key) &&
-        (typeof value === "string" || typeof value === "boolean" || Number.isFinite(value)));
+      check(!url.searchParams.has(key) && (typeof value === "string" || typeof value === "boolean" || Number.isFinite(value)));
       url.searchParams.append(key, String(value));
     }
   }
   for (const key of url.searchParams.keys()) {
-    check(!/^(?:access_token|authorization|_method|x-http-method(?:-override)?)$/i.test(key));
+    check(/^[\w$@.-]+$/.test(key) && !/^(?:access_token|authorization|_method|x-http-method(?:-override)?)$/i.test(key));
   }
   check(url.href.length <= 16_384);
   return url;

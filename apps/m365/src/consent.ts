@@ -9,7 +9,7 @@ type Copy = Record<"subtitle" | "pick" | "readAll" | "allOff" | "group" | "whole
 const copy: Record<ReturnType<typeof localeFor>, Copy> = {
   en: {
     subtitle: "Outlook, Teams, OneDrive and more",
-    pick: "Everything starts off. Ticking a row turns on all of it. Open a row to choose single abilities. Editing and sending include reading.",
+    pick: "Everything starts off. Ticking a row turns on all of it. Open a row to choose single abilities. Every choice includes reading that service.",
     readAll: "Read only", allOff: "Turn everything off", group: "What the app can use", whole: "everything",
     off: "Off", read: "read", change: "edit", send: "send", settings: "change settings", mine: "edit my files", sites: "edit SharePoint", empty: "Tick something first, or cancel.",
     sees: "The app and its AI can see whatever it reads.", seesLocal: "The local app can see whatever it reads.",
@@ -23,7 +23,7 @@ const copy: Record<ReturnType<typeof localeFor>, Copy> = {
     services: {
       mail: ["Mail", { edit: "Edit, delete and draft", send: "Send as you", settings: "Change settings, forwarding rules and automatic replies" }],
       calendar: ["Calendar", { edit: "Edit, delete and invite people" }],
-      files: ["Files and SharePoint", { edit: "Edit, delete and share my files", sites: "Also edit, delete and share in SharePoint" }],
+      files: ["Files and SharePoint", { edit: "Edit, delete and share my files", sites: "Edit, delete and share any file I can edit, including SharePoint" }],
       teams: ["Teams chats and channels", { send: "Send as you and manage chats" }],
       meetings: ["Meetings, recordings and transcripts"], tasks: ["Tasks", { edit: "Edit and delete" }], contacts: ["Contacts", { edit: "Edit and delete" }],
       notes: ["OneNote and sticky notes", { edit: "Edit, delete and share" }], people: ["People in your organization"],
@@ -31,7 +31,7 @@ const copy: Record<ReturnType<typeof localeFor>, Copy> = {
   },
   es: {
     subtitle: "Outlook, Teams, OneDrive y más",
-    pick: "Todo empieza desactivado. Marcar una fila activa todo lo que contiene. Abre una fila para elegir cada cosa por separado. Editar y enviar incluyen leer.",
+    pick: "Todo empieza desactivado. Marcar una fila activa todo lo que contiene. Abre una fila para elegir cada cosa por separado. Cada opción incluye leer ese servicio.",
     readAll: "Solo lectura", allOff: "Desactivar todo", group: "Lo que puede usar la aplicación", whole: "todo",
     off: "Desactivado", read: "leer", change: "editar", send: "enviar", settings: "cambiar la configuración", mine: "editar mis archivos", sites: "editar SharePoint", empty: "Marca algo primero, o cancela.",
     sees: "La aplicación y su IA pueden ver todo lo que lea.", seesLocal: "La aplicación local puede ver todo lo que lea.",
@@ -45,7 +45,7 @@ const copy: Record<ReturnType<typeof localeFor>, Copy> = {
     services: {
       mail: ["Correo", { edit: "Editar, eliminar y redactar borradores", send: "Enviar en tu nombre", settings: "Cambiar la configuración, las reglas de reenvío y las respuestas automáticas" }],
       calendar: ["Calendario", { edit: "Editar, eliminar e invitar a personas" }],
-      files: ["Archivos y SharePoint", { edit: "Editar, eliminar y compartir mis archivos", sites: "También editar, eliminar y compartir en SharePoint" }],
+      files: ["Archivos y SharePoint", { edit: "Editar, eliminar y compartir mis archivos", sites: "Editar, eliminar y compartir cualquier archivo que yo pueda editar, incluido SharePoint" }],
       teams: ["Chats y canales de Teams", { send: "Enviar en tu nombre y administrar chats" }],
       meetings: ["Reuniones, grabaciones y transcripciones"], tasks: ["Tareas", { edit: "Editar y eliminar" }], contacts: ["Contactos", { edit: "Editar y eliminar" }],
       notes: ["OneNote y notas rápidas", { edit: "Editar, eliminar y compartir" }], people: ["Personas de tu organización"],
@@ -53,7 +53,7 @@ const copy: Record<ReturnType<typeof localeFor>, Copy> = {
   },
   ja: {
     subtitle: "Outlook、Teams、OneDrive など",
-    pick: "最初はすべてオフです。行にチェックを入れると、その内容がすべてオンになります。行を開くと、個別に選べます。編集と送信には読み取りも含まれます。",
+    pick: "最初はすべてオフです。行にチェックを入れると、その内容がすべてオンになります。行を開くと、個別に選べます。どの項目にも、そのサービスの読み取りが含まれます。",
     readAll: "読み取りのみ", allOff: "すべてオフ", group: "アプリが使えるもの", whole: "すべて",
     off: "オフ", read: "読み取り", change: "編集", send: "送信", settings: "設定の変更", mine: "自分のファイルの編集", sites: "SharePoint の編集", empty: "先に何かにチェックを入れるか、キャンセルしてください。",
     sees: "アプリとその AI は、読み取った内容をすべて見ることができます。", seesLocal: "ローカルアプリは、読み取った内容をすべて見ることができます。",
@@ -67,7 +67,7 @@ const copy: Record<ReturnType<typeof localeFor>, Copy> = {
     services: {
       mail: ["メール", { edit: "編集、削除、下書きの作成", send: "あなたの名前で送信", settings: "設定、転送ルール、自動応答の変更" }],
       calendar: ["予定表", { edit: "編集、削除、出席者の招待" }],
-      files: ["ファイルと SharePoint", { edit: "自分のファイルの編集、削除、共有", sites: "SharePoint でも編集、削除、共有" }],
+      files: ["ファイルと SharePoint", { edit: "自分のファイルの編集、削除、共有", sites: "SharePoint を含む、編集できるすべてのファイルの編集、削除、共有" }],
       teams: ["Teams のチャットとチャネル", { send: "あなたの名前での送信とチャットの管理" }],
       meetings: ["会議、録画、文字起こし"], tasks: ["タスク", { edit: "編集と削除" }], contacts: ["連絡先", { edit: "編集と削除" }],
       notes: ["OneNote と付箋", { edit: "編集、削除、共有" }], people: ["組織のユーザー"],
@@ -84,7 +84,7 @@ export function abilityName(ability: Ability) {
   return name + ": " + (labels?.[action] ?? "Read");
 }
 
-// The page says that editing and sending include reading. Its script ticks Read, and this covers a browser without it.
+// The page says that every choice includes reading. Its script ticks Read, and this covers a browser without it.
 export const resolve: BrokerOptions["resolve"] = chosen => {
   if (!chosen.length || !chosen.every(value => (abilities as string[]).includes(value))) return;
   const wanted = (chosen as Ability[]).flatMap(ability => [ability.split(".")[0] + ".read" as Ability, ability]);

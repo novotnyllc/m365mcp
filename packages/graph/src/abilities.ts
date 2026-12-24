@@ -61,6 +61,8 @@ const searches: Record<string, Ability> = {
   message: "mail.read", event: "calendar.read", driveitem: "files.read", listitem: "files.read", list: "files.read",
   site: "files.read", drive: "files.read", chatmessage: "teams.read", person: "people.read",
 };
+// A group or person reached from another service leads on to everything they own.
+const others = /^(?:group|user|owners?|createdbyuser|lastmodifiedbyuser)$/;
 const own = /^(?:photos?|profile|licensedetails|\$value)$/;
 
 function fields(value: unknown, name: string): unknown[] {
@@ -71,7 +73,8 @@ function fields(value: unknown, name: string): unknown[] {
 // The abilities a request needs, or undefined when its address is not recognized.
 export function needs({ method = "GET", body }: Pick<GraphRequest, "method" | "body">, url: URL, prefer = ""): Ability[] | undefined {
   // File names between ":/" and ":" are not part of the route. A quoted key is the same as an ID segment, and other arguments name no service.
-  const route = decodeURIComponent(url.pathname).toLowerCase().replace(/(\/(?:drives?|sites|shares|filesfolder)\b.*?):\/[^:]*(?::|$)/g, "$1")
+  const route = decodeURIComponent(url.pathname).toLowerCase().replace(/^([^:]*\/search)\(q='(?:[^']|'')*'\)/, "$1")
+    .replace(/(\/(?:drives?|sites|shares|filesfolder)\b.*?):\/[^:]*(?::|$)/g, "$1")
     .replace(/\('(?:[^']|'')*'\)/g, "/id");
   // Anything Graph could read differently is not recognized. That includes a named key, which would shift the segments after it.
   if (/(?:^|\/)\.\.?(?:\/|$)|[%;\\]|:(?:\/|$)|\/(?:users|groups)\(/.test(route)) return undefined;
@@ -109,14 +112,12 @@ export function needs({ method = "GET", body }: Pick<GraphRequest, "method" | "b
   const included = [...url.searchParams].filter(([key]) => /^\$?(?:expand|select)$/i.test(key))
     .flatMap(([key, value]) => /select/i.test(key) && !/^(?:self|people)$/.test(service!) ? [] : value.toLowerCase().match(/[a-z]\w*/g) ?? []);
   const linked = [...rest.slice(1), ...included];
-  // A group or person reached from another service leads on to everything they own.
-  const crossing = linked.some(name => /^(?:group|user|owner|createdbyuser|lastmodifiedbyuser)$/.test(name)) ? /./ : crossings[service];
-  const others = linked.filter(name => crossing?.test(name) && Object.hasOwn(roots, name))
-    .map(name => roots[name]!).filter(other => other !== service);
-  const found = others.map(other => read ? other + ".read" as Ability : strongest[other]!);
+  const crossing = linked.some(name => others.test(name)) ? /./ : crossings[service];
+  const found = linked.filter(name => crossing?.test(name) && Object.hasOwn(roots, name))
+    .map(name => roots[name]!).filter(other => other !== service).map(other => read ? other + ".read" as Ability : strongest[other]!);
   if (service === "self") return read ? found : undefined;
 
-  const last = rest.at(-1) ?? "";
+  const last = names.at(-1)!;
   const has = (name: RegExp) => rest.some(item => name.test(item));
   const text = JSON.stringify(body) ?? "";
   const reads = /^(?:getmailtips|getschedule|findmeetingtimes|findmeetinglocations|getpresencesbyuserid|(?:check|get)member(?:groups|objects)|translateexchangeids|getbyids)$/;
@@ -131,8 +132,8 @@ export function needs({ method = "GET", body }: Pick<GraphRequest, "method" | "b
           ? "mail.send" : "mail.edit";
       case "files":
         // Only /me/drive is certain to be the person's own. A body can also name another drive, and text outside an upload could hide one.
-        return rest[0] === "drive" && (mine || owner === 0) && (typeof body !== "string" || method === "PUT") &&
-          !/"(?:driveid|siteid|sharepointids|listid)":|"path":"[^"]*drives\//i.test(text) ? "files.edit" : "files.sites";
+        return rest[0] === "drive" && (mine || owner === 0) && !has(others) && (typeof body !== "string" || method === "PUT") &&
+          !/"(?:driveid|siteid|sharepointids|listid)":|"path":"(?!\/(?:me\/)?drive\/root)/i.test(text) ? "files.edit" : "files.sites";
       case "teams": return "teams.send";
       case "calendar": case "tasks": case "contacts": case "notes": return (service + ".edit") as Ability;
       default: return undefined;

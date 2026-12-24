@@ -57,6 +57,12 @@ test("requests need the switch for every service they touch", () => {
     ["PUT", "/users/other/drive/root:/x.txt:/content", "x", ["files.sites"]], ["PATCH", "/me/drive/items/i", { name: "driveId" }, ["files.edit"]],
     ["POST", "/me/drive/items/i/copy", '{"parentReference":{"driveId":"d"}}', ["files.sites"]],
     ["POST", "/me/drive/items/i/copy", { parentReference: { path: "/drives/d/root:/x" } }, ["files.sites"]],
+    ["POST", "/me/drive/items/i/copy", { parentReference: { path: "/sites/s/drive/root:/x" } }, ["files.sites"]],
+    ["PATCH", "/me/drive/items/i", { parentReference: { path: "/drive/root:/x" } }, ["files.edit"]],
+    ["DELETE", "/me/drive/items/i/createdByUser/drive/items/j", undefined, ["files.sites"]],
+    ["GET", "/teams/t/owners/u/messages", undefined, ["teams.read", "people.read", "mail.read"]], ["POST", "/users/getByIds", {}, ["people.read"]],
+    ["GET", "/me/drive/root/search(q='50%25;%20a:%2F..%2Fb')", undefined, ["files.read"]],
+    ["GET", "/me/drive/root:/x/search(q='a:/createdByUser/messages/b')", undefined, undefined],
     ["GET", "/me/settings/workHoursAndLocations/recurrences", undefined, ["calendar.read"]], ["PATCH", "/users/x/settings/workHoursAndLocations", {}, ["calendar.edit"]],
     ["POST", "/me/translateExchangeIds", {}, ["mail.read"]], ["POST", "/directoryObjects/getByIds", {}, ["people.read"]],
     ["POST", "/me/events/id/forward", {}, ["calendar.edit"]], ["POST", "/me/calendar/getSchedule", {}, ["calendar.read"]],
@@ -89,6 +95,7 @@ test("a switched-off service never reaches Microsoft, directly or in a batch", a
   await graphRequest(calendar, { method: "POST", path: "/v1.0/$batch", body: { requests: [{ id: "1", method: "GET", url: "/me/events" }] } });
   assert.deepEqual(sent, ["POST /v1.0/me/events", "POST /v1.0/$batch"]);
   await graphRequest(grant(abilities), { path: "/v1.0/me/extensions" });
+  await assert.rejects(graphRequest(calendar, { path: "/v1.0/me?%20$select=mailboxSettings" }), { code: "invalid_arguments" });
   await assert.rejects(graphRequest(calendar, { method: "POST", path: "/v1.0/$batch", headers: { Prefer: "redeemSharingLink" },
     body: { requests: [{ id: "1", method: "GET", url: "/me/events" }] } }), { code: "invalid_arguments" });
 });

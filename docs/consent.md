@@ -14,7 +14,7 @@ Everything starts off. The checkbox beside a service turns all of it on or off. 
 | --- | --- | --- |
 | **Mail** | Yes | Edit, delete and draft. Send as you. Change settings, forwarding rules and automatic replies |
 | **Calendar** | Yes | Edit, delete and invite people |
-| **Files and SharePoint** | Yes | Edit, delete and share your files. Also do that in SharePoint, and in any other drive you can edit |
+| **Files and SharePoint** | Yes | Edit, delete and share your files. Edit, delete and share any file you can edit, including SharePoint |
 | **Teams chats and channels** | Yes | Send as you and manage chats |
 | **Meetings, recordings and transcripts** | Yes | |
 | **Tasks** | Yes | Edit and delete |
@@ -22,7 +22,7 @@ Everything starts off. The checkbox beside a service turns all of it on or off. 
 | **OneNote and sticky notes** | Yes | Edit, delete and share |
 | **People in your organization** | Yes | |
 
-Editing or sending always includes reading. **Read only** ticks every Read box and nothing else. The page shows only what your organization offers, in English, Spanish or Japanese. Technical details lists the client's own name, the address your browser returns to and the exact Microsoft permissions.
+Every choice includes reading that service. **Read only** ticks every Read box and nothing else. The page shows only what your organization offers, in English, Spanish or Japanese. Technical details lists the client's own name, the address your browser returns to and the exact Microsoft permissions.
 
 ```mermaid
 flowchart TD
