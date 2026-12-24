@@ -116,8 +116,9 @@ export async function form(request: Request) {
 // The label is self-declared. The host is where its metadata was read, when it was published.
 export type Authorization = Pick<Client, 'label' | 'host'> & { clientId: string; redirect: string; state?: string; challenge: string };
 
-// One server at two addresses. Some clients save a server's name and tools for each address, so a new one refreshes them.
-export const endpoints = ['/mcp', '/mcp/v2'];
+// One server at several addresses. Some clients save a server's name and tools for each address, so a new one refreshes them.
+// The last is for a second account in one client.
+export const endpoints = ['/mcp', '/mcp/v2', '/mcp/org'];
 export const isResource = (value: string | null, issuer: string) => endpoints.some(path => value === issuer + path);
 
 // RFC 6749 requires unknown parameters to be ignored and repeated ones to be refused.

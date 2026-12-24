@@ -217,12 +217,12 @@ test('A response never waits for timeline scheduling after its final grant check
   assert.equal((await f.call((await response.json()).access_token)).status, 200);
 });
 
-test('Both addresses describe themselves and share one server', async t => {
+test('Every address describes itself and shares one server', async t => {
   const f = fixture(t);
   const get = async path => f.broker.fetch(new Request(issuer + path));
   const metadata = '/.well-known/oauth-protected-resource';
   assert.equal((await (await get(metadata)).json()).resource, issuer + '/mcp');
-  for (const path of ['/mcp', '/mcp/v2']) {
+  for (const path of ['/mcp', '/mcp/v2', '/mcp/org']) {
     const resource = issuer + path;
     const refused = await get(path);
     assert.equal(refused.status, 401);
