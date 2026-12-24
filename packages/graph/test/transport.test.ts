@@ -248,7 +248,9 @@ test("subscriptions can be read but never created or changed, directly or in a b
   const blocked = { code: "subscriptions_blocked" };
   for (const target of ["/subscriptions", "/subscriptions/", "/Subscriptions/id", "/%73ubscriptions", "/subscriptions('id')",
     "/subscriptions/id/reauthorize", "/subscriptions?$select=id", "/subscriptions%20", "/subscriptions;x", "/v1.0/subscriptions",
-    "/me/drive/root/subscriptions", "/drives/d/root/subscriptions/id", "/me/drive/root:/Reports/a.txt:/subscriptions"]) {
+    "/me/drive/root/subscriptions", "/drives/d/root/subscriptions/id", "/me/drive/root:/Reports/a.txt:/subscriptions",
+    "/me/drive/root//subscriptions", "/%2Fsubscriptions", "/sites/s/lists/l/subscriptions", "/drives/d/list/subscriptions/id/reauthorize",
+    "/me/drive/items('1')/subscriptions", "/shares/s/driveItem/subscriptions", "/me/newResource/subscriptions"]) {
     for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
       for (const version of ["/v1.0", "/beta"]) {
         await assert.rejects(graphRequest(f.grant, { path: version + target, method }), blocked, method + target);
