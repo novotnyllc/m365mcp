@@ -9,8 +9,8 @@
     "check": "tsc -p tsconfig.base.json",
     "lint": "oxlint --deny-warnings apps packages scripts",
     "test": "node --test \"{apps,packages,scripts}/**/*.test.{ts,mjs}\"",
-    "build": "wrangler deploy --dry-run --config apps/m365/wrangler.jsonc --outdir ../../dist/workers/m365",
-    "build:example": "wrangler deploy --dry-run --config examples/entra-mcp/gateway/wrangler.jsonc --outdir ../../../dist/examples/entra-mcp/gateway && wrangler deploy --dry-run --config examples/entra-mcp/backend/wrangler.jsonc --outdir ../../../dist/examples/entra-mcp/backend",
+    "build": "cd apps/m365 && wrangler deploy --dry-run --outdir ../../dist/workers/m365",
+    "build:example": "cd examples/entra-mcp/gateway && wrangler deploy --dry-run --outdir ../../../dist/examples/entra-mcp/gateway && cd ../backend && wrangler deploy --dry-run --outdir ../../../dist/examples/entra-mcp/backend",
     "test:example": "tsc -p examples/entra-mcp && oxlint --deny-warnings examples/entra-mcp && node --test \"examples/entra-mcp/**/*.test.{ts,mjs}\""
   },
   "devDependencies": {

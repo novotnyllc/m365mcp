@@ -79,6 +79,7 @@ test("workerd orders standalone SQLite grants and dispatches through the private
   const [oidc, proof] = gateway.oidc_tokens;
   assert.equal(gateway.workers_dev, false);
   assert.equal(gateway.preview_urls, false);
+  assert.ok(gateway.compatibility_flags.includes("global_fetch_strictly_public"));
   assert.equal(service.service, backend.name);
   assert.deepEqual(oidc, { binding: "ENTRA_OIDC", alg: "RS256", audience: "api://AzureADTokenExchange" });
   assert.deepEqual(proof, { binding: "BACKEND_OIDC", alg: "RS256", audience: "urn:entra-mcp-example:fixture" });
@@ -206,6 +207,13 @@ test("workerd orders standalone SQLite grants and dispatches through the private
     assert.equal((await send("/revoke", { method: "POST", body: revoke })).status, 200);
     assert.equal((await write(writer)).status, 401);
     assert.equal(issued, 4);
+    const start = address => send("/authorize?" + new URLSearchParams({
+      client_id: check, redirect_uri: "http://127.0.0.1:3000/callback", response_type: "code",
+      code_challenge_method: "S256", code_challenge: digest("fixture"),
+    }), { headers: { "CF-Connecting-IP": address } });
+    for (let i = 0; i < 16; i++) assert.equal((await start("192.0.2.10")).status, 303);
+    assert.equal((await start("192.0.2.10")).status, 400);
+    assert.equal((await start("192.0.2.20")).status, 303);
     for (const [name, identity] of [
       [backend.name], ["sibling"], ["sibling", await assertion("worker:other")],
       ["sibling", await assertion(subject + ":preview:test", "preview")],
