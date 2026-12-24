@@ -16,14 +16,18 @@ const register = (f, body, type = 'application/json') => f.broker.fetch(new Requ
   method: 'POST', headers: { 'Content-Type': type }, body: typeof body === 'string' ? body : JSON.stringify(body),
 }));
 
-async function lifecycle(f, client_id, redirect_uri, label) {
+async function lifecycle(f, client_id, redirect_uri, shown) {
   const login = await f.start({ client_id, redirect_uri, prompt: 'consent' });
   assert.equal(login.status, 303);
   const page = await f.broker.fetch(f.callback(login));
-  assert.ok((await page.clone().text()).includes('Continue only if you started this request in ' + label + '.'));
+  const html = (await page.clone().text()).replace(/\s+/g, ' ');
+  assert.ok(html.includes('<strong><bdi dir="ltr">' + shown.destination + '</bdi></strong> <code dir="ltr">' + redirect_uri + '</code>'));
+  assert.ok(html.includes('<dt>Name supplied by the app</dt><dd><bdi>' + shown.name + '</bdi></dd>'));
+  assert.equal(/<dt>App information from<\/dt><dd><bdi dir="ltr">([^<]+)/.exec(html)?.[1], shown.host);
+  assert.equal(/A local app on this device|Your device chooses/.exec(html)?.[0], shown.note);
   // form-action would also block redirects made by the client's own callback.
   assert.doesNotMatch(page.headers.get('Content-Security-Policy'), /form-action/);
-  const back = location(await f.broker.fetch(f.callback(await f.consent(page, ['Mail.Read']))));
+  const back = location(await f.broker.fetch(f.callback(await f.consent(page, 'read'))));
   assert.ok(back.startsWith(redirect_uri + (redirect_uri.includes('?') ? '&' : '?')));
   const params = new URL(back).searchParams;
   assert.equal(params.get('state'), auth.state);
@@ -46,7 +50,7 @@ for (const document of documents) {
     const f = fixture(t);
     f.upstream.documents[document.client_id] = document;
     await lifecycle(f, document.client_id, document.redirect_uris.at(-1),
-      document.client_name + ' (' + new URL(document.client_id).host + ')');
+      { name: document.client_name, host: new URL(document.client_id).host, destination: new URL(document.redirect_uris.at(-1)).host });
   });
 }
 
@@ -64,8 +68,8 @@ test('A client without published metadata registers itself, including with an ap
   assert.equal((await f.start({ client_id, redirect_uri: 'http://localhost:9111/cb?x=1' })).status, 303);
   assert.equal((await f.start({ client_id, redirect_uri: 'https://evil.example/' })).status, 400);
   assert.equal((await f.start({ client_id: client_id.slice(0, -12) + 'AAAAAAAAAAAA', redirect_uri: redirect_uris[0] })).status, 400);
-  await lifecycle(f, client_id, redirect_uris[0], 'Cursor (cursor://anysphere.cursor-mcp)');
-  await lifecycle(f, client_id, redirect_uris[2], 'Cursor (localhost)');
+  await lifecycle(f, client_id, redirect_uris[0], { name: 'Cursor', destination: 'cursor:', note: 'Your device chooses' });
+  await lifecycle(f, client_id, redirect_uris[2], { name: 'Cursor', destination: 'localhost:9000', note: 'A local app on this device' });
 });
 
 test('Registration refuses unsafe return addresses and malformed bodies', async t => {
@@ -94,7 +98,7 @@ test('A published client must name itself, and every rejection has a visible rea
   };
   const page = await f.broker.fetch(f.callback(await start(good)));
   const html = await page.text();
-  assert.ok(html.includes('&lt;b&gt;Codex chatgpt.com&lt;/b&gt; (app.example)') && !html.includes('<b>Codex'));
+  assert.ok(html.includes('&lt;b&gt;Codex chatgpt.com&lt;/b&gt;</bdi>') && !html.includes('<b>Codex'));
   for (const document of [{ ...good, client_id: client_id + '?' }, { client_id }, () => new Response('missing', { status: 404 }),
     () => new Response(JSON.stringify(good), { headers: { 'Content-Type': 'text/html' } }),
     () => Response.json({ ...good, extra: 'x'.repeat(20000) }), () => { throw new TypeError('redirected'); }]) {
@@ -125,7 +129,7 @@ test('Return addresses match as the client wrote them, with any loopback port', 
     ['http://LOCALHOST:3333/cb', 'http://LOCALHOST:4444/cb', 303],
     ['https://client.example/a', 'https://client.example/b/../a', 400],
   ]) assert.equal((await f.start({ client_id: await register1(registered), redirect_uri: uri })).status, status, uri);
-  await lifecycle(f, await register1('http://localhost:3333'), 'http://localhost:3333', 'localhost');
+  await lifecycle(f, await register1('http://localhost:3333'), 'http://localhost:3333', { name: 'Name unavailable', destination: 'localhost:3333', note: 'A local app on this device' });
 });
 
 test('Browser clients can use the public and bearer endpoints from any origin, but not the consent form', async t => {
@@ -149,7 +153,7 @@ test('Browser clients can use the public and bearer endpoints from any origin, b
     assert.equal(response.status, 400);
     assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);
   }
-  assert.equal((await f.consent(await f.choices(), ['Mail.Read'], 'allow', headers)).status, 400);
+  assert.equal((await f.consent(await f.choices(), 'read', 'allow', headers)).status, 400);
   await f.exchange('x', { grant_type: 'password' });
   assert.equal((await send('/token?x=1', { method: 'POST' })).status, 400);
   assert.deepEqual(counts(f), { callback_binding: 1, client_request: 3, consent: 2 });
@@ -158,8 +162,8 @@ test('Browser clients can use the public and bearer endpoints from any origin, b
 test('The timeline shows where a sign-in stopped without identifying anyone', async t => {
   const f = fixture(t);
   const page = await f.choices();
-  assert.equal((await f.consent(page, ['Mail.Read'])).status, 303);
-  const again = await f.consent(page, ['Mail.Read'], 'allow', { Accept: 'text/html' });
+  assert.equal((await f.consent(page, 'read')).status, 303);
+  const again = await f.consent(page, 'read', 'allow', { Accept: 'text/html' });
   assert.equal(again.status, 400);
   assert.doesNotMatch(await again.text(), /invalid_request|<code>/);
   await f.call('x'.repeat(43));
@@ -225,7 +229,7 @@ test('Both addresses describe themselves and share one server', async t => {
     assert.ok(refused.headers.get('WWW-Authenticate').includes('"' + issuer + metadata + path + '"'));
     assert.equal((await (await get(metadata + path)).json()).resource, resource);
     const page = await f.broker.fetch(f.callback(await f.start({ resource })));
-    const back = new URL(location(await f.broker.fetch(f.callback(await f.consent(page, ['Mail.Read'])))));
+    const back = new URL(location(await f.broker.fetch(f.callback(await f.consent(page, 'read')))));
     const response = await f.exchange(back.searchParams.get('code'), { resource });
     assert.equal(response.status, 200);
     const { access_token, refresh_token } = await response.json();
@@ -238,4 +242,22 @@ test('Both addresses describe themselves and share one server', async t => {
   assert.equal((await get('/mcp/v3')).status, 404);
   const steps = f.db.sql.exec("SELECT DISTINCT step FROM broker_attempts WHERE step LIKE '/mcp%'").toArray();
   assert.deepEqual(steps.map(row => row.step), ['/mcp']);
+});
+
+test('The page shows the real destination for lookalike, international and long return addresses', async t => {
+  const f = fixture(t);
+  for (const [redirect_uri, host] of [
+    ['https://claude.ai.evil.example/api/mcp/auth_callback', 'claude.ai.evil.example'],
+    ['https://xn--clude-vta.ai/%63laude.ai?next=claude.ai', 'xn--clude-vta.ai'],
+    ['https://client.example:8443/' + 'claude.ai/'.repeat(40), 'client.example:8443'],
+  ]) {
+    const client_name = 'Claude\u202e\u0007 (claude.ai)';
+    const { client_id } = await (await register(f, { client_name, redirect_uris: [redirect_uri] })).json();
+    const page = await f.broker.fetch(f.callback(await f.start({ client_id, redirect_uri })));
+    const html = await page.text();
+    assert.ok(html.includes('<strong><bdi dir="ltr">' + host + '</bdi></strong>') && html.includes('>' + redirect_uri + '</code>'));
+    assert.ok(html.includes('<bdi>Claude claude.ai</bdi>'));
+    assert.ok(html.indexOf(redirect_uri) < html.indexOf('name="level"'));
+    assert.match(html, /<strong>Someone sent you this link or you don’t recognize the return address\? Close this tab\.<\/strong>/);
+  }
 });

@@ -10,7 +10,9 @@ const jwk = { ...await exportJWK(signing.publicKey), kid: 'synthetic' };
 const seconds = () => Math.floor(Date.now() / 1000);
 
 // Pass null instead of a node:test context when routing workerd outbound requests explicitly.
+// Each application redeems only its own codes and refresh tokens, as in Entra.
 export function provider(t, { tid, oid, clientId, name = 'Sample' }) {
+  const apps = [clientId].flat();
   const codes = new Map();
   const refresh = new Map();
   const iss = 'https://oidc.cloudflare.com/accounts/' + crypto.randomUUID().replaceAll('-', '');
@@ -36,7 +38,7 @@ export function provider(t, { tid, oid, clientId, name = 'Sample' }) {
       const url = new URL(location);
       assert.equal(url.origin, login);
       const params = url.searchParams;
-      assert.equal(params.get('client_id'), clientId);
+      assert.ok(apps.includes(params.get('client_id')));
       assert.equal(params.get('code_challenge_method'), 'S256');
       const code = opaque();
       codes.set(code, { params, claims: { tid, oid, name, ...claims } });
@@ -53,11 +55,11 @@ export function provider(t, { tid, oid, clientId, name = 'Sample' }) {
       assert.ok(url.pathname.endsWith('/oauth2/v2.0/token'));
       const body = new URLSearchParams(await request.text());
       fixture.calls.push(body);
-      assert.equal(body.get('client_id'), clientId);
+      assert.ok(apps.includes(body.get('client_id')));
       assert.ok(body.get('client_assertion'));
       const code = body.get('code');
       const entry = code ? codes.get(code) : refresh.get(body.get('refresh_token'));
-      if (!entry) return Response.json({ error: 'invalid_grant' }, { status: 400 });
+      if (!entry || entry.params.get('client_id') !== body.get('client_id')) return Response.json({ error: 'invalid_grant' }, { status: 400 });
       const { params, claims } = entry;
       if (code) {
         codes.delete(code);
@@ -66,7 +68,7 @@ export function provider(t, { tid, oid, clientId, name = 'Sample' }) {
       }
       await fixture.beforeToken?.(body);
       const id_token = await new SignJWT({
-        iss: login + '/' + claims.tid + '/v2.0', aud: clientId, acct: 0,
+        iss: login + '/' + claims.tid + '/v2.0', aud: body.get('client_id'), acct: 0,
         sub: 'synthetic-' + claims.oid, iat: seconds(), exp: seconds() + 3600,
         nonce: params.get('nonce'), ...claims, ...fixture.overrides,
       }).setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).sign(signing.privateKey);

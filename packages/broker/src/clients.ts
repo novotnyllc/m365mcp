@@ -3,19 +3,18 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { Reason } from './signals.ts';
 
 export const checkPath = '/clients/connection-check.json';
-export const checkName = 'Connection check';
 
 export type Client = { label: string; host?: string; redirects: string[] };
 
 export function checkDocument(issuer: string) {
   return {
-    client_id: issuer + checkPath, client_name: checkName, application_type: 'native',
+    client_id: issuer + checkPath, client_name: 'Connection check', application_type: 'native',
     redirect_uris: ['http://127.0.0.1/callback'], token_endpoint_auth_method: 'none',
     grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], scope: 'mcp',
   };
 }
 
-const loopback = ['127.0.0.1', '[::1]', 'localhost'];
+export const loopback = ['127.0.0.1', '[::1]', 'localhost'];
 const unsafeSchemes = ['about:', 'blob:', 'data:', 'file:', 'filesystem:', 'ftp:', 'javascript:', 'vbscript:', 'view-source:', 'ws:', 'wss:'];
 
 export function validRedirect(uri: string) {
@@ -47,14 +46,6 @@ export function registration(document: unknown) {
   const client = describe(document);
   requireValid(client.redirects.every(validRedirect), 'redirect');
   return client;
-}
-
-// A client name is self-declared. The host is the part a user can check, so always show it.
-function displayName({ label, host }: Client, redirect: string) {
-  const { hostname, protocol } = new URL(redirect);
-  // For an app scheme the scheme decides which app opens.
-  const source = host ?? (/^https?:$/.test(protocol) ? hostname : protocol + (hostname && '//' + hostname));
-  return label ? label + ' (' + source + ')' : source;
 }
 
 let lookups = 0;
@@ -99,9 +90,9 @@ export function requireValid(condition: unknown, reason?: Reason): asserts condi
   if (!condition) throw new Denied(reason);
 }
 
-export function parameters(params: URLSearchParams, fields: string[], repeated?: string) {
+export function parameters(params: URLSearchParams, fields: string[]) {
   for (const name of params.keys()) {
-    requireValid(fields.includes(name) && (name === repeated || params.getAll(name).length === 1), 'client_request');
+    requireValid(fields.includes(name) && params.getAll(name).length === 1, 'client_request');
   }
   return params;
 }
@@ -122,7 +113,8 @@ export async function form(request: Request) {
   }
 }
 
-export type Authorization = { clientId: string; clientName: string; redirect: string; state?: string; challenge: string };
+// The label is self-declared. The host is where its metadata was read, when it was published.
+export type Authorization = Pick<Client, 'label' | 'host'> & { clientId: string; redirect: string; state?: string; challenge: string };
 
 // One server at two addresses. Some clients save a server's name and tools for each address, so a new one refreshes them.
 export const endpoints = ['/mcp', '/mcp/v2'];
@@ -146,8 +138,7 @@ export async function authorization(params: URLSearchParams, issuer: string,
     params.get('code_challenge_method') === 'S256' && /^[A-Za-z0-9_-]{43}$/.test(challenge), 'client_request');
   const client = await resolve(clientId);
   requireValid(matches(client.redirects, redirect), 'redirect');
-  const clientName = clientId === issuer + checkPath ? checkName : displayName(client, redirect);
-  return { clientId, clientName, redirect, challenge, state };
+  return { clientId, label: client.label, host: client.host, redirect, challenge, state };
 }
 
 export function metadata(issuer: string) {

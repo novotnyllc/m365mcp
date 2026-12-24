@@ -16,7 +16,9 @@ The MCP client, its model, other users and all content returned by Graph are unt
 | --- | --- |
 | Clients | Any client with valid published metadata or its own registration. S256 PKCE and a return address the client declared. Metadata reads are HTTPS only, follow no redirects and have size, time and concurrency limits |
 | Identity | Signed ID token checks, enrolled tenant, invited member. Guests are refused |
-| Scopes | Selected scope names are requested explicitly. A token must contain every requested scope, and every Graph scope in it must be in the tenant's list |
+| Access levels | One Entra application for each level. A token must hold exactly the level's permissions at sign-in and at every renewal |
+| Read-only | Accepts only GET in `microsoft365_execute`, because some read permissions allow changes |
+| Subscriptions | Creating, changing and deleting Graph subscriptions is refused at every level, also in a batch |
 | Isolation | Each credential maps to one connection and one account. Tools accept no account selector |
 | Tokens | Microsoft tokens stay in encrypted storage and are never returned by a tool. MCP credentials are stored as digests |
 | Lifetimes | 60-second codes, 15-minute access tokens, rotating refresh, 30 days idle and 90 days absolute. Connection check ends after 2 hours |
@@ -28,23 +30,23 @@ The MCP client, its model, other users and all content returned by Graph are unt
 
 These follow from the design. Plan for them.
 
-- **No confirmation of writes.** With a write scope, a request to send, change or delete runs at once. The MCP client is the only place a user is asked.
-- **No cap from the user's selection.** Microsoft can return [previously granted permissions](https://learn.microsoft.com/en-us/entra/architecture/authorize-applications-resources-workloads) beyond the scopes selected, including write and send scopes. The connection can use all of them. Only the tenant's configured list limits a connection.
-- **No narrowing of scopes.** A scope allows everything Microsoft says it allows. `Files.ReadWrite` includes editing and deleting files, and `.All` scopes span the organization.
-- **No filtering of content.** Graph responses go to the client and its model as returned. Mail, documents and chat messages can carry instructions aimed at the model. A model that follows them can use every scope the connection holds.
+- **No confirmation of writes.** At Standard or Elevated, a request to send, change or delete runs at once. The MCP client is the only place a user is asked.
+- **No narrowing within a level.** A permission allows everything Microsoft says it allows. `Files.ReadWrite` includes editing and deleting files, and `.All` permissions span the organization.
+- **No control over the client's other tools.** At any level, a model misled by something it reads can pass that content on through its own web access or another connector. Read-only limits this connection to read requests and does not prevent leaks.
+- **No filtering of content.** Graph responses go to the client and its model as returned. Mail, documents and chat messages can carry instructions aimed at the model. A model that follows them can use everything the connection's level allows.
 - **No sign-in on a download link.** Anyone who gets an unused link can download that one response. A misled model could pass it on.
 - **No record of requests.** The connector stores no history of Graph requests. It keeps a short timeline of sign-in steps without client or account details. Use Microsoft 365 audit logs.
-- **No proof of who started a sign-in.** Client identifiers are public names. Anyone can register a client under any name. A user who approves a sign-in they did not start gives that client the scopes Microsoft returns. Check the host beside the name.
+- **No proof of who started a sign-in.** Client identifiers are public names. Anyone can register a client under any name. A user who approves a sign-in they did not start gives that client the level they chose. The page shows where the browser returns, so check that address.
 
 ## Recommendations
 
-- Offer read scopes by default. Add write scopes for a tenant only when its administrator accepts immediate writes.
+- Offer Read-only to a tenant first. Add levels only when its administrator accepts immediate writes.
 - Invite named members. Keep the list short.
 - Use a client that confirms writes with the user and shows the exact request.
-- Prefer one connection for each purpose, with the fewest scopes.
+- Prefer one connection for each purpose, at the lowest level that works.
 - Keep [JavaScript reads](programs.md) off unless qualified.
 - Test the deployed Worker for refusal of guests, uninvited members, foreign tenants, a changed redirect and a reused code before opening access.
 
 ## Remaining exposure
 
-A stolen MCP bearer works until it expires or the connection is cut off. Trusted code and anyone who can deploy the Worker can read plaintext tokens in memory. A policy mistake can offer more scopes than intended. Local tests cannot show that the deployed platform enforces isolation, federation or limits.
+A stolen MCP bearer works until it expires or the connection is cut off. Trusted code and anyone who can deploy the Worker can read plaintext tokens in memory. The Worker holds tokens for all three levels, so a compromised Worker exposes them all. A policy mistake can offer a higher level than intended. Local tests cannot show that the deployed platform enforces isolation, federation or limits.

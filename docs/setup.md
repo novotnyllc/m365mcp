@@ -1,8 +1,8 @@
 # Set up Microsoft Entra
 
-Setup creates one Entra application registration for the connector, attaches a federated credential for the Worker and verifies consent. Use Node 26, `npm ci --ignore-scripts`, Azure CLI and a private terminal. Keep identifiers and output out of the repository and CI logs.
+Setup creates one Entra application registration for each of the three [access levels](permissions.md#the-levels), attaches a federated credential for the Worker to each and verifies consent. Use Node 26, `npm ci --ignore-scripts`, Azure CLI and a private terminal. Keep identifiers and output out of the repository and CI logs.
 
-The registration is a multitenant confidential web client with one callback, `<origin>/oauth/callback`, and no password or certificate. It lists every scope in the [scope list](permissions.md#the-scope-list) plus `openid`, `profile` and `offline_access`.
+Each registration is a multitenant confidential web client with no password or certificate. All three use the same callback, `<origin>/oauth/callback`. Each lists only its level’s permissions plus `openid`, `profile` and `offline_access`.
 
 ## Before you start
 
@@ -14,14 +14,17 @@ az account show --subscription "$SUBSCRIPTION" --query '{account:user.name,subsc
 
 Define a helper with your own values. GUIDs are lowercase. The origin is an HTTPS origin without a path.
 
-The examples use an illustrative staging name and hostname. A staging installation is optional. If you run one, give it its own registration, Worker, storage and secrets. For production, substitute your production name and origin.
+The examples use an illustrative staging name and hostname. A staging installation is optional. If you run one, give it its own registrations, Worker, storage and secrets. For production, substitute your production name and origin.
 
 ```sh
+LEVEL=read-only NAME="Connector for M365 (Read-only Staging)"
 setup_m365() {
   node scripts/setup-entra.ts --subscription "$SUBSCRIPTION" --tenant "$TENANT" --operator "$OPERATOR_OID" \
-    --name "Connector for M365 (Staging)" --origin "https://connector-staging.example" "$@"
+    --level "$LEVEL" --name "$NAME" --origin "https://connector-staging.example" "$@"
 }
 ```
+
+Complete the steps below once with `LEVEL` set to `read-only`, once with `standard` and once with `elevated`, each with its own name. An installation that already has one application with all 54 permissions keeps it as Elevated and registers the other two.
 
 ## Register
 
@@ -32,11 +35,11 @@ setup_m365
 setup_m365 --apply "$DIGEST"
 ```
 
-Save the returned client ID as `CLIENT_ID`.
+Save the returned client ID as `CLIENT_ID`. The Worker reads the three IDs from `ENTRA_READ_CLIENT_ID`, `ENTRA_STANDARD_CLIENT_ID` and `ENTRA_CLIENT_ID`. The last one is Elevated.
 
 ## Attach the Worker identity
 
-[Deploy the Worker closed](deploy.md) and note the issuer and subject it reports. The issuer is `https://oidc.cloudflare.com/accounts/<account-id>` and the subject is `worker:<worker-id>`. Compare both with your Cloudflare account before using them.
+When all three applications are registered, [deploy the Worker closed](deploy.md) with their client IDs and note the issuer and subject it reports. The issuer is `https://oidc.cloudflare.com/accounts/<account-id>` and the subject is `worker:<worker-id>`. Compare both with your Cloudflare account before using them.
 
 ```sh
 setup_m365 --client-id "$CLIENT_ID" --issuer "$CF_ISSUER" --subject "$CF_SUBJECT"
@@ -51,7 +54,7 @@ setup_m365 --client-id "$CLIENT_ID" --issuer "$CF_ISSUER" --subject "$CF_SUBJECT
 
 ## Grant consent
 
-An administrator of each organization grants tenant-wide consent for the registered scopes. Prepare the request in a private interactive terminal. The command prints the admin consent link there and nowhere else.
+An administrator of each organization grants tenant-wide consent for each application. Prepare the request in a private interactive terminal. The command prints the admin consent link there and nowhere else.
 
 ```sh
 setup_m365 --client-id "$CLIENT_ID" --issuer "$CF_ISSUER" --subject "$CF_SUBJECT" --prepare-admin-consent
@@ -61,12 +64,12 @@ The administrator opens the link, checks the directory, the application and the 
 
 ```sh
 node scripts/setup-entra.ts --subscription "$SUBSCRIPTION" --tenant "$TENANT" --operator "$OPERATOR_OID" \
-  --client-id "$CLIENT_ID" --origin "https://connector-staging.example" --verify-consent --consent tenant
+  --level "$LEVEL" --client-id "$CLIENT_ID" --origin "https://connector-staging.example" --verify-consent --consent tenant
 ```
 
 Add `--show-tenant-label` in an interactive terminal to print the organization's display name for the policy. Consent in a customer tenant is separate from the home registration. Verify each tenant on its own.
 
-Admin consent approves scopes for the organization. Microsoft can then include those scopes in a member's token whether or not the member selected them. See [effective scopes](permissions.md#effective-scopes).
+Administrator consent lets members connect at that level without a Microsoft prompt. Each person still chooses the level for each connection.
 
 ## Write the policy
 
@@ -76,7 +79,11 @@ The Worker reads its policy from the `BROKER_POLICY` secret. Start closed, with 
 {"version": "v1", "tenants": {}}
 ```
 
-Add a tenant after its consent verifies. The synthetic example below assumes only two Graph grants. For a full tenant grant, list all 54 [Graph scopes](../packages/graph/src/scopes.ts) and keep invitations limited to approved members. Omit the three identity scopes from the policy.
+Add a tenant after its consent verifies. Its `scopes` list decides which levels it offers. A level appears only when the list contains all of its permissions, and every tenant must have at least Read-only. Print a complete list with this command, using `read-only`, `standard` or `elevated`.
+
+```sh
+node -e 'import("./packages/graph/src/scopes.ts").then(m => console.log(JSON.stringify(m.levelScopes["read-only"])))'
+```
 
 ```json
 {
@@ -85,7 +92,7 @@ Add a tenant after its consent verifies. The synthetic example below assumes onl
     "11111111-1111-4111-8111-111111111111": {
       "label": "Example Organization",
       "invited": ["22222222-2222-4222-8222-222222222222"],
-      "scopes": ["Mail.Read", "Calendars.Read"]
+      "scopes": ["User.Read", "Mail.Read", "..."]
     }
   }
 }
@@ -95,10 +102,10 @@ Add a tenant after its consent verifies. The synthetic example below assumes onl
 | --- | --- |
 | `label` | The organization name shown at sign-in |
 | `invited` | Object IDs of members who may connect. Guests are refused |
-| `scopes` | The Graph scopes offered to this tenant's members. Each must be a known scope and appear once. None is implied. This list is also the most a connection may hold, since Microsoft can return earlier grants beyond a user's selection. A token with a Graph scope outside this list is refused |
+| `scopes` | The Graph permissions this tenant allows. Each must be a known permission and appear once. Leave out `openid`, `profile` and `offline_access` |
 
-For a read-only tenant, first remove any previous write and send grants for this app in Entra. Then list only read scopes in the policy. The policy cannot narrow a token that still carries write access. See [scopes and warnings](permissions.md#write-scopes-act-immediately). Changing the policy changes what existing connections can do, and removing a member or a scope cuts the affected connections off.
+Replace `"..."` with the rest of the list. The connector does not start if a tenant lacks part of Read-only. Removing a member, or a permission that a level needs, ends the affected connections.
 
 ## Operator connection check
 
-The broker includes a client named **Connection check** for testing the sign-in and token path without a host application. Its identifier is the issuer origin followed by `/clients/connection-check.json`, and its connections end 2 hours after sign-in. Check only the scopes needed for the test, inspect the effective scopes, keep its credentials in memory and revoke the connection when finished. Continue a sign-in only when you started it yourself.
+The broker includes a client named **Connection check** for testing the sign-in and token path without a host application. Its identifier is the issuer origin followed by `/clients/connection-check.json`, and its connections end 2 hours after sign-in. Choose the lowest level the test needs, keep its credentials in memory and revoke the connection when finished. Continue a sign-in only when you started it yourself.

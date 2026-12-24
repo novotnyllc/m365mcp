@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { delegatedScopes, discover } from "../src/catalog.ts";
+import { levelScopes } from "../src/scopes.ts";
 
 test("the 54 published delegated scopes are unchanged and exclude identity-only permissions", () => {
   assert.equal(new Set(delegatedScopes).size, 54);
@@ -51,4 +52,24 @@ test("broad discovery is bounded and deterministic without leaking unrelated gra
   assert.ok(hits.every(h => h.method === "GET" && h.path.startsWith("/v1.0/")));
   assert.equal(new Set(hits.map(h => h.path)).size, hits.length);
   assert.deepEqual(discover("/chats/{id}}/messages/forwardToChat", delegatedScopes), []);
+});
+
+test("levels are cumulative, add nothing new, and only the first one lacks changes", () => {
+  const { standard, elevated, "read-only": read } = levelScopes;
+  assert.deepEqual([read.length, standard.length, elevated.length], [40, 48, 54]);
+  const added = (level: string[], lower: string[]) => level.filter(scope => !lower.includes(scope)).toSorted();
+  assert.ok(read.every(scope => standard.includes(scope) && !/ReadWrite|Send|Create/.test(scope)));
+  assert.deepEqual(added(standard, read), ["Calendars.ReadWrite", "Contacts.ReadWrite", "Files.ReadWrite", "Mail.ReadWrite",
+    "Notes.Create", "Notes.ReadWrite", "ShortNotes.ReadWrite", "Tasks.ReadWrite"]);
+  assert.deepEqual(added(elevated, standard), ["ChannelMessage.Send", "Chat.ReadWrite", "ChatMessage.Send",
+    "Mail.Send", "MailboxSettings.ReadWrite", "Sites.ReadWrite.All"]);
+});
+
+test("Read-only discovery finds reads even when many changes match first", () => {
+  const { "read-only": read } = levelScopes;
+  const reads = discover("mail", read).filter(hit => hit.method === "GET").length;
+  const hits = discover("mail", read, true);
+  // Changes must be left out before the limit of 12, or they would take the place of reads.
+  assert.ok(reads < 12 && hits.length === 12 && hits.every(hit => hit.method === "GET"));
+  assert.deepEqual(discover("POST /me/events", read, true), []);
 });

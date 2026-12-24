@@ -8,7 +8,7 @@ import type { Reason } from './signals.ts';
 import type { BrokerEnv } from './state.ts';
 
 export type { Identity } from './entra.ts';
-export type { BrokerOptions, Grant, Scope } from './grants.ts';
+export type { BrokerOptions, Grant, Level } from './grants.ts';
 export type { BrokerEnv, Policy, Tenant } from './state.ts';
 
 const resourceMetadata = '/.well-known/oauth-protected-resource';

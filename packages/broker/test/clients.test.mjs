@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { screen } from '../src/screen.ts';
 import { digest } from '../src/clients.ts';
 import { Vault } from '../src/state.ts';
 import { Signals } from '../src/signals.ts';
@@ -16,7 +15,7 @@ async function checkSelection(f, selected) {
   return f.consent(page, selected);
 }
 
-async function checkCode(f, selected = ['Mail.Read']) {
+async function checkCode(f, selected) {
   const login = await checkSelection(f, selected);
   const callback = await f.broker.fetch(f.callback(login));
   const url = new URL(location(callback));
@@ -114,7 +113,6 @@ test('SF1 clients cannot take over each other’s grants via client-supplied hea
 
 test('SF1 no implicit client for protected progress, absent request IDs or unrecognized family versions', async t => {
   const f = fixture(t);
-  assert.throws(() => screen({ stage: 'choices', name: 'Sample', title: 'Sample', content: '' }));
   const query = new URLSearchParams(auth);
   query.delete('client_id');
   assert.equal((await f.broker.fetch(new Request(issuer + '/authorize?' + query))).status, 400);
@@ -132,9 +130,9 @@ test('SF1 no implicit client for protected progress, absent request IDs or unrec
 test('SF1 duration and local operator warning appear only for Connection check in every locale', async t => {
   const f = fixture(t);
   for (const [language, warning, connect] of [
-    ['en', 'Only continue if you started this check.', 'Connect'],
-    ['es', 'Continúa solo si iniciaste esta comprobación.', 'Conectar'],
-    ['ja', 'ご自身で接続確認を開始した場合のみ続行してください。', '接続'],
+    ['en', 'Only continue if you started this connection check yourself. It lasts two hours at most.', 'Connect'],
+    ['es', 'Continúa solo si tú iniciaste la comprobación de conexión. Dura dos horas como máximo.', 'Conectar'],
+    ['ja', 'ご自身で接続確認を開始した場合のみ続行してください。有効期間は最長 2 時間です。', '接続'],
   ]) {
     for (const client_id of [codex, check]) {
       const callback = f.callback(await f.start({ client_id }));

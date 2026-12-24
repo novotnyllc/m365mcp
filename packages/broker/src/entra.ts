@@ -31,7 +31,6 @@ export type Leg = {
 
 export class InteractionRequired extends Error {}
 
-export const graphAudience = "https://graph.microsoft.com";
 const login = "https://login.microsoftonline.com/";
 const oidc = new Set(["openid", "profile", "offline_access", "email"]);
 const guid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -66,7 +65,7 @@ function tenant(config: EntraConfig, tid: unknown): asserts tid is string {
   check(Object.hasOwn(config.tenants, tid));
 }
 
-export function hasWorkerPins({ assertionIssuer, assertionSubject }: EntraConfig) {
+export function hasWorkerPins({ assertionIssuer, assertionSubject }: Pick<EntraConfig, "assertionIssuer" | "assertionSubject">) {
   return typeof assertionIssuer === "string" && /^https:\/\/oidc\.cloudflare\.com\/accounts\/[a-f0-9]{32}$/.test(assertionIssuer) &&
     typeof assertionSubject === "string" && /^worker:[a-zA-Z0-9_-]{1,128}$/.test(assertionSubject);
 }
@@ -247,13 +246,13 @@ function credential(config: EntraConfig, scopes: readonly string[], result: Awai
     const name = raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
     requireScope(bareScope.test(name) && !seen.has(name));
     seen.add(name);
+    // Entra can add email by itself. It identifies the person and grants no access to data.
     if (oidc.has(name)) continue;
     requireScope(config.tenants[identity.tid]?.includes(name));
     granted.add(name);
   }
-  // Graph can include prior consent. Its opaque bearer carries the full returned set.
-  requireScope(scopes.every(scope => granted.has(scope)) &&
-    (config.audience === graphAudience || granted.size === scopes.length));
+  // A token with other permissions belongs to no access level.
+  requireScope(granted.size === scopes.length && scopes.every(scope => granted.has(scope)));
   return { accessToken: access_token, refreshToken, expiresAt, scopes: [...granted], subject, nonceHash };
 }
 

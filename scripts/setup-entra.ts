@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
-import { delegatedScopes } from "@m365mcp/graph/src/catalog.ts";
+import { levelScopes, type LevelName } from "@m365mcp/graph/src/scopes.ts";
 
 const graph = "00000003-0000-0000-c000-000000000000";
 const identity = ["openid", "profile", "offline_access"];
@@ -73,7 +73,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
 }) {
   const str = { type: "string" } as const;
   const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
-    subscription: str, tenant: str, operator: str, name: str, origin: str, issuer: str, subject: str,
+    subscription: str, tenant: str, operator: str, name: str, origin: str, issuer: str, subject: str, level: str,
     "client-id": str, consent: str, apply: str, "verify-consent": { type: "boolean" },
     "verify-registration": { type: "boolean" }, "prepare-admin-consent": { type: "boolean" },
     "show-tenant-label": { type: "boolean" },
@@ -81,7 +81,8 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
   check(tokens.length === Object.keys(v).length, "Duplicate or invalid options");
   const subscription = guid(v.subscription), tenant = guid(v.tenant), operator = guid(v.operator);
   const client = v["client-id"] === undefined ? undefined : guid(v["client-id"]);
-  const { name, origin, issuer, subject, apply } = v;
+  const { name, origin, issuer, subject, apply, level } = v;
+  check(level && Object.hasOwn(levelScopes, level), "Expected --level read-only, standard or elevated");
   const verify = v["verify-consent"];
   const showLabel = v["show-tenant-label"];
   check(!showLabel || (verify && interactive && !ci), "Show a tenant label only with --verify-consent in a private terminal");
@@ -107,7 +108,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
     check(issuer === undefined && subject === undefined, "Unexpected Worker identity");
   }
 
-  const scopes = [...identity, ...delegatedScopes];
+  const scopes = [...identity, ...levelScopes[level as LevelName]];
   check(scopes.every(scope => scopeName.test(scope)) && new Set(scopes).size === scopes.length &&
     scopes.length <= 400 && scopes.join(" ").length <= 3850, "Invalid delegated scopes");
 
@@ -224,7 +225,7 @@ export async function setup(args: string[], { run, send, interactive, ci }: Oper
       }) };
   }
 
-  const target = { tenant, subscription, operator, name, client, origin, issuer, subject, resources,
+  const target = { tenant, subscription, operator, name, level, client, origin, issuer, subject, resources,
     consentMode: prepare ? "tenant" : v.consent, scopeFingerprint: fingerprint(scopes.toSorted()) };
   if (verify) {
     const current = client && await principal(client);

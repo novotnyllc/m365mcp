@@ -6,7 +6,7 @@ The template has two local Workers.
 
 | Directory | Role |
 | --- | --- |
-| [gateway](gateway) | An MCP server that uses the [broker](../../packages/broker) for sign-in, scope selection and token storage |
+| [gateway](gateway) | An MCP server that uses the [broker](../../packages/broker) for sign-in, access levels and token storage |
 | [backend](backend) | A synthetic protected API that the gateway calls with the user's delegated token |
 
 ```mermaid
@@ -32,21 +32,22 @@ npm run build:example
 
 ## What the broker does for you
 
-The broker handles OAuth metadata, client metadata and registration, PKCE, the Entra sign-in, the scope page, encrypted token storage, rotation and revocation. You supply four options.
+The broker handles OAuth metadata, client metadata and registration, PKCE, the Entra sign-in, the access page, encrypted token storage, rotation and revocation. You supply five options.
 
 | Option | Purpose |
 | --- | --- |
 | `name` | The name shown on the sign-in page |
 | `audience` | The identifier of the API whose delegated scopes you request |
-| `scopes` | A list of `{id, label, description}` entries offered on the scope page |
+| `levels` | A list of `{id, clientId, scopes}` entries, least access first. Each has its own Entra application. The example has one |
+| `renderChoices` | Returns the HTML for the levels, as radio options named `level` |
 | `handle(request, grant)` | Your MCP handler, called after the broker has authenticated the connection |
 
-The grant has `scopes`, `identity` and `profileId`. Call `grant.dispatch(prepare)` to make a request with the user's delegated token and `grant.recheck()` to confirm the connection is still valid before releasing a result. Your handler decides what a request may do, and your API must validate the token it receives.
+The grant has `level`, `scopes`, `identity` and `profileId`. Call `grant.dispatch(prepare)` to make a request with the user's delegated token and `grant.recheck()` to confirm the connection is still valid before releasing a result. Your handler decides what a request may do, and your API must validate the token it receives.
 
 ## Adapt it
 
 1. Replace the backend with your API, or point the gateway at an API you already run.
-2. Replace the scope list and the handler in the gateway.
+2. Replace the levels, their description and the handler in the gateway.
 3. Fill in the placeholders in each Wrangler configuration with your own names and identifiers.
 
 The repository's setup script and guides cover the connector only. Registering Entra applications for your own server, deploying it and operating it are your work. Use names, origins, registrations and storage that belong only to your server.

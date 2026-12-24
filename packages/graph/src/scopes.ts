@@ -1,4 +1,4 @@
-export const delegatedScopes: readonly string[] = Object.freeze([
+const elevated = [
   "User.Read", "Mail.Read", "Mail.ReadWrite", "Mail.Send",
   "Calendars.ReadBasic", "Calendars.Read.Shared", "Calendars.Read", "MailboxSettings.Read",
   "Place.Read.All", "Files.ReadWrite", "Files.Read", "ShortNotes.Read",
@@ -13,4 +13,12 @@ export const delegatedScopes: readonly string[] = Object.freeze([
   "Calendars.ReadWrite", "MailboxSettings.ReadWrite", "ShortNotes.ReadWrite", "Notes.Create",
   "Notes.ReadWrite", "Contacts.ReadWrite", "Sites.ReadWrite.All", "ChatMessage.Send",
   "ChannelMessage.Send", "Chat.ReadWrite",
-]);
+];
+const elevatedOnly = ["Mail.Send", "ChatMessage.Send", "ChannelMessage.Send", "Chat.ReadWrite", "MailboxSettings.ReadWrite", "Sites.ReadWrite.All"];
+const standard = elevated.filter(scope => !elevatedOnly.includes(scope));
+const read = elevated.filter(scope => !/ReadWrite|Send|Create/.test(scope));
+
+// Each access level has its own Entra application with exactly these delegated permissions.
+export const levelScopes = Object.freeze({ "read-only": read, standard, elevated });
+export type LevelName = keyof typeof levelScopes;
+export const delegatedScopes: readonly string[] = Object.freeze(elevated);

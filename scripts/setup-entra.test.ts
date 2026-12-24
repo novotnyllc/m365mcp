@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { delegatedScopes } from "@m365mcp/graph/src/catalog.ts";
+import { delegatedScopes, levelScopes } from "@m365mcp/graph/src/scopes.ts";
 import { setup } from "./setup-entra.ts";
 
 const id = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
 const subscription = id(1), tenant = id(2), operator = id(3), graph = "00000003-0000-0000-c000-000000000000";
-const flags = ["--subscription", subscription, "--tenant", tenant, "--operator", operator];
+const flags = ["--subscription", subscription, "--tenant", tenant, "--operator", operator, "--level", "elevated"];
 const worker = ["--issuer", "https://oidc.cloudflare.com/accounts/" + "a".repeat(32), "--subject", "worker:" + id(9)];
 const graphScopes = ["openid", "profile", "offline_access", ...delegatedScopes];
 const admin = ["--prepare-admin-consent"];
@@ -419,5 +419,21 @@ test("only the full delegated tenant grant is accepted, including all identity s
   d.grants[0] = { ...grant, consentType: "Principal", principalId: operator };
   await assert.rejects(setup(d.verify, d), /Missing tenant consent/);
   await assert.rejects(setup(d.verify.slice(0, -2), d), /--consent tenant/);
+  assert.deepEqual(d.writes, []);
+});
+
+test("a level registers only its own permissions, and is never assumed", async () => {
+  const args = (level?: string) => [...flags.slice(0, -2), ...(level === undefined ? [] : ["--level", level]),
+    "--name", "Sample (Read-only)", "--origin", "https://mcp.example.org"];
+  const d = directory();
+  for (const [level, scopes] of Object.entries(levelScopes)) {
+    const plan = await setup(args(level), d);
+    assert.ok("changes" in plan);
+    const [resource] = (plan.changes[0]!.body as { requiredResourceAccess: { resourceAccess: { id: string; type: string }[] }[] }).requiredResourceAccess;
+    assert.deepEqual(resource!.resourceAccess.map(({ id: found }) => graphScopes.find((_, i) => id(i + 100) === found)).slice(3), scopes);
+    assert.ok(resource!.resourceAccess.length === scopes.length + 3 && resource!.resourceAccess.every(({ type }) => type === "Scope"));
+    assert.deepEqual(plan.resources[0]!.scopes.slice(3), scopes);
+  }
+  for (const level of [undefined, "", "admin", "toString"]) await assert.rejects(setup(args(level), d), /--level/);
   assert.deepEqual(d.writes, []);
 });

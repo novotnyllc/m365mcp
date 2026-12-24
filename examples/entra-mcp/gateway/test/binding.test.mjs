@@ -29,7 +29,7 @@ async function bundle(entry) {
   return outputFiles[0].text;
 }
 
-async function connect(dispatch, microsoft, choices, locale, pin = client_id) {
+async function connect(dispatch, microsoft, locale, pin = client_id) {
   const redirect_uri = pin === check ? "http://127.0.0.1:3000/callback" : "http://localhost:3000/callback";
   const send = (path, init) => dispatch(path, { ...init, headers: { ...init?.headers, "Accept-Language": locale } });
   const [readLabel, writeLabel, warning] = {
@@ -53,8 +53,7 @@ async function connect(dispatch, microsoft, choices, locale, pin = client_id) {
     assert.ok(html.includes("Example Cooperative") && html.includes(readLabel));
     assert.ok(html.includes(writeLabel) && html.includes(warning));
     const csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
-    const body = new URLSearchParams({ csrf, decision: "allow" });
-    for (const scope of choices) body.append("scope", scope);
+    const body = new URLSearchParams({ csrf, decision: "allow", level: html.match(/<input type="radio" name="level" value="([^"]+)" checked>/)[1] });
     return send("/oauth/consent", { method: "POST", headers: { Cookie: cookie(page), Origin: ISSUER }, body });
   }
   async function callback(response) {
@@ -186,27 +185,23 @@ test("workerd orders standalone SQLite grants and dispatches through the private
     const metadata = await send("/.well-known/oauth-protected-resource/mcp");
     assert.equal((await metadata.json()).resource, resource);
     assert.equal((await read({ access_token: token })).status, 401);
-    const reader = await connect(send, microsoft, ["Fixture.Read"], "en");
-    const writer = await connect(send, microsoft, policy.scopes, "es");
-    await connect(send, microsoft, policy.scopes, "ja");
+    const reader = await connect(send, microsoft, "en");
+    const writer = await connect(send, microsoft, "es");
     assert.equal((await (await send("/clients/connection-check.json")).json()).client_id, check);
-    const operator = await connect(send, microsoft, ["Fixture.Read"], "ja", check);
+    const operator = await connect(send, microsoft, "ja", check);
     const wrongClient = new URLSearchParams({ client_id, token: operator.refresh_token });
     assert.equal((await send("/revoke", { method: "POST", body: wrongClient })).status, 200);
     assert.deepEqual((await (await read(operator)).json()).result.content, [{ type: "text", text: "sample" }]);
-    assert.equal((await (await write(operator)).json()).error.code, -32602);
     const revokeCheck = new URLSearchParams({ client_id: check, token: operator.refresh_token });
     assert.equal((await send("/revoke", { method: "POST", body: revokeCheck })).status, 200);
     assert.equal((await read(operator)).status, 401);
     assert.deepEqual((await (await read(reader)).json()).result.content, [{ type: "text", text: "sample" }]);
-    assert.equal((await (await write(reader)).json()).error.code, -32602);
     assert.deepEqual((await (await write(writer)).json()).result.content, [{ type: "text", text: "simulated" }]);
     const refresh = new URLSearchParams({ client_id, resource, grant_type: "refresh_token", refresh_token: reader.refresh_token });
     const renewed = await (await send("/token", { method: "POST", body: refresh })).json();
     assert.equal(microsoft.calls.at(-1).get("grant_type"), "refresh_token");
-    assert.equal(microsoft.calls.at(-1).get("scope"), "api://" + BACKEND_APP_ID + "/Fixture.Read openid profile offline_access");
+    assert.equal(microsoft.calls.at(-1).get("scope"), "api://" + BACKEND_APP_ID + "/Fixture.Read api://" + BACKEND_APP_ID + "/Fixture.Write openid profile offline_access");
     assert.deepEqual((await (await read(renewed)).json()).result.content, [{ type: "text", text: "sample" }]);
-    assert.equal((await (await write(renewed)).json()).error.code, -32602);
     const revoke = new URLSearchParams({ client_id, token: writer.refresh_token });
     assert.equal((await send("/revoke", { method: "POST", body: revoke })).status, 200);
     assert.equal((await write(writer)).status, 401);

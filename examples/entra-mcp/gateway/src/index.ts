@@ -1,6 +1,6 @@
 import { Broker, type BrokerEnv } from "@m365mcp/broker/src/oauth.ts";
 import { Signals } from "@m365mcp/broker/src/signals.ts";
-import { localeFor } from "@m365mcp/broker/src/messages.ts";
+import { escape, localeFor } from "@m365mcp/broker/src/screen.ts";
 import { handle, scopes, serverInfo, type BackendBindings } from "./backend.ts";
 
 const graphAppId = "00000003-0000-0000-c000-000000000000";
@@ -34,16 +34,16 @@ export class ExampleAuthority implements DurableObject {
     this.broker = new Broker(ctx.storage, env, {
       signals,
       name: serverInfo.title,
-      describeChoice(scope, language) {
-        const locale = localeFor(language);
-        if (locale === "en") return scope;
-        const text = consent[locale];
-        if (scope.id === "Fixture.Read") return text.read;
-        if (scope.id === "Fixture.Write") return text.write;
-        return scope;
-      },
       audience: "api://" + env.BACKEND_APP_ID,
-      scopes,
+      // One application and one level. Add a registration for each further level.
+      levels: [{ id: "sample", clientId: env.ENTRA_CLIENT_ID, scopes: scopes.map(scope => scope.id) }],
+      renderChoices(levels, { language }) {
+        const locale = localeFor(language);
+        const [read, write] = locale === "en" ? scopes : [consent[locale].read, consent[locale].write];
+        const effects = [read, write].map(({ label, description }) => `<li><strong>${label}</strong> ${description}</li>`);
+        return levels.map(({ id }, i) => `<label><input type="radio" name="level" value="${escape(id)}"${i ? "" : " checked"}> ${serverInfo.title}</label>`).join("") +
+          "<ul>" + effects.join("") + "</ul>";
+      },
       handle: (request, grant) => handle(request, grant, env, signals),
     });
   }

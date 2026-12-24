@@ -19,7 +19,7 @@ export type GraphResult = {
 };
 
 export class GraphError extends Error {
-  readonly code: "invalid_arguments" | "too_large" | "provider_error" | "timeout";
+  readonly code: "invalid_arguments" | "subscriptions_blocked" | "too_large" | "provider_error" | "timeout";
   // Graph accepted a request that can make changes, so repeating it is not safe.
   readonly accepted: boolean;
   constructor(code: GraphError["code"], accepted = false) {
@@ -33,6 +33,7 @@ const graph = "https://graph.microsoft.com";
 const inputLimit = 256 * 1024;
 const outputLimit = 512 * 1024;
 const methods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
+const batchFields = new Set(["id", "method", "url", "headers", "body", "dependsOn", "atomicityGroup"]);
 const allowed = new Set(["accept", "content-type", "prefer", "consistencylevel", "if-match",
   "if-none-match", "range", "content-range", "workbook-session-id"]);
 
@@ -81,17 +82,28 @@ function address(path: unknown, query?: unknown) {
   return url;
 }
 
+// A subscription makes Microsoft send later mail and messages to an outside address without the agent.
+// Permissions that only read allow it, so no access level can prevent it.
+function subscriptions(url: URL, method: string) {
+  // Drive items and lists have their own subscriptions, so refuse every route with that segment. File names
+  // between ":/" and ":" do not count. Anything else with this name can be reached by its ID.
+  const route = decodeURIComponent(url.pathname).replace(/:\/[^:]*(?::|$)/g, "");
+  if (method !== "GET" && /\/subscriptions(?=[/(;\s]|$)/iu.test(route)) throw new GraphError("subscriptions_blocked");
+}
+
 // Only native JSON batches of same-service relative requests. Graph supplies
 // the outer credential to each part. Do not allow nested header overrides.
 function batch(url: URL, method: string, body: unknown) {
   if (!/\/\$batch(?:\/|$)/i.test(decodeURIComponent(url.pathname))) return;
   check(method === "POST" && /^\/(beta|v1\.0)\/\$batch$/.test(url.pathname) && object(body) &&
-    Array.isArray(body.requests) && body.requests.length > 0 && body.requests.length <= 20);
+    Object.keys(body).length === 1 && Array.isArray(body.requests) && body.requests.length > 0 && body.requests.length <= 20);
   for (const part of body.requests) {
-    check(object(part) && typeof part.method === "string" && methods.has(part.method) &&
+    // Refuse other fields, because a service that ignores case could read a second method or address.
+    check(object(part) && Object.keys(part).every(key => batchFields.has(key)) && typeof part.method === "string" && methods.has(part.method) &&
       typeof part.url === "string" && /^\/[^/]/.test(part.url));
-    const path = address("/" + url.pathname.split("/")[1] + part.url).pathname;
-    check(!/\/\$batch(?:\/|$)/i.test(decodeURIComponent(path)));
+    const target = address("/" + url.pathname.split("/")[1] + part.url);
+    check(!/\/\$batch(?:\/|$)/i.test(decodeURIComponent(target.pathname)));
+    subscriptions(target, part.method);
     requestHeaders(part.headers);
   }
 }
@@ -104,6 +116,7 @@ function prepare(input: unknown, readOnly: boolean) {
   const url = address(path, query);
   const headers = requestHeaders(fields);
   if (readOnly) check(!/redeemSharingLink/i.test(headers.get("prefer") ?? ""));
+  subscriptions(url, method);
   batch(url, method, body);
   let content: string | undefined;
   if (body !== undefined) {

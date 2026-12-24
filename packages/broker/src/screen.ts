@@ -1,5 +1,5 @@
 import { opaque, requireValid } from './clients.ts';
-import { localeFor, messages, type Messages } from './messages.ts';
+import { localeFor, messages } from './messages.ts';
 export { localeFor } from './messages.ts';
 import type { Identity } from './entra.ts';
 import type { BrokerOptions } from './grants.ts';
@@ -62,7 +62,6 @@ const css = `
   font:100%/1.5 system-ui,"Segoe UI",sans-serif;
   background:var(--bg);
   color:var(--ink);
-  scroll-padding-block:24px 112px;
 }
 :root[data-theme=light]{color-scheme:light}
 :root[data-theme=dark]{color-scheme:dark}
@@ -71,7 +70,6 @@ body{display:flex;min-height:100vh;min-height:100svh;margin:0;padding:clamp(18px
 [hidden]{display:none!important}
 main{width:100%;max-width:548px;margin:auto;border:1px solid var(--line);border-radius:16px;background:var(--surface);
   box-shadow:0 2px 4px #111e3510,0 12px 36px #111e3509}
-[data-stage=choices] main{max-width:840px}
 .brand,.product,.appearance,.progress,.actions,.actions button,.account{display:flex;align-items:center}
 .brand{flex-wrap:wrap;justify-content:space-between;gap:12px;padding:18px var(--gutter);border-bottom:1px solid var(--line)}
 .product{flex:1 1 calc(6em + 42px);min-width:0;gap:10px;font-weight:650;letter-spacing:-.025em;font-size:1.0625rem}
@@ -82,11 +80,9 @@ svg{flex:none;display:block}
 .appearance svg{position:absolute;pointer-events:none;left:10px}
 .appearance select{cursor:pointer;min-height:40px;max-width:100%;padding:6px 4px 6px 33px;background:var(--surface);border:1px solid var(--line);border-radius:8px}
 button,input,select{font:inherit;color:inherit}
-input[type=checkbox]{accent-color:var(--accent);width:20px;height:20px;flex:none;margin:2px 0;cursor:pointer}
 :focus-visible{outline:3px solid var(--focus);outline-offset:4px}
-h1,h2,h3,p,ul,dl,dd,pre{margin:0}
+h1,p,ul,dl,dd{margin:0}
 h1{text-wrap:balance;font-size:clamp(1.5rem,4vw,1.875rem);line-height:1.2;letter-spacing:-.035em;font-weight:670}
-h2{font-size:1.125rem;line-height:1.35;font-weight:650;letter-spacing:-.012em}
 strong{font-weight:625}
 .section{padding:28px var(--gutter)}
 .progress{gap:10px;color:var(--muted);font-size:.8125rem;font-weight:550;margin-bottom:12px}
@@ -109,36 +105,26 @@ details>dl,details>p{padding:0 16px 16px}
 details>p{color:var(--muted)}
 .account details{border:none;background:transparent;font-size:.8125rem}
 .account summary{padding:6px 0 0}
-.account .check{margin-top:8px}
 .account details>dl{padding:8px 0 0;grid-template-columns:auto minmax(0,1fr)}
 .account details dd{font-family:ui-monospace,monospace;font-size:.75rem}
 dl{display:grid;grid-template-columns:minmax(96px,30%) minmax(0,1fr);gap:10px 14px}
 dt{color:var(--muted)}
 dd{min-width:0}
-code,pre{font-family:ui-monospace,"Cascadia Code",monospace;font-size:.875em;white-space:pre-wrap;overflow-wrap:anywhere}
-pre{font:inherit;white-space:pre-wrap;tab-size:4}
+code{font-family:ui-monospace,"Cascadia Code",monospace;font-size:.875em;white-space:pre-wrap;overflow-wrap:anywhere}
 .warning,.content>p.warning{
   color:var(--warn);background:color-mix(in srgb,var(--warn) 8%,var(--surface));
   border:1px solid color-mix(in srgb,var(--warn) 45%,var(--surface));padding:13px 15px;font-size:.9375rem;border-radius:8px}
-.option{display:flex;align-items:flex-start;gap:12px;cursor:pointer}
-.options{list-style:none;padding:0;border:1px solid var(--line);border-radius:10px}
-.options>li+li{border-top:1px solid var(--line)}
-.option{padding:15px 16px}
-.option:hover{background:var(--subtle)}
-.option:has(input:checked){background:color-mix(in srgb,var(--accent) 6%,var(--surface))}
-.option span span,.option code{display:block;font-size:.875rem;color:var(--muted);margin-top:3px}
-.option code{font-size:.8125rem}
-.option:has(input:checked) strong{color:var(--accent)}
 .actions{justify-content:flex-end;gap:12px;padding:20px var(--gutter);border-top:1px solid var(--line);background:var(--surface);border-radius:0 0 16px 16px}
 .actions button{min-height:44px;justify-content:center;padding:10px 18px;gap:10px;line-height:1.3;font-weight:600;
   font-size:.9375rem;border:1px solid var(--line);background:var(--surface);border-radius:8px;cursor:pointer}
 .actions button[value=allow]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
-.actions button:hover:not(:disabled),.appearance select:hover{border-color:var(--muted);background:var(--subtle)}
-.actions button[value=allow]:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 85%,var(--ink));color:var(--accent-ink)}
-.actions button:disabled{opacity:.6;cursor:not-allowed}
-[data-stage=choices] .section :focus-visible{scroll-margin-block:12px 28px}
-[data-stage=choices] .actions{position:sticky;bottom:0}
+.actions button:hover,.appearance select:hover{border-color:var(--muted);background:var(--subtle)}
+.actions button[value=allow]:hover{background:color-mix(in srgb,var(--accent) 85%,var(--ink));color:var(--accent-ink)}
 [data-stage=error] .progress{color:var(--danger)}
+.return{display:block}
+.return dt:not(:first-child){margin-top:10px}
+.return dd>*{display:block}
+.return dd>span{color:var(--muted)}
 @media (max-width:540px){
   :root{--gutter:20px}
   body{padding:12px}
@@ -159,7 +145,6 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
   body[data-stage=choices]{padding:6px;--gutter:14px}
   [data-stage=choices] .brand{padding-block:9px}
   [data-stage=choices] .section{padding-block:14px}
-  [data-stage=choices] .progress{margin-bottom:6px}
   [data-stage=choices] .account{padding:10px 12px;margin-top:10px}
   [data-stage=choices] .member>div+div{margin-top:4px}
   [data-stage=choices] .content{margin-top:12px}
@@ -167,10 +152,9 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
   dl{display:block}
   dt:not(:first-child){margin-top:10px}
 }
-@media (max-height:440px){[data-stage=choices] .actions{position:static}}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 @media (forced-colors:active){
-  main,.actions button,.appearance select,.option,details,.warning{border:1px solid CanvasText}
+  main,.actions button,.appearance select,details,.warning{border:1px solid CanvasText}
   :focus-visible{outline-color:Highlight}
   .actions button[value=allow]{border:2px solid Highlight}
 }`;
@@ -181,7 +165,7 @@ function icon(path: string, size = 18) {
     <path d="${path}"/></svg>`;
 }
 
-function brand(name: string, text: Messages, subtitle?: string) {
+function brand(name: string, text: ReturnType<typeof messages>, subtitle?: string) {
   const mark = 'M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5';
   return `<header class="brand"><div class="product">${icon(mark,32)}<span>${escape(name)}
       ${subtitle ? `<small>${escape(subtitle)}</small>` : ''}</span></div>
@@ -200,7 +184,7 @@ const accountText = {
     missing: '組織名を取得できません', details: 'アカウントの詳細', tenant: 'テナント ID', id: 'アカウント ID' },
 };
 
-function account(identity: Identity, language?: string | null, clientName?: string) {
+function account(identity: Identity, language?: string | null) {
   const locale = localeFor(language);
   const text = accountText[locale];
   const { email, oid, tid } = identity;
@@ -215,43 +199,29 @@ function account(identity: Identity, language?: string | null, clientName?: stri
     </div><details><summary>${text.details}</summary><dl>
       <dt>${text.tenant}</dt><dd><bdi>(${escape(tid)})</bdi></dd>
       ${email ? '' : `<dt>${text.id}</dt><dd><bdi>(${escape(oid)})</bdi></dd>`}
-    </dl></details>
-    ${email ? '' : `<small class="check">${escape(messages(language, clientName).checkAccount)}</small>`}</div></div>`;
+    </dl></details></div></div>`;
 }
 
-type Screen = (
-  | { stage: 'choices'; clientName: string }
-  | { stage: 'admin' | 'error'; clientName?: never }
-) & {
+type Screen = {
+  stage: 'choices' | 'admin' | 'error';
   name: string;
   subtitle?: BrokerOptions['subtitle'];
   title: string;
   content: string;
   identity?: Identity;
   language?: string | null;
-  form?: { csrf: string; label?: string };
+  form?: { csrf: string };
   assets?: BrokerOptions['choiceAssets'];
   status?: number;
 };
-
-function progress({ stage, language, clientName }: Screen) {
-  const text = messages(language);
-  if (stage === 'admin') return text.admin;
-  if (stage === 'error') return text.unavailable;
-  requireValid(clientName);
-  return escape(clientName);
-
-}
 
 export function screen(options: Screen) {
   const { name, title, stage, identity, form, content, status = 200 } = options;
   const assets = stage === 'choices' ? options.assets : undefined;
   requireValid(!assets || (!/<\/style/i.test(assets.css) && !/<\/script/i.test(assets.js)));
   const nonce = opaque();
-  const allow = form?.label ?
-    `<button name="decision" value="allow">${escape(form.label)}
-      ${stage === 'choices' ? icon('M4 12h16m-7-7 7 7-7 7') : ''}</button>` : '';
-  const text = messages(options.language, options.clientName);
+  const text = messages(options.language);
+  const progress = { choices: '', admin: text.admin, error: text.unavailable }[stage];
   const subtitle = typeof options.subtitle === 'function' ? options.subtitle(options.language ?? null) : options.subtitle;
   const html = `<!doctype html><html lang="${localeFor(options.language)}" data-theme="system"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -259,12 +229,13 @@ export function screen(options: Screen) {
     <style nonce="${nonce}">${css}\n${assets?.css ?? ''}</style></head>
     <body data-stage="${stage}"><main>${brand(name, text, subtitle)}
     ${form ? `<form method="post" action="/oauth/consent"><input type="hidden" name="csrf" value="${escape(form.csrf)}">` : ''}
-    <div class="section"><div class="progress">${progress(options)}</div><h1>${escape(title)}</h1>
-    ${identity ? account(identity, options.language, options.clientName) : ''}<div class="content">${content}
+    <div class="section">${progress && `<div class="progress">${progress}</div>`}<h1>${escape(title)}</h1>
+    ${identity ? account(identity, options.language) : ''}<div class="content">${content}
     </div></div>
     ${form ? `<footer class="actions">
       <button name="decision" value="cancel" formnovalidate>${text.cancel}</button>
-      ${allow}</footer></form>` : ''}</main>
+      <button name="decision" value="allow">${text.connect}
+        ${icon('M4 12h16m-7-7 7 7-7 7')}</button></footer></form>` : ''}</main>
     ${assets?.js ? `<script nonce="${nonce}">${assets.js}</script>` : ''}</body></html>`;
   // Browsers apply form-action to every redirect after the form is sent. The return address can
   // forward to sites this page cannot know, and a blocked hop leaves the user here with no message.

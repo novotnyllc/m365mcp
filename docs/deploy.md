@@ -23,7 +23,8 @@ Start from [apps/m365/wrangler.jsonc](../apps/m365/wrangler.jsonc). Keep a priva
 | `BROKER` | SQLite Durable Object | Class `M365Broker`. Never share a namespace between installations |
 | `ENTRA_OIDC` | Workers OIDC token | Audience `api://AzureADTokenExchange`, algorithm `RS256` |
 | `ISSUER` | Variable | The connector's HTTPS origin, without a trailing slash, for example `https://connector-staging.example` for an optional staging installation |
-| `ENTRA_CLIENT_ID` | Variable | The application's client ID from [setup](setup.md) |
+| `ENTRA_CLIENT_ID` | Variable | The Elevated application's client ID from [setup](setup.md). Never change it. Stored records and client registrations are encrypted under it |
+| `ENTRA_READ_CLIENT_ID`, `ENTRA_STANDARD_CLIENT_ID` | Variables | The client IDs of the other two applications. All three must differ |
 | `ENTRA_OIDC_ISSUER`, `ENTRA_OIDC_SUBJECT` | Variables | The Cloudflare issuer and Worker subject that Entra trusts |
 | `BROKER_KEYS` | Secret | `{"active": "<id>", "keys": {"<id>": "<32 random bytes, base64url>"}}` |
 | `BROKER_POLICY` | Secret | The [policy](setup.md#write-the-policy) |
@@ -34,7 +35,7 @@ Generate keys privately and supply both secrets through native Worker secret bin
 
 ```mermaid
 flowchart LR
-    A["Register the application"] --> B["Deploy the Worker closed"]
+    A["Register the three applications"] --> B["Deploy the Worker closed"]
     B --> C["Attach the Worker identity in Entra"]
     C --> D["Grant and verify consent"]
     D --> E["Bind the custom domain"]
@@ -45,7 +46,7 @@ flowchart LR
 1. Deploy with the closed policy and no route. Record the OIDC issuer and Worker subject from the deployment and compare them with your account.
 2. Complete [setup](setup.md) through consent verification.
 3. Bind a [custom domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) equal to `ISSUER`. The MCP endpoint is `ISSUER/mcp`. `ISSUER/mcp/v2` is the same server, for clients that keep an old name or tool list for the first address.
-4. Invite only one test member. The tenant policy must cover all prior Graph grants for this app, even if you check only `Mail.Read`. If any grant is unacceptable, keep the policy closed and resolve it in Entra. Run the [Connection check](setup.md#operator-connection-check), inspect the granted scopes with `microsoft365_discover`, then test one read, renewal and revocation.
+4. Invite only one test member. Run the [Connection check](setup.md#operator-connection-check) at each level, confirm the level and permissions with `microsoft365_discover`, then test one read, renewal and revocation.
 5. Confirm that a guest, an uninvited member and a member of another tenant are refused.
 6. Keep invitations limited to the members who need this access.
 
