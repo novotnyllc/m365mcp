@@ -58,7 +58,7 @@ test("SDK Streamable HTTP initialization, list, and closed profile with no sessi
   try {
     await client.connect(transport);
     assert.equal(client.getServerVersion()?.name, "m365mcp");
-    assert.equal(client.getServerVersion()?.title, "Connector for M365");
+    assert.equal(client.getServerVersion()?.title, "M365");
     assert.equal(client.getServerVersion()?.description, "Outlook email, calendar, OneDrive, SharePoint, Teams and more from your Microsoft 365 work account.");
     assert.equal(transport.protocolVersion, "2025-11-25");
     assert.equal(transport.sessionId, undefined);
@@ -109,7 +109,7 @@ test("per-request negotiation and header/body consistency", async () => {
     if (method === "server/discover") {
       const info = result._meta["io.modelcontextprotocol/serverInfo"];
       assert.equal(info.name, "m365mcp");
-      assert.equal(info.title, "Connector for M365");
+      assert.equal(info.title, "M365");
       assert.equal(info.description, "Outlook email, calendar, OneDrive, SharePoint, Teams and more from your Microsoft 365 work account.");
     }
     if (!params.name) {
