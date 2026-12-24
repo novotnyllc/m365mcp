@@ -250,7 +250,8 @@ test("subscriptions can be read but never created or changed, directly or in a b
     "/subscriptions/id/reauthorize", "/subscriptions?$select=id", "/subscriptions%20", "/subscriptions;x", "/v1.0/subscriptions",
     "/me/drive/root/subscriptions", "/drives/d/root/subscriptions/id", "/me/drive/root:/Reports/a.txt:/subscriptions",
     "/me/drive/root//subscriptions", "/%2Fsubscriptions", "/sites/s/lists/l/subscriptions", "/drives/d/list/subscriptions/id/reauthorize",
-    "/me/drive/items('1')/subscriptions", "/shares/s/driveItem/subscriptions", "/me/newResource/subscriptions"]) {
+    "/me/drive/items('1')/subscriptions", "/shares/s/driveItem/subscriptions", "/me/newResource/subscriptions",
+    "/sites/s/lists/Names/subscriptions", "/sites/s/lists//Tables/subscriptions"]) {
     for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
       for (const version of ["/v1.0", "/beta"]) {
         await assert.rejects(graphRequest(f.grant, { path: version + target, method }), blocked, method + target);
@@ -265,7 +266,7 @@ test("subscriptions can be read but never created or changed, directly or in a b
   await graphRequest(f.grant, { path: "/v1.0/me/drive/root:/subscriptions/report.txt:/content", method: "PUT",
     headers: { "Content-Type": "text/plain" }, body: "x" });
   // Ordinary names that happen to match.
-  for (const name of ["/me/drive/items/1/workbook/worksheets/Subscriptions/range", "/sites/s/lists/Subscriptions/items",
+  for (const name of ["/me/drive/items/1/workbook/worksheets('Subscriptions')/range", "/sites/s/lists/1/items",
     "/me/drive/items/1/children/subscriptions.txt/content", "/users/subscriptions@example.com/messages"]) {
     await graphRequest(f.grant, { path: "/v1.0" + name, method: "POST" });
   }

@@ -26,7 +26,7 @@ Graph can still act on some reads. It can [set up a user’s OneDrive](https://l
 
 ## Subscriptions are blocked at every level
 
-A Graph [subscription](https://learn.microsoft.com/en-us/graph/api/subscription-post-subscriptions?view=graph-rest-1.0) makes Microsoft send new mail or messages to an outside address without any further request, and read permissions allow it. The connector refuses to create, change or delete one, directly or in a batch. Reading existing subscriptions works.
+A Graph [subscription](https://learn.microsoft.com/en-us/graph/api/subscription-post-subscriptions?view=graph-rest-1.0) makes Microsoft send new mail or messages to an outside address without any further request, and read permissions allow it. The connector refuses to create, change or delete one, directly or in a batch. Reading existing subscriptions works. The rule covers every path with a segment named `subscriptions`, so change a list, worksheet or folder with that exact name by its ID.
 
 ## Writes act immediately
 

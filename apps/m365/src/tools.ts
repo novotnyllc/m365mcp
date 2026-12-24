@@ -143,6 +143,9 @@ export async function call(
   } catch (error) {
     if (!(error instanceof GraphError)) throw error;
     // The named searches also use POST, and they change nothing.
+    if (error.code === "subscriptions_blocked") {
+      return toolError(error.code, "This connector never creates or changes Graph subscriptions. If this is a list, sheet or folder with that name, use its ID.");
+    }
     return toolError(error.code, error.accepted && name === execute
       ? "Graph accepted the request, so a change may have been made. Do not send it again." : undefined);
   }

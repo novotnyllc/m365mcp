@@ -532,6 +532,7 @@ test("a Read-only connection sends only GET and built-in searches, and is descri
 test("no level can create a subscription", async () => {
   for (const level of ["standard", "elevated"]) {
     const { result } = await json(post(tool("microsoft365_execute", { method: "POST", path: "/v1.0/subscriptions", body: {} }), {}, { ...account, level }));
-    assert.deepEqual(singlePayload(result), { error: "subscriptions_blocked" });
+    assert.equal(singlePayload(result).error, "subscriptions_blocked");
+    assert.match(singlePayload(result).detail, /never creates or changes/);
   }
 });
