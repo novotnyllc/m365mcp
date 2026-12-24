@@ -41,7 +41,7 @@ export class ExampleAuthority implements DurableObject {
         const locale = localeFor(language);
         const [read, write] = locale === "en" ? scopes : [consent[locale].read, consent[locale].write];
         const effects = [read, write].map(({ label, description }) => `<li><strong>${label}</strong> ${description}</li>`);
-        return levels.map(({ id }) => `<label><input type="radio" name="level" value="${escape(id)}" checked> ${serverInfo.title}</label>`).join("") +
+        return levels.map(({ id }, i) => `<label><input type="radio" name="level" value="${escape(id)}"${i ? "" : " checked"}> ${serverInfo.title}</label>`).join("") +
           "<ul>" + effects.join("") + "</ul>";
       },
       handle: (request, grant) => handle(request, grant, env, signals),

@@ -33,6 +33,7 @@ const graph = "https://graph.microsoft.com";
 const inputLimit = 256 * 1024;
 const outputLimit = 512 * 1024;
 const methods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
+const batchFields = new Set(["id", "method", "url", "headers", "body", "dependsOn", "atomicityGroup"]);
 const allowed = new Set(["accept", "content-type", "prefer", "consistencylevel", "if-match",
   "if-none-match", "range", "content-range", "workbook-session-id"]);
 
@@ -84,9 +85,9 @@ function address(path: unknown, query?: unknown) {
 // A subscription makes Microsoft send later mail and messages to an outside address without the agent.
 // Permissions that only read allow it, so no access level can prevent it.
 function subscriptions(url: URL, method: string) {
-  // A drive has its own subscriptions. File names between ":/" and ":" do not count.
+  // Drive items have their own subscriptions. File names between ":/" and ":" do not count.
   const route = decodeURIComponent(url.pathname).replace(/:\/[^:]*(?::|$)/g, "");
-  if (method !== "GET" && /\/subscriptions(?![\w-])/i.test(route)) throw new GraphError("subscriptions_blocked");
+  if (method !== "GET" && /(?:^(?:\/(?:v1\.0|beta))+|\/root|\/items\/[^/]+)\/subscriptions(?![\w-])/iu.test(route)) throw new GraphError("subscriptions_blocked");
 }
 
 // Only native JSON batches of same-service relative requests. Graph supplies
@@ -94,9 +95,10 @@ function subscriptions(url: URL, method: string) {
 function batch(url: URL, method: string, body: unknown) {
   if (!/\/\$batch(?:\/|$)/i.test(decodeURIComponent(url.pathname))) return;
   check(method === "POST" && /^\/(beta|v1\.0)\/\$batch$/.test(url.pathname) && object(body) &&
-    Array.isArray(body.requests) && body.requests.length > 0 && body.requests.length <= 20);
+    Object.keys(body).length === 1 && Array.isArray(body.requests) && body.requests.length > 0 && body.requests.length <= 20);
   for (const part of body.requests) {
-    check(object(part) && typeof part.method === "string" && methods.has(part.method) &&
+    // Refuse other fields, because a service that ignores case could read a second method or address.
+    check(object(part) && Object.keys(part).every(key => batchFields.has(key)) && typeof part.method === "string" && methods.has(part.method) &&
       typeof part.url === "string" && /^\/[^/]/.test(part.url));
     const target = address("/" + url.pathname.split("/")[1] + part.url);
     check(!/\/\$batch(?:\/|$)/i.test(decodeURIComponent(target.pathname)));

@@ -126,7 +126,7 @@ test("batches permit relative service routes and safe headers only", async t => 
   const request = (part: unknown) => graphRequest(f.grant, { path: "/beta/$batch", method: "POST", body: { requests: [part] } });
   const part = { id: "a", method: "GET", url: "/me" };
   for (const patch of [{ headers: { Authorization: "bad" } }, { url: "//evil.test" }, { url: "https://evil.test" },
-    { url: "/$batch" }, { url: "/../users" }]) await assert.rejects(request({ ...part, ...patch }), invalid);
+    { url: "/$batch" }, { url: "/../users" }, { URL: "/subscriptions" }, { METHOD: "POST" }]) await assert.rejects(request({ ...part, ...patch }), invalid);
   assert.equal(f.calls, 0);
   await request(part);
   assert.equal(f.calls, 1);
@@ -262,5 +262,10 @@ test("subscriptions can be read but never created or changed, directly or in a b
   await graphRequest(f.grant, { path: "/v1.0/subscriptionsReport", method: "POST" });
   await graphRequest(f.grant, { path: "/v1.0/me/drive/root:/subscriptions/report.txt:/content", method: "PUT",
     headers: { "Content-Type": "text/plain" }, body: "x" });
-  assert.equal(f.calls, 3);
+  // Ordinary names that happen to match.
+  for (const name of ["/me/drive/items/1/workbook/worksheets/Subscriptions/range", "/sites/s/lists/Subscriptions/items",
+    "/me/drive/items/1/children/subscriptions.txt/content", "/users/subscriptions@example.com/messages"]) {
+    await graphRequest(f.grant, { path: "/v1.0" + name, method: "POST" });
+  }
+  assert.equal(f.calls, 7);
 });
