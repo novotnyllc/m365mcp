@@ -133,7 +133,7 @@ The connector does not ask the user before a write. A client should confirm send
 
 ## Accounts
 
-The credential selects the account. To use two accounts, add two named connections in the client and sign in to each separately. Call `get_me` to confirm which account a connection uses before acting. Never retry a failed request on a different connection.
+The credential selects the account. To use two accounts, add two named connections in the client and sign in to each separately. If the client takes the name from the server, use `ISSUER/mcp` for one and `ISSUER/mcp/org` for the other. The second is named after the label the operator gave the organization that signs in, or M365 without one. Call `get_me` to confirm which account a connection uses before acting. Never retry a failed request on a different connection.
 
 The server instructions and tool descriptions name the account's address and organization and the services its scopes cover, such as email or calendar, so a client can choose this connection for everyday requests. The address is the Microsoft sign-in name unless Microsoft supplies an email claim. In some organizations it differs from the mailbox address. A connection keeps the labels from its sign-in, so reconnect to update them.
 

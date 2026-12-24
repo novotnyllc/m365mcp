@@ -536,3 +536,14 @@ test("no level can create a subscription", async () => {
     assert.match(singlePayload(result).detail, /never creates or changes/);
   }
 });
+
+test("the organization address uses the organization as the name to say", async () => {
+  const title = async (path: string, nickname?: string) => {
+    const body = JSON.stringify(request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "client", version: "1" } }));
+    const response = mcp(new Request(new URL(path, url), { method: "POST", headers, body }), { ...account, identity: { ...account.identity, nickname } });
+    return (await json(response)).result.serverInfo.title;
+  };
+  assert.equal(await title("/mcp/org", "Example"), "Example");
+  assert.equal(await title("/mcp/org"), "M365");
+  for (const path of ["/mcp", "/mcp/v2"]) assert.equal(await title(path, "Example"), "M365");
+});

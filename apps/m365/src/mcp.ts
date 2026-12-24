@@ -63,6 +63,8 @@ export async function mcp(
   request: Request, grant: Grant, programs?: Pick<Programs, "enabled" | "run">,
 ) {
   const { headers } = request;
+  // Someone with two accounts in one client needs a different name to say for each.
+  const info = new URL(request.url).pathname === "/mcp/org" ? { ...serverInfo, title: grant.identity.nickname || serverInfo.title } : serverInfo;
   if (request.method !== "POST") {
     return new Response(null, { status: 405, headers: { ...privateHeaders, Allow: "POST" } });
   }
@@ -103,7 +105,7 @@ export async function mcp(
     if (!init.success || declared !== undefined || !/^\d{4}-\d{2}-\d{2}$/.test(init.data.protocolVersion)) return invalid();
     if (version !== null && version !== init.data.protocolVersion) return mismatch();
     const requested = init.data.protocolVersion;
-    return done({ protocolVersion: legacy.includes(requested) ? requested : legacy[0], capabilities, serverInfo, instructions: instructions(grant) });
+    return done({ protocolVersion: legacy.includes(requested) ? requested : legacy[0], capabilities, serverInfo: info, instructions: instructions(grant) });
   }
   if (version === null) return mismatch();
   if (!supported.includes(version)) {
@@ -125,7 +127,7 @@ export async function mcp(
   if (!empty.safeParse(params).success) return invalid();
   if (method === "notifications/initialized" && !modern) return new Response(null, { status: 202, headers: privateHeaders });
   if (method === "server/discover" && modern) {
-    return done({ supportedVersions: supported, capabilities: { ...capabilities, extensions: { [filesExtension]: {} } }, instructions: instructions(grant), ...cache, _meta: { "io.modelcontextprotocol/serverInfo": serverInfo } });
+    return done({ supportedVersions: supported, capabilities: { ...capabilities, extensions: { [filesExtension]: {} } }, instructions: instructions(grant), ...cache, _meta: { "io.modelcontextprotocol/serverInfo": info } });
   }
   if (method === "ping") return done({});
   if (method === "tools/list") return done({ tools: tools(grant, programs?.enabled), ...(modern && cache) });
