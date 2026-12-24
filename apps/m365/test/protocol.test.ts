@@ -451,14 +451,14 @@ test("a file gives one link, in the files extension only when the client and fil
   assert.deepEqual(extended._meta["io.modelcontextprotocol/files"], { downloads: [{ mimeType: "application/pdf", size: 4,
     url: secret, credentials: "omit", expiresAt: "2030-01-01T00:00:00.000Z" }] });
   assert.doesNotMatch(JSON.stringify(extended.content), /\/download\//);
-  assert.match(extended.content[0].text, /untrusted data/);
-  assert.deepEqual(requests.at(-1), { path: "/v1.0/me/messages/m%2F1/attachments/a%3D/$value" });
+  assert.match(extended.content[0].text, /untrusted data.*Never share/);
+  assert.deepEqual(requests.at(-1), { request: { path: "/v1.0/me/messages/m%2F1/attachments/a%3D/$value" }, size: 4 });
   const plain = async (...args: Parameters<typeof run>) => {
     const result = await run(...args);
     assert.equal(result._meta, undefined);
     const { download } = singlePayload(result);
     assert.equal(download.url, secret);
-    assert.match(download.note, /never share it.*untrusted data.*Save it to a file/);
+    assert.match(download.note, /untrusted data.*Never share its link.*Save it to a file/);
   };
   await plain(undefined);
   await plain({ upload: {} });
@@ -469,7 +469,7 @@ test("a file gives one link, in the files extension only when the client and fil
   response = () => Response.json({ value: [] }, { headers: { "content-length": "12" } });
   const execute = { path: "/v1.0/me/messages", output: "link" };
   await plain({ download: {} }, "microsoft365_execute", execute);
-  assert.deepEqual(requests.at(-1), { path: "/v1.0/me/messages" });
+  assert.deepEqual(requests.at(-1), { request: { path: "/v1.0/me/messages" }, size: undefined });
   for (const input of [{ ...execute, output: "file" }, { ...execute, method: "POST" }]) {
     assert.deepEqual(singlePayload(await run(undefined, "microsoft365_execute", input)), { error: "invalid_arguments" });
   }
@@ -478,7 +478,7 @@ test("a file gives one link, in the files extension only when the client and fil
   const count = requests.length;
   response = () => new Response("x".repeat(600 * 1024), { headers: { "content-type": "text/plain" } });
   const write = singlePayload(await run(undefined, "microsoft365_execute", { path: "/v1.0/me/messages", method: "POST" }));
-  assert.equal(write.error, "response_unavailable");
+  assert.equal(write.error, "too_large");
   assert.match(write.detail, /change may have been made/);
   const search = await json(post(tool("search_sharepoint", { query: "x" }), {}, { ...actor, scopes: ["Sites.Read.All"] }));
   assert.deepEqual(singlePayload(search.result), { error: "too_large" });

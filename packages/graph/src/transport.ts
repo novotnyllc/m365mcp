@@ -19,10 +19,13 @@ export type GraphResult = {
 };
 
 export class GraphError extends Error {
-  readonly code: "invalid_arguments" | "too_large" | "response_unavailable" | "provider_error" | "timeout";
-  constructor(code: GraphError["code"]) {
+  readonly code: "invalid_arguments" | "too_large" | "provider_error" | "timeout";
+  // Graph accepted a request that can make changes, so repeating it is not safe.
+  readonly accepted: boolean;
+  constructor(code: GraphError["code"], accepted = false) {
     super(code);
     this.code = code;
+    this.accepted = accepted;
   }
 }
 
@@ -192,6 +195,7 @@ export async function graphRequest(grant: GraphGrant, input: unknown, signal?: A
   return grant.dispatch(bearer => {
     const request = outgoing(prepared, bearer, stop);
     return async () => {
+      let accepted = false;
       try {
         stop.throwIfAborted();
         const response = await fetch(request);
@@ -199,6 +203,7 @@ export async function graphRequest(grant: GraphGrant, input: unknown, signal?: A
           void response.body?.cancel().catch(() => {});
           throw new GraphError("provider_error");
         }
+        accepted = response.ok && method !== "GET";
         const safe: Record<string, string> = {};
         for (const name of ["content-type", "content-range", "etag", "retry-after", "request-id", "preference-applied"]) {
           const value = response.headers.get(name);
@@ -212,34 +217,36 @@ export async function graphRequest(grant: GraphGrant, input: unknown, signal?: A
         const wire = JSON.stringify(result);
         if (wire.includes(bearer)) throw new GraphError("provider_error");
         if (body !== omitted && Buffer.byteLength(wire) <= outputLimit) return result;
-        if (!response.ok) {
-          if (!text) return result;
-          throw new GraphError("too_large");
-        }
-        // Graph accepted the request, so a change may have been made.
-        if (method !== "GET") throw new GraphError("response_unavailable");
-        return { ...result, body: null, download: { file, size: response.status === 200 ? exactLength(response) : undefined } };
+        if (!response.ok && !text) return result;
+        if (!response.ok || method !== "GET") throw new GraphError("too_large");
+        // Live JSON can change before the link is opened. A file keeps its size.
+        return { ...result, body: null, download: { file, size: file && response.status === 200 ? exactLength(response) : undefined } };
       } catch (error) {
-        if (stop.aborted) throw new GraphError("timeout");
-        throw error instanceof GraphError ? error : new GraphError("provider_error");
+        const code = stop.aborted ? "timeout" : error instanceof GraphError ? error.code : "provider_error";
+        throw new GraphError(code, accepted);
       }
     };
   });
 }
 
 // Repeat a read and pass its original bytes on. Only the wait for Graph to answer is timed.
-export async function graphDownload(grant: GraphGrant, input: unknown): Promise<ReadableStream | null> {
+export async function graphDownload(grant: GraphGrant, input: unknown, expected?: number, signal?: AbortSignal): Promise<ReadableStream | null> {
   const prepared = checked(input);
-  check(prepared.method === "GET");
+  const { method, headers } = prepared;
+  check(method === "GET");
+  // A link gives the whole file. The first read already redeemed any sharing link.
+  headers.delete("range");
+  if (/redeemSharingLink/i.test(headers.get("prefer") ?? "")) headers.delete("prefer");
   const stop = new AbortController();
+  const stopped = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
   const timer = setTimeout(() => stop.abort(), 15_000);
   try {
     return await grant.dispatch(bearer => {
-      const request = outgoing(prepared, bearer, stop.signal);
+      const request = outgoing(prepared, bearer, stopped);
       return async () => {
         const response = await fetch(request);
-        if (!response.ok || response.redirected) throw new GraphError("provider_error");
-        const size = exactLength(response);
+        const size = exactLength(response) ?? expected;
+        if (response.status !== 200 || response.redirected || (expected !== undefined && size !== expected)) throw new GraphError("provider_error");
         return size === undefined ? response.body : response.body?.pipeThrough(new FixedLengthStream(size)) ?? null;
       };
     });

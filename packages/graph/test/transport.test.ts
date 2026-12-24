@@ -159,7 +159,7 @@ test("oversized inputs and streaming outputs fail without truncating or replayin
   })));
   await assert.rejects(graphRequest(f.grant, { path, method: "POST", body: "🪴".repeat(65536) }), { code: "too_large" });
   assert.equal(f.calls, 0);
-  await assert.rejects(graphRequest(f.grant, { path, method: "POST" }), { code: "response_unavailable" });
+  await assert.rejects(graphRequest(f.grant, { path, method: "POST" }), { code: "too_large", accepted: true });
   assert.equal(f.requests.length, 1);
   assert.ok(cancelled);
 });
@@ -200,11 +200,17 @@ test("a successful read returns a link only for files, large results and explici
   assert.deepEqual(encoded.download, { file: true, size: undefined });
   const text = await get(new Response("note", type("text/plain")), { path: path + "/id/attachments/a/%24value" });
   assert.equal(text.download?.file, true);
+  const live = await get(new Response("[]", type("application/json", { "content-length": "2" })), {}, true);
+  assert.deepEqual(live.download, { file: false, size: undefined });
   assert.equal((await get(new Response(null, type("application/pdf")))).download, undefined);
   const missing = await get(new Response("<binary>", { status: 404, ...type("application/octet-stream") }));
   assert.deepEqual([missing.status, missing.body, missing.download], [404, null, undefined]);
   await assert.rejects(get(new Response(big, { status: 500, ...type("text/plain") })), { code: "too_large" });
-  await assert.rejects(get(new Response("pdf", type("application/pdf")), { method: "POST" }), { code: "response_unavailable" });
+  await assert.rejects(get(new Response("pdf", type("application/pdf")), { method: "POST" }), { code: "too_large", accepted: true });
+  for (const broken of [new Response("{", type("application/json")), new Response(new ReadableStream({ pull(c) { c.error(Error("lost")); } }), type("application/pdf"))]) {
+    await assert.rejects(get(broken, { method: "POST" }), { code: "provider_error", accepted: true });
+  }
+  await assert.rejects(get(new Response("{", { status: 400, ...type("application/json") }), { method: "POST" }), { accepted: false });
   const calls = f.calls;
   await assert.rejects(get(Response.json({}), { method: "POST" }, true), invalid);
   await assert.rejects(graphDownload(f.grant, { path, method: "DELETE" }), invalid);
@@ -214,7 +220,7 @@ test("a successful read returns a link only for files, large results and explici
 test("a download refuses failures and redirects, and stops when the connection ends", async t => {
   let response: Response;
   const f = fixture(t, () => response);
-  for (const status of [404, 302]) {
+  for (const status of [404, 302, 206]) {
     response = new Response("private", { status });
     await assert.rejects(graphDownload(f.grant, { path }), { code: "provider_error" });
     assert.ok(f.requests.at(-1)!.signal.aborted);
@@ -222,6 +228,17 @@ test("a download refuses failures and redirects, and stops when the connection e
   response = new Response("file");
   assert.equal(await new Response(await graphDownload(f.grant, { path })).text(), "file");
   assert.ok(!f.requests.at(-1)!.signal.aborted);
+  await graphDownload(f.grant, { path, headers: { Range: "bytes=0-1", Prefer: "redeemSharingLink" } }).catch(() => {});
+  assert.deepEqual(["range", "prefer"].map(name => f.requests.at(-1)!.headers.get(name)), [null, null]);
+  for (const changed of [new Response("longer", { headers: { "content-length": "6" } }), new Response(null, { status: 204 })]) {
+    response = changed;
+    await assert.rejects(graphDownload(f.grant, { path }, 4), { code: "provider_error" });
+  }
+  const client = new AbortController();
+  response = new Response("file");
+  await graphDownload(f.grant, { path }, undefined, client.signal);
+  client.abort();
+  assert.ok(f.requests.at(-1)!.signal.aborted);
   f.revoke();
   await assert.rejects(graphDownload(f.grant, { path }), /revoked/);
 });

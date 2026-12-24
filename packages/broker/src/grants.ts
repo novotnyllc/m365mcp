@@ -13,8 +13,8 @@ export type Grant = {
   scopes: readonly string[];
   recheck(): void;
   dispatch<T>(prepare: (bearer: string) => () => Promise<T>): Promise<T>;
-  // One download of this request, or undefined when too many links are unused.
-  link(request: unknown): { url: string; expires: number } | undefined;
+  // One download of this target, or undefined when the person has too many unused links.
+  link(target: unknown): { url: string; expires: number } | undefined;
 };
 type Summary = string | ((language: string | null) => string);
 export type BrokerOptions = {
@@ -23,7 +23,7 @@ export type BrokerOptions = {
   audience: string;
   scopes: readonly Scope[];
   handle(request: Request, grant: Grant): Promise<Response>;
-  download?(request: unknown, grant: Grant): Promise<ReadableStream | null>;
+  download?(target: unknown, grant: Grant, signal: AbortSignal): Promise<ReadableStream | null>;
   subtitle?: Summary;
   describeChoice?(scope: Scope, language: string | null): Pick<Scope, 'label' | 'description'>;
   choiceAssets?: { css: string; js: string };
@@ -49,7 +49,7 @@ type Offer = {
   expires: number;
 };
 type Code = Offer & { credential: Credential; lineage: string };
-type Link = { access: string; request: unknown };
+type Link = { access: string; target: unknown };
 
 const day = 86_400_000;
 const checkLifetime = 2 * 60 * 60_000;
@@ -322,14 +322,8 @@ export class Authority {
 
   // A link works once, under the access token that created it.
   open(value: string) {
-    const id = digest(value);
-    const link = this.vault.storage.transactionSync(() => {
-      const link = this.vault.read<Link>('download', id);
-      this.vault.sql.exec("DELETE FROM broker_records WHERE id=? AND kind='download'", id);
-      return link;
-    });
-    requireValid(link);
-    return { request: link.request, grant: this.#grant(link.access) };
+    const { target, access } = this.vault.consume<Link>('download', digest(value), () => {});
+    return { target, grant: this.#grant(access) };
   }
 
   #grant(id: string): Grant {
@@ -357,15 +351,15 @@ export class Authority {
         recheck();
         return result;
       },
-      link: request => {
+      link: target => {
         recheck();
         const { lineage, generation, subject } = family;
         const { count } = this.vault.sql.exec<{ count: number }>(
-          "SELECT count(*) AS count FROM broker_records WHERE lineage=? AND kind='download' AND expires>?", lineage, Date.now()).one();
+          "SELECT count(*) AS count FROM broker_records WHERE subject=? AND kind='download' AND expires>?", subject, Date.now()).one();
         if (count >= linkLimit) return;
         const value = opaque();
         const expires = Math.min(Date.now() + linkLifetime, this.vault.token(id)!.expires);
-        this.vault.put('download', digest(value), { lineage, generation, subject, expires }, { access: id, request } satisfies Link);
+        this.vault.put('download', digest(value), { lineage, generation, subject, expires }, { access: id, target } satisfies Link);
         return { url: this.issuer + '/download/' + value, expires };
       },
     };

@@ -13,6 +13,9 @@ export function createApplication(storage: DurableObjectStorage, env: Env, progr
     audience: "https://graph.microsoft.com", scopes,
     renderChoices, choiceAssets,
     handle: (request, grant) => mcp(request, grant, programs),
-    download: (request, grant) => graphDownload(grant, request),
+    download: (target, grant, signal) => {
+      const { request, size } = target as { request: unknown; size?: number };
+      return graphDownload(grant, request, size, signal);
+    },
   });
 }

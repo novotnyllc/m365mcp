@@ -12,9 +12,9 @@ const real = globalThis.fetch;
 export class Authority extends DurableObject {
   async fetch(request) {
     const { pathname } = new URL(request.url);
-    globalThis.fetch = original => real(this.env.UPSTREAM + pathname, { headers: original.headers });
+    globalThis.fetch = original => real(this.env.UPSTREAM + pathname, { headers: original.headers, signal: original.signal });
     const grant = { scopes: [], dispatch: prepare => prepare("bearer")() };
-    return new Response(await graphDownload(grant, { path: "/v1.0" + pathname }));
+    return new Response(await graphDownload(grant, { path: "/v1.0" + pathname }, undefined, request.signal));
   }
 }
 export default { fetch(request, env) { return env.DO.getByName("test").fetch(request); } };`;
