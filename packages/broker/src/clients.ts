@@ -90,9 +90,9 @@ export function requireValid(condition: unknown, reason?: Reason): asserts condi
   if (!condition) throw new Denied(reason);
 }
 
-export function parameters(params: URLSearchParams, fields: string[], repeated?: string) {
+export function parameters(params: URLSearchParams, fields: string[]) {
   for (const name of params.keys()) {
-    requireValid(fields.includes(name) && (name === repeated || params.getAll(name).length === 1), 'client_request');
+    requireValid(fields.includes(name) && params.getAll(name).length === 1, 'client_request');
   }
   return params;
 }

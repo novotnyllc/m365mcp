@@ -84,7 +84,7 @@ Update only if unchanged, using an ETag from an earlier read.
 
 ## Results and errors
 
-Discovery and execution each return one JSON text block. Only `get_me` also returns a structured profile for account selection. 
+Discovery and execution each return one JSON text block. Only `get_me` also returns a structured profile for account selection.
 
 `body` is JSON or text as Graph returned it. An empty response or a redirect has a null body, and the redirect location is withheld. A connector error has the form `{"error":"invalid_arguments"}`.
 
@@ -122,12 +122,12 @@ Clients that declare `download` in the draft [MCP files extension](https://githu
 - A request is at most 256 KiB and a response at most 512 KiB. Larger `GET` results return a [download](#files-and-large-results).
 - Each request has 15 seconds. A download has 15 seconds to start and no limit once it is running.
 - The connector sends each request once and never retries. After a timeout on a write, the change may or may not have happened. Read the resource before sending it again.
-- Creating, changing or deleting a Graph subscription returns `subscriptions_blocked` at every level.
+- Creating, changing or deleting a Graph subscription returns `subscriptions_blocked`, or `read_only` on a Read-only connection.
 - For the next page, pass the entire `@odata.nextLink` URL unchanged as `path` and omit `query`.
 
 ## Confirm before writing
 
-The connector does not ask the user before a write. A client should confirm sends, changes and deletions with the user, show the exact target and content, and prefer `If-Match` for updates. `microsoft365_execute` is marked as able to make destructive changes so that hosts can prompt.
+The connector does not ask the user before a write. A client should confirm sends, changes and deletions with the user, show the exact target and content, and prefer `If-Match` for updates. At Standard and Elevated, `microsoft365_execute` is marked as able to make destructive changes so that hosts can prompt.
 
 ## Accounts
 

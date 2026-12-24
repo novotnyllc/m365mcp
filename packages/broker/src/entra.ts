@@ -246,6 +246,7 @@ function credential(config: EntraConfig, scopes: readonly string[], result: Awai
     const name = raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
     requireScope(bareScope.test(name) && !seen.has(name));
     seen.add(name);
+    // Entra can add email by itself. It identifies the person and grants no access to data.
     if (oidc.has(name)) continue;
     requireScope(config.tenants[identity.tid]?.includes(name));
     granted.add(name);

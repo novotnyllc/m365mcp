@@ -32,7 +32,7 @@ These follow from the design. Plan for them.
 
 - **No confirmation of writes.** At Standard or Elevated, a request to send, change or delete runs at once. The MCP client is the only place a user is asked.
 - **No narrowing within a level.** A permission allows everything Microsoft says it allows. `Files.ReadWrite` includes editing and deleting files, and `.All` permissions span the organization.
-- **No control over the client's other tools.** At any level, a model misled by something it reads can pass that content on through its own web access or another connector. Read-only prevents changes and does not prevent leaks.
+- **No control over the client's other tools.** At any level, a model misled by something it reads can pass that content on through its own web access or another connector. Read-only limits this connection to read requests and does not prevent leaks.
 - **No filtering of content.** Graph responses go to the client and its model as returned. Mail, documents and chat messages can carry instructions aimed at the model. A model that follows them can use everything the connection's level allows.
 - **No sign-in on a download link.** Anyone who gets an unused link can download that one response. A misled model could pass it on.
 - **No record of requests.** The connector stores no history of Graph requests. It keeps a short timeline of sign-in steps without client or account details. Use Microsoft 365 audit logs.

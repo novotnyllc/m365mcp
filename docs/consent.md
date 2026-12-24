@@ -33,7 +33,7 @@ Each level has its own Microsoft application. The connection’s token holds exa
 
 The connector sends a write to Microsoft as soon as the client requests it. Your MCP client decides whether to ask you first, so check how it confirms actions before you choose Standard or Elevated.
 
-Your client and its model can see everything Graph returns. Returned content, such as an email body, can contain misleading instructions. Treat it as untrusted. Read-only prevents changes through this connection. It does not stop a client from passing on what it has read.
+Your client and its model can see everything Graph returns. Returned content, such as an email body, can contain misleading instructions. Treat it as untrusted. Read-only limits this connection to read requests and built-in searches. It does not stop a client from passing on what it has read.
 
 ## Change or remove access
 

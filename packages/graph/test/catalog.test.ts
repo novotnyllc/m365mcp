@@ -57,17 +57,19 @@ test("broad discovery is bounded and deterministic without leaking unrelated gra
 test("levels are cumulative, add nothing new, and only the first one lacks changes", () => {
   const { standard, elevated, "read-only": read } = levelScopes;
   assert.deepEqual([read.length, standard.length, elevated.length], [40, 48, 54]);
-  assert.deepEqual(standard.slice(0, 40), read);
-  assert.deepEqual(elevated.slice(0, 48), standard);
-  assert.deepEqual(elevated.filter(scope => !/ReadWrite|Send|Create/.test(scope)), read);
-  assert.deepEqual(elevated.slice(48).toSorted(), ["ChannelMessage.Send", "Chat.ReadWrite", "ChatMessage.Send",
+  const added = (level: string[], lower: string[]) => level.filter(scope => !lower.includes(scope)).toSorted();
+  assert.ok(read.every(scope => standard.includes(scope) && !/ReadWrite|Send|Create/.test(scope)));
+  assert.deepEqual(added(standard, read), ["Calendars.ReadWrite", "Contacts.ReadWrite", "Files.ReadWrite", "Mail.ReadWrite",
+    "Notes.Create", "Notes.ReadWrite", "ShortNotes.ReadWrite", "Tasks.ReadWrite"]);
+  assert.deepEqual(added(elevated, standard), ["ChannelMessage.Send", "Chat.ReadWrite", "ChatMessage.Send",
     "Mail.Send", "MailboxSettings.ReadWrite", "Sites.ReadWrite.All"]);
 });
 
 test("Read-only discovery finds reads even when many changes match first", () => {
   const { "read-only": read } = levelScopes;
-  assert.ok(discover("/me/events", read).some(hit => hit.method !== "GET"));
-  const hits = discover("/me/events", read, true);
-  assert.ok(hits.length > 0 && hits.every(hit => hit.method === "GET"));
+  const reads = discover("mail", read).filter(hit => hit.method === "GET").length;
+  const hits = discover("mail", read, true);
+  // Changes must be left out before the limit of 12, or they would take the place of reads.
+  assert.ok(reads < 12 && hits.length === 12 && hits.every(hit => hit.method === "GET"));
   assert.deepEqual(discover("POST /me/events", read, true), []);
 });

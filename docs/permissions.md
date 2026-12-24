@@ -14,7 +14,7 @@ The connector uses Microsoft Graph delegated permissions. It acts as the signed-
 
 Each level has its own Entra application registration with only those permissions and the protocol scopes `openid`, `profile` and `offline_access`. Microsoft can return every permission an application was ever granted, whatever one sign-in requests, so separate applications are what keep the levels apart.
 
-The connector requests a level’s permissions by name and accepts only a token that holds exactly those permissions. The same check applies at every renewal. A token with one missing or one extra permission is refused, and at renewal it ends the connection. `microsoft365_discover` reports the level and its permissions.
+The connector requests a level’s permissions by name and accepts only a token that holds exactly those Graph permissions. Entra can add the identity scope `email`, which gives no access to data. The same check applies at every renewal. A token with one missing or one extra permission is refused, and at renewal it ends the connection. `microsoft365_discover` reports the level and its permissions.
 
 For the meaning of each permission, use Microsoft’s [permissions reference](https://learn.microsoft.com/en-us/graph/permissions-reference).
 

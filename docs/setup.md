@@ -17,14 +17,14 @@ Define a helper with your own values. GUIDs are lowercase. The origin is an HTTP
 The examples use an illustrative staging name and hostname. A staging installation is optional. If you run one, give it its own registrations, Worker, storage and secrets. For production, substitute your production name and origin.
 
 ```sh
-LEVEL=read-only NAME="Connector for M365 (Read-only, Staging)"
+LEVEL=read-only NAME="Connector for M365 (Read-only Staging)"
 setup_m365() {
   node scripts/setup-entra.ts --subscription "$SUBSCRIPTION" --tenant "$TENANT" --operator "$OPERATOR_OID" \
     --level "$LEVEL" --name "$NAME" --origin "https://connector-staging.example" "$@"
 }
 ```
 
-Complete the steps below once with `LEVEL` set to `read-only`, once with `standard` and once with `elevated`, each with its own name.
+Complete the steps below once with `LEVEL` set to `read-only`, once with `standard` and once with `elevated`, each with its own name. An installation that already has one application with all 54 permissions keeps it as Elevated and registers the other two.
 
 ## Register
 
@@ -39,7 +39,7 @@ Save the returned client ID as `CLIENT_ID`. The Worker reads the three IDs from 
 
 ## Attach the Worker identity
 
-[Deploy the Worker closed](deploy.md) and note the issuer and subject it reports. The issuer is `https://oidc.cloudflare.com/accounts/<account-id>` and the subject is `worker:<worker-id>`. Compare both with your Cloudflare account before using them.
+When all three applications are registered, [deploy the Worker closed](deploy.md) with their client IDs and note the issuer and subject it reports. The issuer is `https://oidc.cloudflare.com/accounts/<account-id>` and the subject is `worker:<worker-id>`. Compare both with your Cloudflare account before using them.
 
 ```sh
 setup_m365 --client-id "$CLIENT_ID" --issuer "$CF_ISSUER" --subject "$CF_SUBJECT"
@@ -104,7 +104,7 @@ node -e 'import("./packages/graph/src/scopes.ts").then(m => console.log(JSON.str
 | `invited` | Object IDs of members who may connect. Guests are refused |
 | `scopes` | The Graph permissions this tenant allows. Each must be a known permission and appear once. Leave out `openid`, `profile` and `offline_access` |
 
-The connector does not start if a tenant lacks part of Read-only. Removing a member, or a permission that a level needs, ends the affected connections.
+Replace `"..."` with the rest of the list. The connector does not start if a tenant lacks part of Read-only. Removing a member, or a permission that a level needs, ends the affected connections.
 
 ## Operator connection check
 

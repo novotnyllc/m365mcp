@@ -84,9 +84,9 @@ function address(path: unknown, query?: unknown) {
 // A subscription makes Microsoft send later mail and messages to an outside address without the agent.
 // Permissions that only read allow it, so no access level can prevent it.
 function subscriptions(url: URL, method: string) {
-  if (method !== "GET" && /^\/(?:v1\.0|beta)\/subscriptions(?:[/(]|$)/i.test(decodeURIComponent(url.pathname))) {
-    throw new GraphError("subscriptions_blocked");
-  }
+  // A drive has its own subscriptions. File names between ":/" and ":" do not count.
+  const route = decodeURIComponent(url.pathname).replace(/:\/[^:]*(?::|$)/g, "");
+  if (method !== "GET" && /\/subscriptions(?![\w-])/i.test(route)) throw new GraphError("subscriptions_blocked");
 }
 
 // Only native JSON batches of same-service relative requests. Graph supplies

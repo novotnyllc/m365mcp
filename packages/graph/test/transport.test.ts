@@ -247,7 +247,8 @@ test("subscriptions can be read but never created or changed, directly or in a b
   const f = fixture(t);
   const blocked = { code: "subscriptions_blocked" };
   for (const target of ["/subscriptions", "/subscriptions/", "/Subscriptions/id", "/%73ubscriptions", "/subscriptions('id')",
-    "/subscriptions/id/reauthorize", "/subscriptions?$select=id"]) {
+    "/subscriptions/id/reauthorize", "/subscriptions?$select=id", "/subscriptions%20", "/subscriptions;x", "/v1.0/subscriptions",
+    "/me/drive/root/subscriptions", "/drives/d/root/subscriptions/id", "/me/drive/root:/Reports/a.txt:/subscriptions"]) {
     for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
       for (const version of ["/v1.0", "/beta"]) {
         await assert.rejects(graphRequest(f.grant, { path: version + target, method }), blocked, method + target);
@@ -259,5 +260,7 @@ test("subscriptions can be read but never created or changed, directly or in a b
   assert.equal(f.calls, 0);
   await graphRequest(f.grant, { path: "/v1.0/subscriptions" });
   await graphRequest(f.grant, { path: "/v1.0/subscriptionsReport", method: "POST" });
-  assert.equal(f.calls, 2);
+  await graphRequest(f.grant, { path: "/v1.0/me/drive/root:/subscriptions/report.txt:/content", method: "PUT",
+    headers: { "Content-Type": "text/plain" }, body: "x" });
+  assert.equal(f.calls, 3);
 });

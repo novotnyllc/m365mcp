@@ -81,9 +81,8 @@ svg{flex:none;display:block}
 .appearance select{cursor:pointer;min-height:40px;max-width:100%;padding:6px 4px 6px 33px;background:var(--surface);border:1px solid var(--line);border-radius:8px}
 button,input,select{font:inherit;color:inherit}
 :focus-visible{outline:3px solid var(--focus);outline-offset:4px}
-h1,h2,h3,p,ul,dl,dd,pre{margin:0}
+h1,p,ul,dl,dd{margin:0}
 h1{text-wrap:balance;font-size:clamp(1.5rem,4vw,1.875rem);line-height:1.2;letter-spacing:-.035em;font-weight:670}
-h2{font-size:1.125rem;line-height:1.35;font-weight:650;letter-spacing:-.012em}
 strong{font-weight:625}
 .section{padding:28px var(--gutter)}
 .progress{gap:10px;color:var(--muted);font-size:.8125rem;font-weight:550;margin-bottom:12px}
@@ -111,8 +110,7 @@ details>p{color:var(--muted)}
 dl{display:grid;grid-template-columns:minmax(96px,30%) minmax(0,1fr);gap:10px 14px}
 dt{color:var(--muted)}
 dd{min-width:0}
-code,pre{font-family:ui-monospace,"Cascadia Code",monospace;font-size:.875em;white-space:pre-wrap;overflow-wrap:anywhere}
-pre{font:inherit;white-space:pre-wrap;tab-size:4}
+code{font-family:ui-monospace,"Cascadia Code",monospace;font-size:.875em;white-space:pre-wrap;overflow-wrap:anywhere}
 .warning,.content>p.warning{
   color:var(--warn);background:color-mix(in srgb,var(--warn) 8%,var(--surface));
   border:1px solid color-mix(in srgb,var(--warn) 45%,var(--surface));padding:13px 15px;font-size:.9375rem;border-radius:8px}
@@ -120,9 +118,8 @@ pre{font:inherit;white-space:pre-wrap;tab-size:4}
 .actions button{min-height:44px;justify-content:center;padding:10px 18px;gap:10px;line-height:1.3;font-weight:600;
   font-size:.9375rem;border:1px solid var(--line);background:var(--surface);border-radius:8px;cursor:pointer}
 .actions button[value=allow]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
-.actions button:hover:not(:disabled),.appearance select:hover{border-color:var(--muted);background:var(--subtle)}
-.actions button[value=allow]:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 85%,var(--ink));color:var(--accent-ink)}
-.actions button:disabled{opacity:.6;cursor:not-allowed}
+.actions button:hover,.appearance select:hover{border-color:var(--muted);background:var(--subtle)}
+.actions button[value=allow]:hover{background:color-mix(in srgb,var(--accent) 85%,var(--ink));color:var(--accent-ink)}
 [data-stage=error] .progress{color:var(--danger)}
 .return{display:block}
 .return dt:not(:first-child){margin-top:10px}

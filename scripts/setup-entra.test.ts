@@ -429,8 +429,9 @@ test("a level registers only its own permissions, and is never assumed", async (
   for (const [level, scopes] of Object.entries(levelScopes)) {
     const plan = await setup(args(level), d);
     assert.ok("changes" in plan);
-    const [resource] = (plan.changes[0]!.body as { requiredResourceAccess: { resourceAccess: object[] }[] }).requiredResourceAccess;
-    assert.equal(resource!.resourceAccess.length, scopes.length + 3);
+    const [resource] = (plan.changes[0]!.body as { requiredResourceAccess: { resourceAccess: { id: string; type: string }[] }[] }).requiredResourceAccess;
+    assert.deepEqual(resource!.resourceAccess.map(({ id: found }) => graphScopes.find((_, i) => id(i + 100) === found)).slice(3), scopes);
+    assert.ok(resource!.resourceAccess.length === scopes.length + 3 && resource!.resourceAccess.every(({ type }) => type === "Scope"));
     assert.deepEqual(plan.resources[0]!.scopes.slice(3), scopes);
   }
   for (const level of [undefined, "", "admin", "toString"]) await assert.rejects(setup(args(level), d), /--level/);

@@ -473,7 +473,7 @@ test('A code or token from another level’s application, and a changed applicat
   assert.equal((await f.call(read.access_token)).status, 401);
 });
 
-test('Connections from the earlier permission picker end once, and rolling back ends the new ones', async t => {
+test('Connections from the earlier permission picker end once and keep registrations and profiles', async t => {
   const f = fixture(t);
   const registered = await (await f.broker.fetch(new Request(issuer + '/register', { method: 'POST',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ redirect_uris: ['https://a.example/cb'] }) }))).json();
