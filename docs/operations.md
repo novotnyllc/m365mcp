@@ -8,7 +8,7 @@ Build from a reviewed checkout, upload, and compare the deployed bindings with y
 
 The upgrade to access levels ends all earlier connections and unfinished sign-ins once, because they hold every permission. Users reconnect and choose a level. Client registrations are kept. Set all three client IDs first, and move all traffic to the new version at once, because each switch between the two formats ends every connection. Rolling back to the earlier version also ends connections and brings back tokens with every permission.
 
-The upgrade to individual choices ends no connections. Earlier connections keep everything their level allowed until the user connects again. Rolling back does widen access, because the earlier version ignores choices and lets each connection use its whole level. Close the policy first, or fix forward.
+The upgrade to individual choices ends no connections. Earlier connections keep every ability in their level. Some less common requests they could make are now refused, because the connector does not recognize the address or cannot tell that a file belongs to the user. Connecting again lets the user choose more. Rolling back does widen access, because the earlier version ignores choices and lets each connection use its whole level. Close the policy first, or fix forward.
 
 ## Change access
 

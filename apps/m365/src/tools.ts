@@ -140,7 +140,7 @@ export async function call(
     // The named searches also use POST, and they change nothing.
     if (error.code === "turned_off") {
       return toolError(error.code, (error.missing.length ? "The user left this off: " + error.missing.map(abilityName).join(", ") + "." +
-        (error.missing.includes("files.sites") ? " For their own files, use /me/drive." : "") : "This address is not covered by what the user turned on.") +
+        (error.missing.includes("files.sites") ? " For their own files, use /me/drive and leave out driveId." : "") : "This address is not covered by what the user turned on.") +
         " Only the user can turn more on, by connecting again.");
     }
     if (error.code === "subscriptions_blocked") {

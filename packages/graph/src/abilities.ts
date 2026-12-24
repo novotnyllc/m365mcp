@@ -36,15 +36,15 @@ export const levelFor = (selected: readonly Ability[]) => (Object.keys(levelScop
 
 const roots: Record<string, string> = {};
 for (const [service, names] of Object.entries({
-  mail: "messages mailfolders sendmail mailboxsettings inferenceclassification getmailtips threads conversations",
-  calendar: "calendar calendars calendargroups calendarview events event findmeetingtimes findmeetinglocations findrooms findroomlists reminderview places",
+  mail: "messages mailfolders sendmail mailboxsettings inferenceclassification getmailtips threads conversations outlook mastercategories translateexchangeids",
+  calendar: "workhoursandlocations calendar calendars calendargroups calendarview events event findmeetingtimes findmeetinglocations findrooms findroomlists reminderview places",
   files: "drive drives shares sites followedsites insights termstore filesfolder",
   teams: "chats teams team joinedteams teamwork presence presences getpresencesbyuserid",
   meetings: "onlinemeetings virtualevents",
-  tasks: "todo planner",
+  tasks: "todo planner tasks taskfolders taskgroups",
   contacts: "contacts contactfolders distributionlists",
   notes: "onenote notes",
-  people: "people manager directreports transitivereports memberof transitivememberof members transitivemembers owners ownedobjects createdobjects checkmembergroups checkmemberobjects getmembergroups getmemberobjects",
+  people: "people sponsors sponsorof manager directreports transitivereports memberof transitivememberof members transitivemembers owners ownedobjects createdobjects checkmembergroups checkmemberobjects getmembergroups getmemberobjects",
 })) for (const name of names.split(" ")) roots[name] = service;
 
 // Names inside a service that lead to another one. Elsewhere the same words are part of the service itself.
@@ -70,9 +70,13 @@ function fields(value: unknown, name: string): unknown[] {
 
 // The abilities a request needs, or undefined when its address is not recognized.
 export function needs({ method = "GET", body }: Pick<GraphRequest, "method" | "body">, url: URL, prefer = ""): Ability[] | undefined {
-  // File names between ":/" and ":" are not part of the route. A quoted key is the same as an ID segment.
-  const names = decodeURIComponent(url.pathname).toLowerCase().replace(/:\/[^:]*(?::|$)/g, "").replace(/\('[^']*'\)/g, "/id")
-    .split("/").filter(Boolean).slice(1).map(name => name.replace(/[(:].*$/, ""));
+  // File names between ":/" and ":" are not part of the route. A quoted key is the same as an ID segment, and other arguments name no service.
+  const route = decodeURIComponent(url.pathname).toLowerCase().replace(/(\/(?:drives?|sites|shares|filesfolder)\b.*?):\/[^:]*(?::|$)/g, "$1")
+    .replace(/\('(?:[^']|'')*'\)/g, "/id");
+  // Anything Graph could read differently is not recognized. That includes a named key, which would shift the segments after it.
+  if (/(?:^|\/)\.\.?(?:\/|$)|[%;\\]|:(?:\/|$)|\/(?:users|groups)\(/.test(route)) return undefined;
+  const names = route.replace(/\((?:[^()']|'(?:[^']|'')*')*\)/g, "").split("/").filter(Boolean).slice(1).map(name => name.replace(/^microsoft\.graph\./, ""));
+  if (names.some(name => /[()]/.test(name))) return undefined;
   const read = method === "GET";
   if (names[0] === "search") {
     const types = fields(body, "requests").flat().flatMap(item => {
@@ -86,7 +90,9 @@ export function needs({ method = "GET", body }: Pick<GraphRequest, "method" | "b
   const mine = names[0] === "me";
   let rest = names.slice(owner);
   let service: string | undefined;
-  if (rest[0] === "outlook") {
+  if (rest[0] === "settings") {
+    service = rest[1] === "workhoursandlocations" ? "calendar" : mine ? "self" : "people";
+  } else if (rest[0] === "outlook") {
     rest = rest.slice(1);
     service = /^task(?:s|folders|groups)$/.test(rest[0] ?? "") ? "tasks" : rest[0] === "mastercategories" ? "mail"
       : read && rest[0]?.startsWith("supported") ? "self" : undefined;
@@ -99,26 +105,34 @@ export function needs({ method = "GET", body }: Pick<GraphRequest, "method" | "b
   if (!service) return undefined;
 
   // Selecting or expanding a property can return another service's data with it.
+  if ([...url.searchParams].some(([key, value]) => /^\$?expand$/i.test(key) && /(?:^|,)\s*\*/.test(value))) return undefined;
   const included = [...url.searchParams].filter(([key]) => /^\$?(?:expand|select)$/i.test(key))
     .flatMap(([key, value]) => /select/i.test(key) && !/^(?:self|people)$/.test(service!) ? [] : value.toLowerCase().match(/[a-z]\w*/g) ?? []);
-  const others = [...rest.slice(1), ...included].filter(name => crossings[service!]?.test(name) && Object.hasOwn(roots, name))
+  const linked = [...rest.slice(1), ...included];
+  // A group or person reached from another service leads on to everything they own.
+  const crossing = linked.some(name => /^(?:group|user|owner|createdbyuser|lastmodifiedbyuser)$/.test(name)) ? /./ : crossings[service];
+  const others = linked.filter(name => crossing?.test(name) && Object.hasOwn(roots, name))
     .map(name => roots[name]!).filter(other => other !== service);
   const found = others.map(other => read ? other + ".read" as Ability : strongest[other]!);
   if (service === "self") return read ? found : undefined;
 
   const last = rest.at(-1) ?? "";
   const has = (name: RegExp) => rest.some(item => name.test(item));
-  const text = body === undefined ? "" : JSON.stringify(body);
-  const reads = /^(?:getmailtips|getschedule|findmeetingtimes|findmeetinglocations|getpresencesbyuserid|(?:check|get)member(?:groups|objects))$/;
+  const text = JSON.stringify(body) ?? "";
+  const reads = /^(?:getmailtips|getschedule|findmeetingtimes|findmeetinglocations|getpresencesbyuserid|(?:check|get)member(?:groups|objects)|translateexchangeids|getbyids)$/;
   const change = (): Ability | undefined => {
     switch (service) {
       case "mail":
         if (has(/^(?:messagerules|mailboxsettings|mastercategories|inferenceclassification)$/)) return "mail.settings";
-        if (has(/^microsoft\.graph\.eventmessage/)) return "calendar.edit";
-        return /^(?:sendmail|send|reply|replyall|forward|unsubscribe)$/.test(last) || has(/^(?:threads|conversations)$/) ? "mail.send" : "mail.edit";
+        if (has(/^eventmessage/)) found.push("calendar.edit");
+        // Any other action may send.
+        return has(/^(?:threads|conversations)$/) || (method === "POST" &&
+          !/^(?:messages|mailfolders|childfolders|attachments|extensions|move|copy|createreply|createreplyall|createforward|createuploadsession|permanentdelete|markasjunk|markasnotjunk)$/.test(last))
+          ? "mail.send" : "mail.edit";
       case "files":
-        // Only /me/drive and a person's own drive are certain to be OneDrive. A body can also name another drive.
-        return /^(?:drive)$/.test(rest[0]!) && names[0] !== "groups" && !/"(?:driveid|siteid|sharepointids|listid)"/i.test(text) ? "files.edit" : "files.sites";
+        // Only /me/drive is certain to be the person's own. A body can also name another drive, and text outside an upload could hide one.
+        return rest[0] === "drive" && (mine || owner === 0) && (typeof body !== "string" || method === "PUT") &&
+          !/"(?:driveid|siteid|sharepointids|listid)":|"path":"[^"]*drives\//i.test(text) ? "files.edit" : "files.sites";
       case "teams": return "teams.send";
       case "calendar": case "tasks": case "contacts": case "notes": return (service + ".edit") as Ability;
       default: return undefined;

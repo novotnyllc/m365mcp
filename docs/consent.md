@@ -12,17 +12,17 @@ Everything starts off. The checkbox beside a service turns all of it on or off. 
 
 | Service | Read | Also available |
 | --- | --- | --- |
-| **Mail** | Yes | Edit, delete and draft. Send as you. Change rules and automatic replies |
-| **Calendar** | Yes | Edit and invite people |
-| **Files and SharePoint** | Yes | Edit and share your files. Edit SharePoint sites |
-| **Teams chats and channels** | Yes | Send as you |
+| **Mail** | Yes | Edit, delete and draft. Send as you. Change settings, forwarding rules and automatic replies |
+| **Calendar** | Yes | Edit, delete and invite people |
+| **Files and SharePoint** | Yes | Edit, delete and share your files. Also do that in SharePoint, and in any other drive you can edit |
+| **Teams chats and channels** | Yes | Send as you and manage chats |
 | **Meetings, recordings and transcripts** | Yes | |
-| **Tasks** | Yes | Edit |
-| **Contacts** | Yes | Edit |
-| **OneNote and sticky notes** | Yes | Edit and share |
+| **Tasks** | Yes | Edit and delete |
+| **Contacts** | Yes | Edit and delete |
+| **OneNote and sticky notes** | Yes | Edit, delete and share |
 | **People in your organization** | Yes | |
 
-Editing or sending always includes reading. **Read everything** ticks every Read box. The page shows only what your organization offers, in English, Spanish or Japanese. Technical details lists the client's own name, the address your browser returns to and the exact Microsoft permissions.
+Editing or sending always includes reading. **Read only** ticks every Read box and nothing else. The page shows only what your organization offers, in English, Spanish or Japanese. Technical details lists the client's own name, the address your browser returns to and the exact Microsoft permissions.
 
 ```mermaid
 flowchart TD

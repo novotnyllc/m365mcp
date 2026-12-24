@@ -9,9 +9,9 @@ const context = { language: "en", check: false, empty: false, details: "<dl>deta
 
 test("every ability is one unticked box with plain words, and scope names stay in the technical details", () => {
   for (const [language, words] of Object.entries({
-    en: [/Mail/, /Send as you/, /Edit and invite people/, /AI can see whatever it reads.*without asking you again.*Not affiliated/],
-    es: [/Correo/, /Enviar en tu nombre/, /Editar e invitar a personas/, /IA pueden ver todo.*sin volver a preguntarte.*Sin afiliación/],
-    ja: [/メール/, /あなたの名前で送信/, /編集と出席者の招待/, /AI は、読み取った内容.*再確認なしで.*提携していません/],
+    en: [/Mail/, /Send as you/, /Edit, delete and invite people/, /AI can see whatever it reads.*without asking you again.*Not affiliated/],
+    es: [/Correo/, /Enviar en tu nombre/, /Editar, eliminar e invitar a personas/, /IA pueden ver todo.*sin volver a preguntarte.*Sin afiliación/],
+    ja: [/メール/, /あなたの名前で送信/, /編集、削除、出席者の招待/, /AI は、読み取った内容.*再確認なしで.*提携していません/],
   })) {
     assert.match(subtitle(language), /Outlook.*Teams.*OneDrive/);
     for (const offered of [levels, levels.slice(0, 2), levels.slice(0, 1)]) {
@@ -34,10 +34,11 @@ test("every ability is one unticked box with plain words, and scope names stay i
   assert.match(choiceAssets.css, /forced-colors/);
 });
 
-test("a selection uses the smallest application, and an extra without its service is ignored", () => {
+test("a selection uses the smallest application, and includes what each choice depends on", () => {
   assert.deepEqual(resolve(["calendar.read", "calendar.edit"]), { level: "standard", selected: ["calendar.read", "calendar.edit"] });
   assert.deepEqual(resolve(["mail.read"]), { level: "read-only", selected: ["mail.read"] });
-  assert.deepEqual(resolve(["calendar.read", "mail.send"]), { level: "read-only", selected: ["calendar.read"] });
+  assert.deepEqual(resolve(["calendar.read", "mail.send"]), { level: "elevated", selected: ["mail.read", "mail.send", "calendar.read"] });
+  assert.deepEqual(resolve(["files.sites"]), { level: "elevated", selected: ["files.read", "files.edit", "files.sites"] });
   assert.deepEqual(resolve([...abilities])?.level, "elevated");
-  for (const chosen of [[], ["mail.send"], ["mail.read", "admin"], ["Mail.Read"], ["constructor"]]) assert.equal(resolve(chosen), undefined);
+  for (const chosen of [[], ["mail.read", "admin"], ["Mail.Read"], ["constructor"]]) assert.equal(resolve(chosen), undefined);
 });

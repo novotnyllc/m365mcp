@@ -24,11 +24,11 @@ test("no known route is ever filed under a service whose permissions do not cove
     const found = needs({ method: method as "GET" }, at(path.replace(/'?\{[^{}]+\}'?/g, "id")));
     if (!found?.length) continue;
     known++;
-    // These read room lists, personal notes and links through a profile permission. The stricter switch applies.
-    if (/\/(?:findRooms|findRoomLists|profile\/notes)|^\/me\/onenote$|licenseDetails|memberOf\/\{/.test(path)) continue;
+    // These translate mail IDs, or read people settings, room lists, personal notes and links through a profile permission. The stricter switch applies.
+    if (/\/(?:translateExchangeIds|settings\/(?:itemInsights|contactMerge)|findRooms|findRoomLists|profile\/notes)|^\/me\/onenote$|licenseDetails|memberOf\/\{/.test(path)) continue;
     const covering = abilities.filter(ability => abilityScopes[ability].some(scope => scopes.includes(scope))).map(service);
     assert.ok(found.some(ability => covering.includes(service(ability))), method + " " + path + " " + found);
-    if (method !== "GET" && !/getMailTips|getSchedule|findMeeting|getPresences|MemberGroups|MemberObjects/i.test(path)) {
+    if (method !== "GET" && !/getMailTips|getSchedule|findMeeting|getPresences|MemberGroups|MemberObjects|translateExchangeIds|getByIds/i.test(path)) {
       assert.ok(found.some(ability => !ability.endsWith(".read")), method + " " + path);
     }
   }
@@ -44,6 +44,21 @@ test("requests need the switch for every service they touch", () => {
     ["POST", "/me/messages/id/createReply", {}, ["mail.edit"]], ["POST", "/me/messages/id/reply", {}, ["mail.send"]],
     ["POST", "/me/mailFolders/inbox/messageRules", {}, ["mail.settings"]],
     ["GET", "/me/messages/id/microsoft.graph.eventMessage/event", undefined, ["mail.read", "calendar.read"]],
+    ...["microsoft.graph.send", "Microsoft.Graph.Reply", "microsoft.graph.eventMessage/forward", "newAction"].map(action =>
+      ["POST", "/me/messages/id/" + action, {}, action.includes("event") ? ["mail.send", "calendar.edit"] : ["mail.send"]] as [string, string, unknown, string[]]),
+    ["DELETE", "/me/messages/id/microsoft.graph.eventMessage", undefined, ["mail.edit", "calendar.edit"]],
+    ["GET", "/users('o''brien@a.example')/messages", undefined, ["mail.read"]], ["GET", "/users(id='x')/messages", undefined, undefined],
+    ["GET", "/groups(id='x')/conversations", undefined, undefined], ["GET", "/me/contacts%2f..%2fmessages", undefined, undefined], ["GET", "/me:/messages", undefined, undefined],
+    ["GET", "/me/%256Dessages", undefined, undefined], ["GET", "/me?$expand=*", undefined, undefined],
+    ["GET", "/teams/t/group/conversations", undefined, ["teams.read", "mail.read"]], ["GET", "/me/manager/outlook/masterCategories", undefined, ["people.read", "mail.read"]],
+    ["GET", "/me/drive/items/i?$expand=createdByUser($select=mailboxSettings)", undefined, ["files.read", "mail.read"]],
+    ["GET", "/me/drive/root/search(q='/onenote/')", undefined, ["files.read"]], ["GET", "/chats/19:a_b@thread.v2/messages", undefined, ["teams.read"]],
+    ["GET", "/sites/a.example:/sites/x:/drive", undefined, ["files.read"]],
+    ["PUT", "/users/other/drive/root:/x.txt:/content", "x", ["files.sites"]], ["PATCH", "/me/drive/items/i", { name: "driveId" }, ["files.edit"]],
+    ["POST", "/me/drive/items/i/copy", '{"parentReference":{"driveId":"d"}}', ["files.sites"]],
+    ["POST", "/me/drive/items/i/copy", { parentReference: { path: "/drives/d/root:/x" } }, ["files.sites"]],
+    ["GET", "/me/settings/workHoursAndLocations/recurrences", undefined, ["calendar.read"]], ["PATCH", "/users/x/settings/workHoursAndLocations", {}, ["calendar.edit"]],
+    ["POST", "/me/translateExchangeIds", {}, ["mail.read"]], ["POST", "/directoryObjects/getByIds", {}, ["people.read"]],
     ["POST", "/me/events/id/forward", {}, ["calendar.edit"]], ["POST", "/me/calendar/getSchedule", {}, ["calendar.read"]],
     ["PUT", "/me/drive/root:/messages/plan.txt:/content", "x", ["files.edit"]], ["PATCH", "/drives/d/items/i", {}, ["files.sites"]],
     ["POST", "/me/drive/items/i/copy", { parentReference: { driveId: "d" } }, ["files.sites"]],
@@ -51,7 +66,7 @@ test("requests need the switch for every service they touch", () => {
     ["POST", "/chats/c/messages", {}, ["teams.send"]], ["GET", "/chats/c/messages", undefined, ["teams.read"]],
     ["GET", "/me/manager/messages", undefined, ["people.read", "mail.read"]], ["GET", "/me/%6Dessages", undefined, ["mail.read"]], ["GET", "/me//messages", undefined, ["mail.read"]],
     ["GET", "/me/outlook/tasks", undefined, ["tasks.read"]], ["GET", "/contacts/id", undefined, ["people.read"]], ["GET", "/me/contacts", undefined, ["contacts.read"]],
-    ["GET", "/me/settings", undefined, undefined], ["GET", "/newThing", undefined, undefined], ["PATCH", "/me", {}, undefined], ["PUT", "/me/photo/$value", "x", undefined],
+    ["GET", "/me/settings", undefined, []], ["GET", "/me/extensions", undefined, undefined], ["GET", "/newThing", undefined, undefined], ["PATCH", "/me", {}, undefined], ["PUT", "/me/photo/$value", "x", undefined],
     ["POST", "/search/query", { requests: [{ entityTypes: ["message", "event"] }] }, ["mail.read", "calendar.read"]],
     ["POST", "/search/query", { requests: [{ entityTypes: ["event"] }, { EntityTypes: ["message"] }] }, ["calendar.read", "mail.read"]],
     ["POST", "/search/query", { requests: [{ entityTypes: ["event"] }, {}] }, undefined], ["POST", "/search/query", {}, undefined],
@@ -68,10 +83,12 @@ test("a switched-off service never reaches Microsoft, directly or in a batch", a
   const calendar = grant(["calendar.read", "calendar.edit"]);
   await graphRequest(calendar, { method: "POST", path: "/v1.0/me/events", body: {} });
   for (const [input, missing] of [
-    [{ path: "/v1.0/me/messages" }, ["mail.read"]], [{ path: "/beta/me/drive/root/children" }, ["files.read"]], [{ path: "/v1.0/me/settings" }, []],
+    [{ path: "/v1.0/me/messages" }, ["mail.read"]], [{ path: "/beta/me/drive/root/children" }, ["files.read"]], [{ path: "/v1.0/me/extensions" }, []],
     [{ method: "POST", path: "/v1.0/$batch", body: { requests: [{ id: "1", method: "GET", url: "/me/events" }, { id: "2", method: "GET", url: "/me/messages" }] } }, ["mail.read"]],
   ] as const) await assert.rejects(graphRequest(calendar, input), { code: "turned_off", missing });
   await graphRequest(calendar, { method: "POST", path: "/v1.0/$batch", body: { requests: [{ id: "1", method: "GET", url: "/me/events" }] } });
   assert.deepEqual(sent, ["POST /v1.0/me/events", "POST /v1.0/$batch"]);
-  await graphRequest(grant(abilities), { path: "/v1.0/me/settings" });
+  await graphRequest(grant(abilities), { path: "/v1.0/me/extensions" });
+  await assert.rejects(graphRequest(calendar, { method: "POST", path: "/v1.0/$batch", headers: { Prefer: "redeemSharingLink" },
+    body: { requests: [{ id: "1", method: "GET", url: "/me/events" }] } }), { code: "invalid_arguments" });
 });

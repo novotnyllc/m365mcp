@@ -130,7 +130,9 @@ function prepare(input: unknown, readOnly: boolean, selected: readonly Ability[]
   const headers = requestHeaders(fields);
   if (readOnly) check(!/redeemSharingLink/i.test(headers.get("prefer") ?? ""));
   subscriptions(url, method);
-  if (!batch(url, method, body, selected)) permitted(selected, { method: method as GraphRequest["method"], body }, url, headers.get("prefer"));
+  // Graph could apply a batch's own preference to every part.
+  if (batch(url, method, body, selected)) check(!/redeemSharingLink/i.test(headers.get("prefer") ?? ""));
+  else permitted(selected, { method: method as GraphRequest["method"], body }, url, headers.get("prefer"));
   let content: string | undefined;
   if (body !== undefined) {
     check(method !== "GET");
