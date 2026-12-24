@@ -14,7 +14,7 @@ export type { BrokerEnv, Policy, Tenant } from './state.ts';
 const resourceMetadata = '/.well-known/oauth-protected-resource';
 const forwarded = new Set(['content-type', 'accept', 'origin', 'mcp-protocol-version', 'mcp-method', 'mcp-name']);
 
-// These endpoints use bearers or public client data and never cookies, so browser clients may call them from any origin.
+// These endpoints and download links use bearers or public client data and never cookies, so browser clients may call them from any origin.
 const crossOrigin = new Set([resourceMetadata, ...endpoints, ...endpoints.map(path => resourceMetadata + path), '/.well-known/oauth-authorization-server', checkPath,
   '/register', '/token', '/revoke']);
 
@@ -151,14 +151,32 @@ export class Broker {
     }
   }
 
+  async #download(request: Request, value: string) {
+    if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } });
+    const { options } = this.#authority;
+    try {
+      requireValid(options.download);
+      const { target, grant } = this.#authority.open(value);
+      // The sender of a file controls its type and name, so neither is repeated here.
+      return new Response(await options.download(target, grant, request.signal), { headers: {
+        'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="download"',
+      } });
+    } catch (error) {
+      // The link is used up either way, so do not invite a retry.
+      return error instanceof Denied ? Response.json({ error: 'link_unavailable' }, { status: 404 })
+        : Response.json({ error: 'download_failed' }, { status: 502 });
+    }
+  }
+
   async fetch(request: Request) {
     const { pathname: path, searchParams } = new URL(request.url);
-    if (!crossOrigin.has(path) || request.method !== 'OPTIONS') {
+    const open = crossOrigin.has(path) || path.startsWith('/download/');
+    if (!open || request.method !== 'OPTIONS') {
       const outcome: Outcome = {};
       const response = await this.#route(request, outcome);
       // Administrator returns are static instructions and never touch storage.
       if (path !== '/oauth/callback' || !searchParams.has('admin_consent')) this.#authority.signals.attempt(endpoints.includes(path) ? '/mcp' : path, response.status, outcome.reason);
-      return crossOrigin.has(path) ? allowOrigin(response) : response;
+      return open ? allowOrigin(response) : response;
     }
     return allowOrigin(protect(new Response(null, { status: 204, headers: {
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Authorization, *',
@@ -209,8 +227,10 @@ export class Broker {
         case '/mcp':
           response = await this.#mcp(request, browser, outcome, endpoint);
           break;
-        default:
-          return protect(new Response(null, { status: 404 }));
+        default: {
+          const link = /^\/download\/([\w-]{43})$/.exec(path)?.[1];
+          return protect(link ? await this.#download(request, link) : new Response(null, { status: 404 }));
+        }
       }
       await signals.flush();
       await vault.schedule();

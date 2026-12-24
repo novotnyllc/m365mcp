@@ -13,6 +13,8 @@ export type Grant = {
   scopes: readonly string[];
   recheck(): void;
   dispatch<T>(prepare: (bearer: string) => () => Promise<T>): Promise<T>;
+  // One download of this target, or undefined when the person has too many unused links.
+  link(target: unknown): { url: string; expires: number } | undefined;
 };
 type Summary = string | ((language: string | null) => string);
 export type BrokerOptions = {
@@ -21,6 +23,7 @@ export type BrokerOptions = {
   audience: string;
   scopes: readonly Scope[];
   handle(request: Request, grant: Grant): Promise<Response>;
+  download?(target: unknown, grant: Grant, signal: AbortSignal): Promise<ReadableStream | null>;
   subtitle?: Summary;
   describeChoice?(scope: Scope, language: string | null): Pick<Scope, 'label' | 'description'>;
   choiceAssets?: { css: string; js: string };
@@ -46,10 +49,13 @@ type Offer = {
   expires: number;
 };
 type Code = Offer & { credential: Credential; lineage: string };
+type Link = { access: string; target: unknown };
 
 const day = 86_400_000;
 const checkLifetime = 2 * 60 * 60_000;
 export const browserLifetime = 600_000;
+const linkLifetime = 300_000;
+const linkLimit = 64;
 
 function boundDigest(clientId: string, value: string) {
   return digest(JSON.stringify([clientId, value]));
@@ -311,7 +317,16 @@ export class Authority {
   authenticate(access: string): Grant {
     // MCP sends only a bearer. Resolve its client from server-side records,
     // never from headers, clientInfo, user input or the identity provider.
-    const id = digest(access);
+    return this.#grant(digest(access));
+  }
+
+  // A link works once, under the access token that created it.
+  open(value: string) {
+    const { target, access } = this.vault.consume<Link>('download', digest(value), () => {});
+    return { target, grant: this.#grant(access) };
+  }
+
+  #grant(id: string): Grant {
     const family = this.#fromToken(id, 'access');
     const live = () => {
       const current = this.#current(family);
@@ -335,6 +350,17 @@ export class Authority {
         const result = await start();
         recheck();
         return result;
+      },
+      link: target => {
+        recheck();
+        const { lineage, generation, subject } = family;
+        const { count } = this.vault.sql.exec<{ count: number }>(
+          "SELECT count(*) AS count FROM broker_records WHERE subject=? AND kind='download' AND expires>?", subject, Date.now()).one();
+        if (count >= linkLimit) return;
+        const value = opaque();
+        const expires = Math.min(Date.now() + linkLifetime, this.vault.token(id)!.expires);
+        this.vault.put('download', digest(value), { lineage, generation, subject, expires }, { access: id, target } satisfies Link);
+        return { url: this.issuer + '/download/' + value, expires };
       },
     };
   }

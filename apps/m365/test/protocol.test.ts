@@ -13,6 +13,7 @@ const account: Grant = {
   profileId: "pr_first", lineage: "first", clientId: "client", generation: 1, scopes: ["Mail.Read"],
   recheck() {},
   dispatch() { throw new Error("unexpected dispatch"); },
+  link() { throw new Error("unexpected link"); },
 };
 const headers = {
   Accept: "application/json, text/event-stream", "Content-Type": "application/json",
@@ -63,10 +64,10 @@ test("SDK Streamable HTTP initialization, list, and closed profile with no sessi
     assert.equal(transport.protocolVersion, "2025-11-25");
     assert.equal(transport.sessionId, undefined);
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(t => t.name), ["get_me", "search_outlook_email", "read_outlook_email", "microsoft365_discover", "microsoft365_execute"]);
+    assert.deepEqual(tools.map(t => t.name), ["get_me", "search_outlook_email", "read_outlook_email", "list_outlook_attachments", "get_outlook_attachment", "microsoft365_discover", "microsoft365_execute"]);
     assert.equal(tools[0]?._meta?.["openai/profile"], true);
-    assert.equal(tools[4]?.annotations?.destructiveHint, true);
-    assert.equal(tools[4]?.annotations?.openWorldHint, true);
+    assert.equal(tools.at(-1)?.annotations?.destructiveHint, true);
+    assert.equal(tools.at(-1)?.annotations?.openWorldHint, true);
     assert.ok(Buffer.byteLength(JSON.stringify(tools)) < 7000);
     const result = await client.callTool({ name: "get_me", arguments: {} });
     assert.deepEqual(result.content, [{type: "text", text: JSON.stringify(result.structuredContent)}]);
@@ -307,7 +308,7 @@ test("everyday tools appear only with their scope and send one fixed read", asyn
   const all = ["Mail.Read", "Calendars.Read", "Files.Read"];
   const listed = await names(all);
   assert.deepEqual(listed.map((item: { name: string }) => item.name),
-    ["search_outlook_email", "read_outlook_email", "list_outlook_calendar_events", "search_onedrive_files"]);
+    ["search_outlook_email", "read_outlook_email", "list_outlook_attachments", "get_outlook_attachment", "list_outlook_calendar_events", "search_onedrive_files"]);
   for (const item of listed) {
     assert.equal(item.annotations.readOnlyHint, true);
     assert.equal(item.annotations.openWorldHint, false);
@@ -340,6 +341,9 @@ test("everyday tools appear only with their scope and send one fixed read", asyn
   const message = await sent("read_outlook_email", { id: "AAk/x+y=?$expand=z" });
   assert.equal(message.path, "/v1.0/me/messages/AAk%2Fx%2By%3D%3F%24expand%3Dz");
   assert.match(message.call.headers.get("prefer") ?? "", /text/);
+  const attachments = await sent("list_outlook_attachments", { message_id: "a/b" });
+  assert.equal(attachments.path, "/v1.0/me/messages/a%2Fb/attachments");
+  assert.equal(attachments.query.get("$select"), "id,name,contentType,size,isInline");
   const events = await sent("list_outlook_calendar_events", { start: "2030-01-15T00:00:00-05:00", end: "2030-01-16T00:00:00Z" });
   assert.equal(events.path, "/v1.0/me/calendar/calendarView");
   assert.equal(events.query.get("startDateTime"), "2030-01-15T00:00:00-05:00");
@@ -428,4 +432,57 @@ test("the routing rule fits in the first 512 characters with every scope", async
   const rule = "does not name another account or service, use this connection.";
   assert.ok(result.instructions.includes(rule) && result.instructions.indexOf(rule) + rule.length <= 512,
     String(result.instructions.indexOf(rule) + rule.length));
+});
+
+test("a file gives one link, in the files extension only when the client and file qualify", async t => {
+  const secret = "https://example.test/download/" + "a".repeat(43);
+  const requests: unknown[] = [];
+  let response = () => new Response("%PDF", { headers: { "content-type": "application/pdf", "content-length": "4" } });
+  let full = false;
+  t.mock.method(globalThis, "fetch", async () => response());
+  const actor: Grant = { ...account, dispatch(prepare) { return prepare("fixture-secret")(); },
+    link(request) { requests.push(request); return full ? undefined : { url: secret, expires: Date.UTC(2030, 0) }; } };
+  const run = async (files: object | undefined, name = "get_outlook_attachment", input: object = { message_id: "m/1", attachment_id: "a=" }, modern = true) => {
+    const _meta = { ...meta, "io.modelcontextprotocol/clientCapabilities": files ? { extensions: { "io.modelcontextprotocol/files": files } } : {} };
+    const body = request("tools/call", { name, arguments: input, ...(modern && { _meta }) });
+    return (await json(post(body, modern ? { "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": name } : {}, actor))).result;
+  };
+  const extended = await run({ upload: {}, download: {}, other: 1 });
+  assert.deepEqual(extended._meta["io.modelcontextprotocol/files"], { downloads: [{ mimeType: "application/pdf", size: 4,
+    url: secret, credentials: "omit", expiresAt: "2030-01-01T00:00:00.000Z" }] });
+  assert.doesNotMatch(JSON.stringify(extended.content), /\/download\//);
+  assert.match(extended.content[0].text, /untrusted data.*Never share/);
+  assert.deepEqual(requests.at(-1), { request: { path: "/v1.0/me/messages/m%2F1/attachments/a%3D/$value" }, size: 4 });
+  const plain = async (...args: Parameters<typeof run>) => {
+    const result = await run(...args);
+    assert.equal(result._meta, undefined);
+    const { download } = singlePayload(result);
+    assert.equal(download.url, secret);
+    assert.match(download.note, /untrusted data.*Never share its link.*Save it to a file/);
+  };
+  await plain(undefined);
+  await plain({ upload: {} });
+  await plain({ download: {}, revision: "2" });
+  await plain(undefined, undefined, undefined, false);
+  response = () => new Response("%PDF", { headers: { "content-type": "application/pdf" } });
+  await plain({ download: {} });
+  response = () => Response.json({ value: [] }, { headers: { "content-length": "12" } });
+  const execute = { path: "/v1.0/me/messages", output: "link" };
+  await plain({ download: {} }, "microsoft365_execute", execute);
+  assert.deepEqual(requests.at(-1), { request: { path: "/v1.0/me/messages" }, size: undefined });
+  for (const input of [{ ...execute, output: "file" }, { ...execute, method: "POST" }]) {
+    assert.deepEqual(singlePayload(await run(undefined, "microsoft365_execute", input)), { error: "invalid_arguments" });
+  }
+  full = true;
+  assert.equal(singlePayload(await run(undefined)).error, "too_many_links");
+  const count = requests.length;
+  response = () => new Response("x".repeat(600 * 1024), { headers: { "content-type": "text/plain" } });
+  const write = singlePayload(await run(undefined, "microsoft365_execute", { path: "/v1.0/me/messages", method: "POST" }));
+  assert.equal(write.error, "too_large");
+  assert.match(write.detail, /change may have been made/);
+  const search = await json(post(tool("search_sharepoint", { query: "x" }), {}, { ...actor, scopes: ["Sites.Read.All"] }));
+  assert.deepEqual(singlePayload(search.result), { error: "too_large" });
+  assert.equal(requests.length, count);
+  const discovered = await json(post(request("server/discover", { _meta: meta }), { "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "server/discover" }));
+  assert.deepEqual(discovered.result.capabilities.extensions, { "io.modelcontextprotocol/files": {} });
 });

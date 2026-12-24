@@ -79,7 +79,7 @@ sequenceDiagram
     Worker-->>Client: The same status and body, without tokens
 ```
 
-The Worker sends each request once and never retries. It does not interpret the request beyond these checks. Microsoft Graph decides whether the user's scopes and the user's own permissions allow it.
+The Worker sends each request once and never retries. A file or large result returns a [single-use link](clients.md#files-and-large-results) instead, and opening the link repeats that read and streams it. The Worker does not interpret the request beyond these checks. Microsoft Graph decides whether the user's scopes and the user's own permissions allow it.
 
 ## What limits access
 

@@ -39,7 +39,7 @@ The Durable Object table `broker_signals` holds daily totals for each failure re
 
 The table `broker_attempts` holds the last 500 sign-in steps for up to seven days, with the time, path, status and reason. It also lists refused `/mcp` requests. It has no client, account or token data. Read both with `cf durable-objects export`, and delete the exported file afterwards because it also contains the encrypted connection records.
 
-The Worker template has observability off. If you enable logs, keep request paths, bodies, tokens and identifiers out of them. Watch Graph throttling responses, which arrive as status 429 with a `Retry-After` header and are passed to the client unchanged.
+The Worker template has observability off. If you enable logs, keep request paths, including `/download/` links, bodies, tokens and identifiers out of them. Watch Graph throttling responses, which arrive as status 429 with a `Retry-After` header and are passed to the client unchanged. A throttled download link instead answers 502 and is used up, so the client asks for a new one.
 
 ## Cost and capacity
 

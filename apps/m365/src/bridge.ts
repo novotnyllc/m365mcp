@@ -32,6 +32,7 @@ export function bridge(grant: Grant, controller: AbortController, deadline: numb
         const response = await graphRequest(grant, decode(value, 4096), signal, { readOnly: true });
         active--;
         recheck();
+        if (response.download) throw Error();
         const json = JSON.stringify(response);
         bytes += Buffer.byteLength(json);
         if (bytes > 131072) throw Error();
