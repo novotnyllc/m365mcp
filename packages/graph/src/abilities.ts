@@ -44,7 +44,7 @@ for (const [service, names] of Object.entries({
   tasks: "todo planner tasks taskfolders taskgroups",
   contacts: "contacts contactfolders distributionlists",
   notes: "onenote notes",
-  people: "people sponsors sponsorof manager directreports transitivereports memberof transitivememberof members transitivemembers owners ownedobjects createdobjects checkmembergroups checkmemberobjects getmembergroups getmemberobjects",
+  people: "people createdbyuser lastmodifiedbyuser sponsors sponsorof manager directreports transitivereports memberof transitivememberof members transitivemembers owners ownedobjects createdobjects checkmembergroups checkmemberobjects getmembergroups getmemberobjects",
 })) for (const name of names.split(" ")) roots[name] = service;
 
 // Names inside a service that lead to another one. Elsewhere the same words are part of the service itself.
@@ -110,7 +110,7 @@ export function needs({ method = "GET", body }: Pick<GraphRequest, "method" | "b
   // Selecting or expanding a property can return another service's data with it.
   if ([...url.searchParams].some(([key, value]) => /^\$?expand$/i.test(key) && /(?:^|,)\s*\*/.test(value))) return undefined;
   const included = [...url.searchParams].filter(([key]) => /^\$?(?:expand|select)$/i.test(key))
-    .flatMap(([key, value]) => /select/i.test(key) && !/^(?:self|people)$/.test(service!) ? [] : value.toLowerCase().match(/[a-z]\w*/g) ?? []);
+    .flatMap(([key, value]) => /select/i.test(key) && !/^(?:self|people)$/.test(service!) && !rest.some(name => others.test(name)) ? [] : value.toLowerCase().match(/[a-z]\w*/g) ?? []);
   const linked = [...rest.slice(1), ...included];
   const crossing = linked.some(name => others.test(name)) ? /./ : crossings[service];
   const found = linked.filter(name => crossing?.test(name) && Object.hasOwn(roots, name))

@@ -22,7 +22,7 @@ Everything starts off. The checkbox beside a service turns all of it on or off. 
 | **OneNote and sticky notes** | Yes | Edit, delete and share |
 | **People in your organization** | Yes | |
 
-Every choice includes reading that service. **Read only** ticks every Read box and nothing else. The page shows only what your organization offers, in English, Spanish or Japanese. Technical details lists the client's own name, the address your browser returns to and the exact Microsoft permissions.
+Every choice includes reading that service. **Read only** ticks every Read box and nothing else. The page shows only what your organization offers, in English, Spanish or Japanese. Technical details lists the client's own name, the address your browser returns to and the Microsoft permissions behind each choice.
 
 ```mermaid
 flowchart TD

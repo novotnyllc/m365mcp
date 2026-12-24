@@ -94,7 +94,7 @@ Graph errors come back as results. A request without the needed scope looks like
 
 An error with a `detail` that says a change may have been made means Graph accepted the request but its response could not be returned. Do not send it again.
 
-A request that needs something the user left off returns `turned_off` and names it. Tell the user what is missing and let them decide whether to connect again.
+A request that needs something the user left off returns `turned_off` and names it. For an address the connector does not recognize, it says so without naming a choice, and only a connection with everything turned on can send it. Tell the user what is missing and let them decide whether to connect again.
 
 ```json
 {"error": "turned_off", "detail": "The user left this off: Mail: Send as you. Only the user can turn more on, by connecting again."}
@@ -128,7 +128,7 @@ Clients that declare `download` in the draft [MCP files extension](https://githu
 - A request is at most 256 KiB and a response at most 512 KiB. Larger `GET` results return a [download](#files-and-large-results).
 - Each request has 15 seconds. A download has 15 seconds to start and no limit once it is running.
 - The connector sends each request once and never retries. After a timeout on a write, the change may or may not have happened. Read the resource before sending it again.
-- Creating, changing or deleting a Graph subscription returns `subscriptions_blocked`.
+- Creating, changing or deleting a Graph subscription returns `subscriptions_blocked`, or `read_only` when the client restricts the call to reads.
 - For the next page, pass the entire `@odata.nextLink` URL unchanged as `path` and omit `query`.
 
 ## Confirm before writing
