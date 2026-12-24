@@ -2,7 +2,7 @@ import { boundedText, parseUniqueJSON } from './body.ts';
 import { messages } from './messages.ts';
 import { Browser } from './browser.ts';
 import { browserSecurity, screen, wantsHTML } from './screen.ts';
-import { binding, checkDocument, checkPath, Denied, form, metadata, parameters, registration, required, requireValid } from './clients.ts';
+import { binding, checkDocument, checkPath, Denied, endpoints, form, isResource, metadata, parameters, registration, required, requireValid } from './clients.ts';
 import { Authority, type BrokerOptions } from './grants.ts';
 import type { Reason } from './signals.ts';
 import type { BrokerEnv } from './state.ts';
@@ -12,12 +12,11 @@ export type { BrokerOptions, Grant, Scope } from './grants.ts';
 export type { BrokerEnv, Policy, Tenant } from './state.ts';
 
 const resourceMetadata = '/.well-known/oauth-protected-resource';
-const discovery = resourceMetadata + '/mcp';
 const forwarded = new Set(['content-type', 'accept', 'origin', 'mcp-protocol-version', 'mcp-method', 'mcp-name']);
 
 // These endpoints use bearers or public client data and never cookies, so browser clients may call them from any origin.
-const crossOrigin = new Set([resourceMetadata, discovery, '/.well-known/oauth-authorization-server', checkPath,
-  '/register', '/token', '/revoke', '/mcp']);
+const crossOrigin = new Set([resourceMetadata, ...endpoints, ...endpoints.map(path => resourceMetadata + path), '/.well-known/oauth-authorization-server', checkPath,
+  '/register', '/token', '/revoke']);
 
 function allowOrigin(response: Response) {
   response.headers.set('Access-Control-Allow-Origin', '*');
@@ -55,10 +54,10 @@ function adminReturn(request: Request, params: URLSearchParams, { name, subtitle
 
 type Outcome = { reason?: Reason };
 
-function challenge(issuer: string) {
+function challenge(issuer: string, endpoint: string) {
   return new Response(null, {
     status: 401,
-    headers: { 'WWW-Authenticate': `Bearer resource_metadata="${issuer + discovery}", scope="mcp"` },
+    headers: { 'WWW-Authenticate': `Bearer resource_metadata="${issuer + resourceMetadata + endpoint}", scope="mcp"` },
   });
 }
 
@@ -72,11 +71,9 @@ function failure(error: unknown, path: string) {
 
 export class Broker {
   readonly #authority: Authority;
-  readonly #resource: string;
 
   constructor(storage: DurableObjectStorage, env: BrokerEnv, options: BrokerOptions) {
     this.#authority = new Authority(storage, env, options);
-    this.#resource = env.ISSUER + '/mcp';
   }
 
   async alarm() {
@@ -97,7 +94,7 @@ export class Broker {
     }
     if (revoking) {
       parameters(params, ['token', 'token_type_hint', 'client_id', 'resource']);
-      requireValid(!params.has('resource') || params.get('resource') === this.#resource);
+      requireValid(!params.has('resource') || isResource(params.get('resource'), this.#authority.issuer));
       this.#authority.revoke(clientId, required(params, 'token'));
       return new Response(null);
     }
@@ -133,7 +130,7 @@ export class Broker {
     }, { status: 201 });
   }
 
-  async #mcp(request: Request, browser: Browser, outcome: Outcome) {
+  async #mcp(request: Request, browser: Browser, outcome: Outcome, endpoint: string) {
     const { issuer, options } = this.#authority;
     const credential = /^Bearer ([\w-]{43})$/i.exec(request.headers.get('Authorization') ?? '')?.[1];
     try {
@@ -148,7 +145,7 @@ export class Broker {
       return await options.handle(new Request(request, { headers }), grant);
     } catch (error) {
       if (error instanceof Denied) outcome.reason = error.reason;
-      if (!browser.release && error instanceof Denied) return challenge(issuer);
+      if (!browser.release && error instanceof Denied) return challenge(issuer, endpoint);
       // Handler failures still pass through alarm scheduling and the final grant check.
       return failure(error, '/mcp');
     }
@@ -160,7 +157,7 @@ export class Broker {
       const outcome: Outcome = {};
       const response = await this.#route(request, outcome);
       // Administrator returns are static instructions and never touch storage.
-      if (path !== '/oauth/callback' || !searchParams.has('admin_consent')) this.#authority.signals.attempt(path, response.status, outcome.reason);
+      if (path !== '/oauth/callback' || !searchParams.has('admin_consent')) this.#authority.signals.attempt(endpoints.includes(path) ? '/mcp' : path, response.status, outcome.reason);
       return crossOrigin.has(path) ? allowOrigin(response) : response;
     }
     return allowOrigin(protect(new Response(null, { status: 204, headers: {
@@ -171,7 +168,8 @@ export class Broker {
   async #route(request: Request, outcome: Outcome) {
     const { issuer, vault, options, signals } = this.#authority;
     const url = new URL(request.url);
-    const path = url.pathname;
+    const endpoint = endpoints.find(path => [path, resourceMetadata + path].includes(url.pathname)) ?? '/mcp';
+    const path = url.pathname === endpoint ? '/mcp' : url.pathname === resourceMetadata + endpoint ? resourceMetadata : url.pathname;
     let browser: Browser | undefined;
     try {
       requireValid(url.origin === issuer && !url.username && !url.password && !url.hash && request.url.length <= 16384, 'client_request');
@@ -183,10 +181,9 @@ export class Broker {
           requireValid(request.method === 'GET' && request.url === issuer + checkPath);
           return protect(Response.json(checkDocument(issuer)));
         case resourceMetadata:
-        case discovery:
           requireValid(request.method === 'GET');
           return protect(Response.json({
-            resource: this.#resource, authorization_servers: [issuer],
+            resource: issuer + endpoint, authorization_servers: [issuer],
             bearer_methods_supported: ['header'], scopes_supported: ['mcp'],
           }));
         case '/.well-known/oauth-authorization-server':
@@ -210,7 +207,7 @@ export class Broker {
           response = await this.#token(request, path === '/revoke', browser, outcome);
           break;
         case '/mcp':
-          response = await this.#mcp(request, browser, outcome);
+          response = await this.#mcp(request, browser, outcome, endpoint);
           break;
         default:
           return protect(new Response(null, { status: 404 }));
@@ -223,7 +220,7 @@ export class Broker {
         if (!(error instanceof Denied) || path !== '/mcp') throw error;
         outcome.reason = error.reason;
         await signals.flush();
-        return protect(challenge(issuer));
+        return protect(challenge(issuer, endpoint));
       }
       return protect(response, browser.expiredCallbackCookie);
     } catch (error) {
