@@ -30,9 +30,103 @@ test("no known route is ever filed under a service whose permissions do not cove
     assert.ok(found.some(ability => covering.includes(service(ability))), method + " " + path + " " + found);
     if (method !== "GET" && !/getMailTips|getSchedule|findMeeting|getPresences|MemberGroups|MemberObjects|translateExchangeIds|getByIds/i.test(path)) {
       assert.ok(found.some(ability => !ability.endsWith(".read")), method + " " + path);
+      // Every choice includes reading its service, and editing sites includes the person's own files.
+      const held = found.flatMap(ability => [ability, service(ability) + ".read" as Ability, ...ability === "files.sites" ? ["files.edit" as const] : []]);
+      assert.ok(held.some(ability => abilityScopes[ability].some(scope => scopes.includes(scope))), method + " " + path + " " + found);
     }
   }
   assert.ok(known > 1650);
+});
+
+test("each mail action needs the switches for what it does, and an unlisted one is refused", () => {
+  const cases: [string, string[] | undefined][] = [
+    ...["me/sendMail", ...["send", "reply", "replyAll", "forward"].map(action => "me/messages/id/" + action)].map(path => [path, ["mail.send"]] as [string, string[]]),
+    ...["me/mailFolders/inbox/updateAllMessagesReadState", "me/mailFolders/inbox/microsoft.graph.updateAllMessagesReadState", "me/mailFolders/inbox/move",
+      ...["reportMessage", "markAsJunk", "move", "copy", "permanentDelete", "createReply", "createReplyAll", "createForward", "attachments/createUploadSession"]
+        .map(action => "me/messages/id/" + action)].map(path => [path, ["mail.edit"]] as [string, string[]]),
+    ["me/messages/id/unsubscribe", ["mail.send", "mail.edit"]], ["me/inferenceClassification/overrides", ["mail.settings", "mail.edit"]],
+    ["me/messages/id/newAction", undefined], ["me/messages/id/calendarSharingMessage/accept", undefined], ["me/mailFolders/inbox/userConfigurations", undefined],
+  ];
+  for (const [path, expected] of cases) for (const route of [path, path.replace(/^me/, "users/sam@a.example")]) {
+    assert.deepEqual(needs({ method: "POST", body: {} }, at("/" + route)), expected, route);
+  }
+});
+
+test("a change with an encoded slash is refused, except in quoted text and file paths", () => {
+  for (const [method, path, expected] of [
+    ["POST", "/me/messages/id/send%2Fattachments", undefined], ["POST", "/me/messages/id/send%2fattachments", undefined], ["POST", "/me/messages/id/send%5Cattachments", undefined],
+    ["PATCH", "/me/messages/a%2Fb", undefined], ["DELETE", "/me/drive/items/i%2Fchildren", undefined], ["POST", "/chats/c%2Fmessages", undefined], ["POST", "/me/events/id/send%252Fforward", undefined],
+    ["GET", "/me/messages/a%2Fb/attachments", ["mail.read"]], ["PATCH", "/me/messages('a%2Fb')", ["mail.edit"]],
+    ["PUT", "/me/drive/root:/a%2Fb.txt:/content", ["files.edit"]], ["PUT", "/me/drive/root:%2Fa%2Fb.txt:/content", ["files.edit"]],
+    ["PATCH", "/me/drive/items/i/workbook/worksheets/s/range(address='A%2FB')", ["files.edit"]],
+    ["POST", "/me/todo/lists(%2F..%2F..%2FsendMail)", undefined], ["POST", "/me/drive/items/I/children(%2F..%2F..%2F..%2F..%2FsendMail)", undefined], ["POST", "/me/messages/x/attachments(%2Fsend)", undefined],
+    ["POST", "/me/todo/lists(%2FsendMail)", undefined],
+  ] as const) assert.deepEqual(needs({ method }, at(path)), expected, method + " " + path);
+});
+
+test("a dot segment is refused wherever its slashes are encoded, except in search text", () => {
+  for (const [method, path] of [
+    ["GET", "/me/drive/root:/a%2F..%2F..%2F..%2Fmessages"], ["POST", "/me/drive/root:/x%2F..%2F..%2F..%2F..%2Fme%2FsendMail"], ["PATCH", "/me/messages('x%2F..%2F..%2FmailboxSettings')"],
+    ["GET", "/me/messages('x%2F..%2F..%2Fdrive')"], ["GET", "/me/drive/root:/a%2F.%2Fb"], ["PUT", "/me/drive/root:/a%252F%252E%252E%252Fb:/content"], ["GET", "/me/drive/root:/a%2F.."],
+    ["POST", "/me/drive/root:/x%5C..%5C..%5C..%5C..%5Cme%5CsendMail"], ["PATCH", "/me/messages('x%5C..%5C..%5CmailboxSettings')"], ["GET", "/me/drive/root:/a%5C..%5C..%5C..%5Cmessages"],
+    ["PATCH", "/me/messages/search(q='x%2F..%2F..%2FmailboxSettings')"], ["GET", "/me/messages/search(q='x%2F..%2F..%2Fdrive')"], ["POST", "/me/drive/root/search(q='x%2F..%2Fy')"],
+  ] as const) assert.equal(needs({ method }, at(path)), undefined, method + " " + path);
+  for (const [path, expected] of [
+    ["/me/drive/root:/.config%2F..notes%2Fa...txt:/content", ["files.read"]], ["/me/drive/root:/100%25.txt", ["files.read"]], ["/me/drive/root/search(q='a%2F..%2Fb')", ["files.read"]],
+    ["/me/drive/root:/a%5Cb.txt:/content", ["files.read"]],
+  ] as const) assert.deepEqual(needs({}, at(path)), expected, path);
+});
+
+test("every settings change needs the settings switch, and the same names elsewhere also need edit", () => {
+  for (const name of ["mailboxSettings", "messageRules", "masterCategories", "inferenceClassification"]) {
+    for (const path of ["/me/messages/id/extensions/", "/me/mailFolders/inbox/messages/id/extensions/", "/me/messages/id/attachments/", "/me/mailFolders/"]) {
+      if (path + name === "/me/mailFolders/messageRules") continue;
+      assert.deepEqual(needs({ method: "PATCH", body: {} }, at(path + name)), ["mail.settings", "mail.edit"], path + name);
+    }
+  }
+  for (const path of ["/me/mailboxSettings", "/users/u/mailboxSettings", "/me/outlook/masterCategories/c", "/me/mailFolders/inbox/messageRules/r", "/me/mailFolders('inbox')/messageRules/r",
+    "/me/mailFolders/a/childFolders/b/messageRules/r", "/me/mailFolders/a/microsoft.graph.mailSearchFolder/messageRules/r"]) {
+    assert.deepEqual(needs({ method: "PATCH", body: {} }, at(path)), ["mail.settings"], path);
+  }
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"] as const) for (const owner of ["/me", "/users/U"]) for (const cast of ["", "microsoft.graph."]) {
+    const same = (path: string, expected: string[]) => assert.deepEqual(needs({ method, body: {} }, at(owner + path)), expected, method + " " + owner + path);
+    for (const key of ["(id='inbox')", "('inbox')", "(inbox)", "()", "/inbox", "/inbox/childFolders(id='b')"]) for (const rule of ["", "/R", "('R')", "(id='R')"]) {
+      same("/" + cast + "mailFolders" + key + "/" + cast + "messageRules" + rule, ["mail.settings"]);
+    }
+    for (const key of ["", "()", "('c')", "(id='c')", "/c"]) {
+      same("/" + cast + "mailboxSettings" + key, ["mail.settings"]);
+      same("/outlook/" + cast + "masterCategories" + key, ["mail.settings"]);
+      same("/" + cast + "inferenceClassification" + key + "/overrides/o", ["mail.settings", "mail.edit"]);
+    }
+    for (const path of ["messages/messageRules", "inbox/microsoft.graph.microsoft.graph.messageRules"]) same("/mailFolders/" + path + "/R", ["mail.settings", "mail.edit"]);
+  }
+  assert.deepEqual(needs({ method: "POST" }, at("/me/messages/AAmessagerulesAA/send")), ["mail.settings", "mail.edit", "mail.send"]);
+  assert.deepEqual(needs({ method: "PATCH" }, at("/me/messages/AAmessagerulesAA/microsoft.graph.eventMessage")), ["mail.settings", "calendar.edit", "mail.edit"]);
+});
+
+test("a segment with an outer space is refused, and names with inner spaces work", () => {
+  for (const path of ["/me/mailFolders/inbox/messageRules%20/R", "/me/drive/items/I/createdByUser%20/mailboxSettings", "/me/drive/items/I/%20createdByUser/mailboxSettings", "/me/drive/items/I/createdByUser%09/mailboxSettings"]) {
+    for (const method of ["GET", "PATCH"] as const) assert.equal(needs({ method }, at(path)), undefined, method + " " + path);
+  }
+  for (const path of ["/me/drive/items/i/workbook/worksheets/Cash%20Flow/usedRange", "/me/drive/root/children/my%20file.txt/content", "/sites/s/lists/My%20List/items", "/me/drive/root:/my%20file%20.txt:/content"]) {
+    assert.deepEqual(needs({}, at(path)), ["files.read"], path);
+  }
+  assert.deepEqual(needs({ method: "PATCH" }, at("/me/messages('%20a b%20')")), ["mail.edit"]);
+});
+
+test("a wildcard, an alias or options in the body are refused, and quoted text is not a wildcard", () => {
+  for (const value of ["Namespace.*", "attachments.*", "a:*", "a|*", "\u200b*", "a,\u200b@p", "a\n*", "%2A", "a('x')*", "a($filter=b eq 'x' or *)"]) {
+    assert.equal(needs({}, at("/me/messages?$expand=" + encodeURIComponent(value))), undefined, value);
+    assert.equal(needs({}, at("/me?$select=" + encodeURIComponent(value))), undefined, value);
+  }
+  for (const filter of ["contentType eq '*/*'", "name eq 'a,@b'", "name eq 'it''s 100%*'"]) {
+    assert.deepEqual(needs({}, at("/me/messages/id?$expand=" + encodeURIComponent("attachments($filter=" + filter + ")"))), ["mail.read"], filter);
+  }
+  for (const path of ["/me/events", "/me/chats", "/me/drive/root/children", "/me/messages", "/me", "/users"]) {
+    for (const query of ["/$query", "/$query%20", "/%20$query", "/%09$query"]) {
+      assert.equal(needs({ method: "POST", body: "$expand=messages" }, at(path + query)), undefined, path + query);
+    }
+  }
 });
 
 test("requests need the switch for every service they touch", () => {
@@ -44,12 +138,18 @@ test("requests need the switch for every service they touch", () => {
     ["POST", "/me/messages/id/createReply", {}, ["mail.edit"]], ["POST", "/me/messages/id/reply", {}, ["mail.send"]],
     ["POST", "/me/mailFolders/inbox/messageRules", {}, ["mail.settings"]],
     ["GET", "/me/messages/id/microsoft.graph.eventMessage/event", undefined, ["mail.read", "calendar.read"]],
-    ...["microsoft.graph.send", "Microsoft.Graph.Reply", "microsoft.graph.eventMessage/forward", "newAction"].map(action =>
+    ...["microsoft.graph.send", "Microsoft.Graph.Reply", "microsoft.graph.eventMessage/forward"].map(action =>
       ["POST", "/me/messages/id/" + action, {}, action.includes("event") ? ["mail.send", "calendar.edit"] : ["mail.send"]] as [string, string, unknown, string[]]),
     ["DELETE", "/me/messages/id/microsoft.graph.eventMessage", undefined, ["mail.edit", "calendar.edit"]],
     ["GET", "/users('o''brien@a.example')/messages", undefined, ["mail.read"]], ["GET", "/users(id='x')/messages", undefined, undefined],
     ["GET", "/groups(id='x')/conversations", undefined, undefined], ["GET", "/me/contacts%2f..%2fmessages", undefined, undefined], ["GET", "/me:/messages", undefined, undefined],
     ["GET", "/me/%256Dessages", undefined, undefined], ["GET", "/me?$expand=*", undefined, undefined],
+    ["GET", "/me?$expand=manager($expand=*)", undefined, undefined], ["GET", "/me?$expand=manager($levels=1;$select=id,*)", undefined, undefined],
+    ["GET", "/me?$select=*", undefined, undefined], ["GET", "/me?$select=@p&@p=mailboxSettings", undefined, undefined], ["GET", "/me?$expand=@p&@p=messages", undefined, undefined],
+    ["GET", "/me/drive/items/i?$expand=createdByUser($select=*)", undefined, undefined], ["GET", "/me/drive/items/i/createdByUser?$select=*", undefined, undefined],
+    ["GET", "/me/messages?$select=*", undefined, ["mail.read"]], ["GET", "/me/drive/root/children?$expand=thumbnails($select=large)", undefined, ["files.read"]],
+    ["DELETE", "/teams/t/owners/u/messages/m", undefined, ["teams.send", "people.read", "mail.edit", "mail.send", "mail.settings"]],
+    ["DELETE", "/me/drive/items/i/retentionLabel", undefined, ["files.sites"]], ["POST", "/me/drive/root:/x.docx:/assignSensitivityLabel", {}, ["files.sites"]],
     ["GET", "/teams/t/group/conversations", undefined, ["teams.read", "mail.read"]], ["GET", "/me/manager/outlook/masterCategories", undefined, ["people.read", "mail.read"]],
     ["GET", "/me/drive/items/i?$expand=createdByUser($select=mailboxSettings)", undefined, ["files.read", "people.read", "mail.read"]],
     ["GET", "/me/drive/items/i/createdByUser?$select=mailboxSettings", undefined, ["files.read", "people.read", "mail.read"]], ["GET", "/me/drive/items/i?$select=id,createdByUser", undefined, ["files.read"]],

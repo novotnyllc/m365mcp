@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { opaque } from '../src/clients.ts';
-import { Keyring } from '../src/state.ts';
+import { Keyring, Vault } from '../src/state.ts';
 import { apps, fixture, issuer, location, oid, other, tid } from './flow.mjs';
 
 const day = 86_400_000;
@@ -410,6 +410,29 @@ test('SF5 form schema upgrade keeps live scope grants and clears pending sign-in
   assert.equal(f.db.sql.exec('SELECT 1 FROM broker_tokens WHERE lineage=?', lineage).length, 0);
   assert.deepEqual((await (await f.call(live.access_token)).json()).scopes, ['Mail.Read']);
   assert.equal((await f.refresh(live.refresh_token)).status, 200);
+});
+
+test('Connections stored under the earlier marker keep their tokens and choices, and the new marker is not the earlier one', async t => {
+  const f = fixture(t);
+  const pairs = [await f.connect(), await f.connect('send')];
+  const [chosen, whole] = await Promise.all(pairs.map(async pair => (await f.call(pair.access_token)).json()));
+  // The oldest of these records have no choices.
+  delete whole.selected;
+  const policy = 'levels-v1:' + opaque();
+  const vault = new Vault(f.db, f.env, f.options.audience);
+  for (const { lineage, selected } of [chosen, whole]) {
+    const family = { ...vault.read('family', lineage), policy, selected };
+    vault.put('family', lineage, family, family);
+  }
+  f.db.sql.exec('UPDATE broker_policy SET version=?', policy);
+  f.restart();
+  for (const [i, state] of [chosen, whole].entries()) {
+    assert.deepEqual(await (await f.call(pairs[i].access_token)).json(), state);
+    const renewed = await (await f.refresh(pairs[i].refresh_token)).json();
+    assert.deepEqual((await (await f.call(renewed.access_token)).json()).selected, state.selected);
+  }
+  // Builds before this one keep records only when the stored version starts with this marker.
+  assert.ok(!f.db.sql.exec('SELECT version FROM broker_policy').one().version.startsWith('levels-v1:'));
 });
 
 test('Each level signs in, redeems and renews with its own application, at the same time and in isolation', async t => {

@@ -1,6 +1,7 @@
 import { parseUniqueJSON } from './body.ts';
 import { Buffer } from 'node:buffer';
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { isIPv4 } from 'node:net';
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
 import { digest, opaque, published, Denied, requireValid, type Client } from './clients.ts';
 import type { Signals } from './signals.ts';
 import type { Identity } from './entra.ts';
@@ -16,8 +17,12 @@ export type BrokerEnv = {
 };
 
 export type Tenant = { label?: string; invited: string[]; scopes: string[] };
+// Builds that write the earlier marker can ignore what a person turned on, so they must not accept these records.
+export const recordFormat = 'levels-v2:';
 // Stored connections in any other format end once, at upgrade.
-export const recordFormat = 'levels-v1:';
+const readable = ['levels-v1:', recordFormat];
+// Unfinished public sign-ins from one source. Leaves room for retries and for several people behind one address.
+const sourceLimit = 16;
 
 export type Policy = { version: string; tenants: Record<string, Tenant> };
 
@@ -51,6 +56,16 @@ export function policy(env: BrokerEnv): Policy {
 
 export function subject(identity: Pick<Identity, 'tid' | 'oid'>) {
   return digest(JSON.stringify([identity.tid, identity.oid]));
+}
+
+// One subscriber can hold a whole /48, so IPv6 counts by that prefix. Anything that is not an address shares one bucket.
+function network(address: string) {
+  if (isIPv4(address)) return address;
+  const url = /^[\da-f:.]+$/i.test(address) ? URL.parse(`http://[${address}]`) : null;
+  if (!url) return 'invalid';
+  const [head = [], tail] = url.hostname.slice(1, -1).split('::').map(part => part.split(':').filter(Boolean));
+  const zeros = tail ? Array<string>(8 - head.length - tail.length).fill('0') : [];
+  return [...head, ...zeros, ...tail ?? []].slice(0, 3).join(':');
 }
 
 export type RecordBinding = {
@@ -88,6 +103,11 @@ export class Keyring {
   }
 
   get active() { return this.#ring.active; }
+
+  // Keyed, because a plain digest of an IPv4 address can be reversed by trying them all.
+  mac(value: string) {
+    return createHmac('sha256', this.#key(this.active)).update(value).digest('base64url');
+  }
 
   seal(aad: readonly unknown[], value: unknown) {
     const kid = this.active;
@@ -136,8 +156,8 @@ export class Vault {
     return 'dcr.' + Buffer.from(this.#keys.seal(['registration'], value)).toString('base64url');
   }
 
-  async client(id: string, issuer: string): Promise<Client> {
-    if (!id.startsWith('dcr.')) return published(id, issuer);
+  async client(id: string, issuer: string, source: string): Promise<Client> {
+    if (!id.startsWith('dcr.')) return published(id, issuer, source);
     try {
       return this.#keys.open<Client>(['registration'], Buffer.from(id.slice(4), 'base64url').toString());
     } catch {
@@ -182,13 +202,20 @@ export class Vault {
     });
   }
 
-  admit(publicStart = false) {
-    // Bound the number of unfinished public sign-ins. Reserve 64 active
-    // records for invited users completing sign-in.
-    const { count, starts } = this.sql.exec<{ count: number; starts: number }>(`
-      SELECT count(*) AS count, count(CASE WHEN kind='browser' AND subject='' THEN 1 END) AS starts
-      FROM broker_records WHERE kind IN ('browser','code') AND expires>?`, Date.now()).one();
-    this.signals.check(count < 256 && (!publicStart || starts < 192), 'admission');
+  // Stands in for a person until a sign-in identifies one. Empty without the header, where only the total limit applies.
+  source(address: string | null) {
+    return address === null ? '' : 'source:' + this.#keys.mac(network(address));
+  }
+
+  admit(source?: string) {
+    // Bound the number of unfinished public sign-ins, in total and from one source.
+    // Reserve 64 active records for invited users completing sign-in.
+    // shortcut: many sources together can still fill the total, add an edge rate limit on /authorize when that happens
+    const { count, starts, own } = this.sql.exec<{ count: number; starts: number; own: number }>(`
+      SELECT count(*) AS count, count(CASE WHEN kind='browser' AND (subject='' OR subject LIKE 'source:%') THEN 1 END) AS starts,
+      count(CASE WHEN subject=? THEN 1 END) AS own
+      FROM broker_records WHERE kind IN ('browser','code') AND expires>?`, source ?? '', Date.now()).one();
+    this.signals.check(count < 256 && (source === undefined || (starts < 192 && (!source || own < sourceLimit))), 'admission');
   }
 
   checkPolicy(version: string) {
@@ -207,7 +234,7 @@ export class Vault {
       this.cleanup();
       this.sql.exec('CREATE TABLE IF NOT EXISTS broker_policy(id INTEGER PRIMARY KEY, version TEXT)');
       const prior = this.sql.exec<{ version: string }>('SELECT version FROM broker_policy WHERE id=1').toArray()[0];
-      if (!prior?.version.startsWith(recordFormat)) {
+      if (!readable.some(format => prior?.version.startsWith(format))) {
         // Records in another credential format cannot be used here. Keep only unlinked replay evidence.
         this.sql.exec("DELETE FROM broker_tokens WHERE kind NOT IN ('spent','redeemed')");
         this.sql.exec("UPDATE broker_tokens SET lineage=''");

@@ -53,10 +53,13 @@ const crossings: Record<string, RegExp> = {
   teams: /^(?:filesfolder|drive|drives|onenote|planner|sites|calendar|events|onlinemeetings)$/, people: /./, self: /./,
 };
 // What a change needs when it also reaches into another service.
-const strongest: Record<string, Ability> = {
-  mail: "mail.send", calendar: "calendar.edit", files: "files.sites", teams: "teams.send", meetings: "meetings.read",
-  tasks: "tasks.edit", contacts: "contacts.edit", notes: "notes.edit", people: "people.read",
+const strongest: Record<string, Ability[]> = {
+  mail: ["mail.edit", "mail.send", "mail.settings"], calendar: ["calendar.edit"], files: ["files.sites"], teams: ["teams.send"], meetings: ["meetings.read"],
+  tasks: ["tasks.edit"], contacts: ["contacts.edit"], notes: ["notes.edit"], people: ["people.read"],
 };
+// Every mail action has to be listed. An unlisted one is not recognized.
+const mailEdits = /^(?:messages|mailfolders|childfolders|attachments|extensions|move|copy|createreply|createreplyall|createforward|createuploadsession|permanentdelete|markasjunk|markasnotjunk|reportmessage|updateallmessagesreadstate)$/;
+const mailSends = /^(?:sendmail|send|reply|replyall|forward|unsubscribe|threads|conversations)$/;
 const searches: Record<string, Ability> = {
   message: "mail.read", event: "calendar.read", driveitem: "files.read", listitem: "files.read", list: "files.read",
   site: "files.read", drive: "files.read", chatmessage: "teams.read", person: "people.read",
@@ -73,14 +76,19 @@ function fields(value: unknown, name: string): unknown[] {
 // The abilities a request needs, or undefined when its address is not recognized.
 export function needs({ method = "GET", body }: Pick<GraphRequest, "method" | "body">, url: URL, prefer = ""): Ability[] | undefined {
   // File names between ":/" and ":" are not part of the route. A quoted key is the same as an ID segment, and other arguments name no service.
-  const route = decodeURIComponent(url.pathname).toLowerCase().replace(/^([^:]*\/search)\(q='(?:[^']|'')*'\)/, "$1")
-    .replace(/(\/(?:drives?|sites|shares|filesfolder)\b.*?):\/[^:]*(?::|$)/g, "$1")
+  // Outside those, an encoded slash could hide which action a change calls, so it stays marked. A read can carry one in an ID.
+  const read = method === "GET";
+  const decoded = decodeURIComponent(read ? url.pathname : url.pathname.replace(/%2f/gi, "\n")).toLowerCase();
+  const address = read ? decoded.replace(/^([^:]*\/drive(?:s|item)?\/(?:[^:]*\/)?search)\(q='(?:[^']|'')*'\)/, "$1") : decoded;
+  // A dot segment could lead out of a file path or a quoted key, however often its slashes are encoded. Only the text of a file search may hold one.
+  if (/(?:[/\n\\]|%(?:25)*(?:2f|5c))(?:\.|%(?:25)*2e){1,2}(?=[/\n\\]|%(?:25)*(?:2f|5c)|$)/.test(address)) return undefined;
+  const route = address.replace(/(\/(?:drives?|sites|shares|filesfolder)\b.*?):[/\n][^:]*(?::|$)/g, "$1")
     .replace(/\('(?:[^']|'')*'\)/g, "/id");
   // Anything Graph could read differently is not recognized. That includes a named key, which would shift the segments after it.
-  if (/(?:^|\/)\.\.?(?:\/|$)|[%;\\]|:(?:\/|$)|\/(?:users|groups)\(/.test(route)) return undefined;
+  if (/(?:^|\/)\.\.?(?:\/|$)|[%;\\]|:(?:\/|$)|\/(?:users|groups)\(/.test(route) || route.replace(/'(?:[^']|'')*'/g, "").includes("\n")) return undefined;
   const names = route.replace(/\((?:[^()']|'(?:[^']|'')*')*\)/g, "").split("/").filter(Boolean).slice(1).map(name => name.replace(/^microsoft\.graph\./, ""));
-  if (names.some(name => /[()]/.test(name))) return undefined;
-  const read = method === "GET";
+  // The options of a $query are in its body, which is not read here. Outer spaces could be trimmed, inner ones belong to a name.
+  if (names.some(name => /[()\n]|^\s|\s$|\$query/.test(name))) return undefined;
   if (names[0] === "search") {
     const types = fields(body, "requests").flat().flatMap(item => {
       const found = fields(item, "entitytypes").flat();
@@ -107,14 +115,15 @@ export function needs({ method = "GET", body }: Pick<GraphRequest, "method" | "b
   else service = Object.hasOwn(roots, rest[0]!) ? roots[rest[0]!] : undefined;
   if (!service) return undefined;
 
-  // Selecting or expanding a property can return another service's data with it.
-  if ([...url.searchParams].some(([key, value]) => /^\$?expand$/i.test(key) && /(?:^|,)\s*\*/.test(value))) return undefined;
-  const included = [...url.searchParams].filter(([key]) => /^\$?(?:expand|select)$/i.test(key))
-    .flatMap(([key, value]) => /select/i.test(key) && !/^(?:self|people)$/.test(service!) && !rest.some(name => others.test(name)) ? [] : value.toLowerCase().match(/[a-z]\w*/g) ?? []);
+  // Selecting or expanding a property can return another service's data with it. A wildcard or an alias does not say which.
+  const properties = [...url.searchParams].filter(([key]) => /^\$?expand$/i.test(key) ||
+    (/^\$?select$/i.test(key) && (/^(?:self|people)$/.test(service!) || rest.some(name => others.test(name))))).map(([, value]) => value.toLowerCase());
+  if (properties.some(value => /[*@%]/.test(value.replace(/'(?:[^']|'')*'/g, "")))) return undefined;
+  const included = properties.flatMap(value => value.match(/[a-z]\w*/g) ?? []);
   const linked = [...rest.slice(1), ...included];
   const crossing = linked.some(name => others.test(name)) ? /./ : crossings[service];
   const found = linked.filter(name => crossing?.test(name) && Object.hasOwn(roots, name))
-    .map(name => roots[name]!).filter(other => other !== service).map(other => read ? other + ".read" as Ability : strongest[other]!);
+    .map(name => roots[name]!).filter(other => other !== service).flatMap(other => read ? other + ".read" as Ability : strongest[other]!);
   if (service === "self") return read ? found : undefined;
 
   const last = names.at(-1)!;
@@ -124,15 +133,22 @@ export function needs({ method = "GET", body }: Pick<GraphRequest, "method" | "b
   const change = (): Ability | undefined => {
     switch (service) {
       case "mail":
-        if (has(/^(?:messagerules|mailboxsettings|mastercategories|inferenceclassification)$/)) return "mail.settings";
         if (has(/^eventmessage/)) found.push("calendar.edit");
-        // Any other action may send.
-        return has(/^(?:threads|conversations)$/) || (method === "POST" &&
-          !/^(?:messages|mailfolders|childfolders|attachments|extensions|move|copy|createreply|createreplyall|createforward|createuploadsession|permanentdelete|markasjunk|markasnotjunk)$/.test(last))
-          ? "mail.send" : "mail.edit";
+        if (has(/messagerules|mailboxsettings|mastercategories|inferenceclassification/)) {
+          // Inside a message these names are ordinary items, and Microsoft puts inference overrides under its permission to edit mail.
+          if (!/^(?:mailboxsettings|mastercategories|mailfolders(?:\/(?!messages\/)[^/]+)*\/messagerules)(?:\/|$)/.test(rest.join("/"))) found.push("mail.edit");
+          if (method === "POST" && mailSends.test(last)) found.push("mail.send");
+          return "mail.settings";
+        }
+        if (method !== "POST" || mailEdits.test(last)) return "mail.edit";
+        // This also moves the message to Deleted Items.
+        if (last === "unsubscribe") found.push("mail.edit");
+        return mailSends.test(last) ? "mail.send" : undefined;
       case "files":
         // Only /me/drive is certain to be the person's own. A body can also name another drive, and text outside an upload could hide one.
+        // Labels need Microsoft's permission for sites even there.
         return rest[0] === "drive" && (mine || owner === 0) && !has(others) && (typeof body !== "string" || method === "PUT") &&
+          !/^(?:retentionlabel|assignsensitivitylabel)$/.test(last) &&
           !/"(?:driveid|siteid|sharepointids|listid)":|"path":"(?!\/(?:me\/)?drive\/root)/i.test(text) ? "files.edit" : "files.sites";
       case "teams": return "teams.send";
       case "calendar": case "tasks": case "contacts": case "notes": return (service + ".edit") as Ability;

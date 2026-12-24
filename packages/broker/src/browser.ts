@@ -55,14 +55,19 @@ export class Browser {
     return messages(this.language);
   }
 
+  // Cloudflare sets this header at its edge. Clients control the other address headers.
+  #source() {
+    return this.authority.vault.source(this.request.headers.get('CF-Connecting-IP'));
+  }
+
   #save(page: Page, key: string, response: Response) {
     const { vault, version } = this.authority;
     vault.checkPolicy(version);
     const secret = opaque();
     const seconds = Math.floor((page.expires - Date.now()) / 1000);
     requireValid(seconds > 0);
-    const owner = page.identity ? subject(page.identity) : '';
-    vault.admit(!owner);
+    const owner = page.identity ? subject(page.identity) : this.#source();
+    vault.admit(page.identity ? undefined : owner);
     vault.put('browser', digest(key), {
       lineage: digest(key), generation: 0,
       subject: owner,
@@ -87,10 +92,14 @@ export class Browser {
   }
 
   async start() {
-    requireValid(this.request.method === 'GET', 'client_request');
+    // A browser names what it loads and why. Images, frames and prefetches on other pages may not use up a person's sign-ins.
+    const { method, headers } = this.request;
+    requireValid(method === 'GET' && (headers.get('Sec-Fetch-Dest') ?? 'document') === 'document' &&
+      !headers.get('Sec-Purpose')?.includes('prefetch'), 'client_request');
     const { vault, issuer } = this.authority;
-    vault.admit(true);
-    const auth = await authorization(this.url.searchParams, issuer, id => vault.client(id, issuer));
+    const source = this.#source();
+    vault.admit(source);
+    const auth = await authorization(this.url.searchParams, issuer, id => vault.client(id, issuer, source));
     return this.#login({ stage: 'identity', auth, expires: Date.now() + browserLifetime });
   }
 

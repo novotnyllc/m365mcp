@@ -244,6 +244,33 @@ test("a download refuses failures and redirects, and stops when the connection e
   await assert.rejects(graphDownload(f.grant, { path }), /revoked/);
 });
 
+test("a download stops before any part of a returned credential, wherever the parts divide", async t => {
+  let parts: string[];
+  const f = fixture(t, () => new Response(new ReadableStream({ start(c) {
+    for (const part of parts) c.enqueue(new TextEncoder().encode(part));
+    c.close();
+  } })));
+  const read = async () => {
+    let text = "";
+    try {
+      for await (const part of (await graphDownload(f.grant, { path }))!.pipeThrough(new TextDecoderStream())) text += part;
+      return { text };
+    } catch (error) { return { text, error }; }
+  };
+  for (const cut of [0, 1, 12, token.length - 1]) {
+    parts = ["before " + token.slice(0, cut), token.slice(cut) + " after"];
+    const { text, error } = await read();
+    assert.ok(error);
+    assert.ok("before ".startsWith(text));
+  }
+  parts = [...token];
+  const { text, error } = await read();
+  assert.equal(text, "");
+  assert.ok(error);
+  parts = ["file " + token.slice(0, -1), "", "x", token.slice(1), token.slice(0, 5)];
+  assert.deepEqual(await read(), { text: parts.join("") });
+});
+
 test("subscriptions can be read but never created or changed, directly or in a batch", async t => {
   const f = fixture(t);
   const blocked = { code: "subscriptions_blocked" };

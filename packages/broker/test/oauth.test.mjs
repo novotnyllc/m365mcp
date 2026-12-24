@@ -235,6 +235,71 @@ test('SF7 a saturated public pool cannot consume the slots reserved for authenti
   assert.equal(f.db.sql.exec("SELECT count(*) AS n FROM broker_records WHERE kind!='family'").one().n, 193);
 });
 
+test('SF7 one source cannot hold the public slots, and its address is not stored', async t => {
+  const f = fixture(t);
+  const from = (address, headers) => f.broker.fetch(new Request(issuer + '/authorize?' + new URLSearchParams(auth), {
+    headers: { 'CF-Connecting-IP': address, ...headers },
+  }));
+  const first = await from('192.0.2.10');
+  for (let i = 1; i < 16; i++) assert.equal((await from('192.0.2.10')).status, 303);
+  assert.equal((await from('192.0.2.10', { 'X-Forwarded-For': '192.0.2.99' })).status, 400);
+  assert.equal((await from('192.0.2.20')).status, 303);
+  assert.doesNotMatch(JSON.stringify(f.db.sql.exec('SELECT * FROM broker_records')), /192\.0\.2/);
+  // The limit outlives a restart, and an identified person no longer counts against it.
+  f.restart();
+  assert.equal((await f.broker.fetch(f.callback(first))).status, 200);
+  assert.equal((await from('192.0.2.10')).status, 303);
+  assert.equal((await from('192.0.2.10')).status, 400);
+  for (let i = 0; i < 16; i++) assert.equal((await from(`2001:db8:0:${i}::1`)).status, 303);
+  assert.equal((await from('2001:DB8::ffff:0:0:1')).status, 400);
+  assert.equal((await from('2001:db8:1::1')).status, 303);
+  // 16, 1, 16 and 1 so far. The total still applies to new sources.
+  for (let i = 34; i < 192; i++) assert.equal((await from('198.51.100.' + i)).status, 303);
+  assert.equal((await from('203.0.113.1')).status, 400);
+});
+
+test('SF7 addresses that cannot be read share one count', async t => {
+  const f = fixture(t);
+  const from = address => f.broker.fetch(new Request(issuer + '/authorize?' + new URLSearchParams(auth), { headers: { 'CF-Connecting-IP': address } }));
+  for (let i = 0; i < 16; i++) assert.equal((await from('192.0.2.10:' + (5000 + i))).status, 303);
+  for (const address of ['fe80::1%eth0', '192.0.2.10, 192.0.2.11', '2001:db8::1, 192.0.2.10', '::g', 'unknown', '',
+    '1.2.3.4.5', '999', '1..2', '.', '256.1.1.1', '01.2.3.4', ']@a1.example/[', ']@[2001:db8:7::]/[', '::1]/x?[']) {
+    assert.equal((await from(address)).status, 400, address);
+  }
+  assert.equal((await from('192.0.2.10')).status, 303);
+});
+
+test('SF7 one source cannot hold every client metadata read', async t => {
+  const f = fixture(t);
+  const slow = 'https://slow.example/client.json';
+  const gate = Promise.withResolvers();
+  let reads = 0;
+  f.upstream.documents[slow] = () => { reads++; return gate.promise; };
+  const from = (address, params) => f.broker.fetch(new Request(issuer + '/authorize?' + new URLSearchParams({ ...auth, ...params }), {
+    headers: address ? { 'CF-Connecting-IP': address } : {},
+  }));
+  const held = Array.from({ length: 16 }, () => from('192.0.2.10', { client_id: slow }));
+  assert.equal((await from('192.0.2.20')).status, 303);
+  assert.equal(reads, 2);
+  // Without an address only the total applies.
+  held.push(...Array.from({ length: 14 }, () => from(undefined, { client_id: slow })));
+  assert.equal((await from('192.0.2.20')).status, 400);
+  assert.equal(reads, 16);
+  gate.resolve(new Response(null, { status: 500 }));
+  assert.ok((await Promise.all(held)).every(response => response.status === 400));
+  assert.equal((await from('192.0.2.10')).status, 303);
+});
+
+test('SF1 only a page the person opened starts a sign-in', async t => {
+  const f = fixture(t);
+  const load = (dest, headers) => f.broker.fetch(new Request(issuer + '/authorize?' + new URLSearchParams(auth), { headers: { 'Sec-Fetch-Dest': dest, ...headers } }));
+  for (const dest of ['image', 'iframe', 'empty', 'script']) assert.equal((await load(dest)).status, 400, dest);
+  for (const purpose of ['prefetch', 'prefetch;prerender']) assert.equal((await load('document', { 'Sec-Purpose': purpose })).status, 400, purpose);
+  assert.equal(globalThis.fetch.mock.callCount(), 0);
+  assert.equal(f.db.sql.exec('SELECT * FROM broker_records').length, 0);
+  assert.equal((await load('document')).status, 303);
+});
+
 test('SF7 total admission remains bounded even for authenticated sign-ins', async t => {
   const f = fixture(t);
   f.db.sql.exec(`WITH RECURSIVE forms(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM forms WHERE i<255)

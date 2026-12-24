@@ -8,7 +8,9 @@ Build from a reviewed checkout, upload, and compare the deployed bindings with y
 
 The upgrade to access levels ends all earlier connections and unfinished sign-ins once, because they hold every permission. Users reconnect and choose a level. Client registrations are kept. Set all three client IDs first, and move all traffic to the new version at once, because each switch between the two formats ends every connection. Rolling back to the earlier version also ends connections and brings back tokens with every permission.
 
-The upgrade to individual choices ends no connections. Earlier connections keep every ability in their level. Some less common requests they could make are now refused, because the connector does not recognize the address or cannot tell that a file belongs to the user. Connecting again lets the user choose more. Rolling back does widen access, because the earlier version ignores choices and lets each connection use its whole level. Close the policy first, or fix forward.
+The upgrade to individual choices ends no connections. Earlier connections keep every ability in their level. Some less common requests they could make are now refused, because the connector does not recognize the address or cannot tell that a file belongs to the user. Connecting again lets the user choose more.
+
+Stored connections now carry a format marker that earlier versions do not accept. The upgrade to it ends no connections, only unfinished sign-ins and unused download links. Rolling back to any version before the marker, including the one immediately before it, ends every connection, and users reconnect. This applies once the new version has handled its first request or alarm. Versions without individual choices then give each new connection its whole level. Move all traffic to the new version at once, because each switch back to an earlier version ends the connections again.
 
 ## Change access
 
@@ -22,6 +24,12 @@ The upgrade to individual choices ends no connections. Earlier connections keep 
 Removing access in the policy leaves Microsoft consent in place. A tenant administrator revokes consent in the Entra admin center.
 
 A user can also revoke a connection from a client that supports revocation. Deleting a connection only in the client may leave it valid, so use the policy when a device or client is lost.
+
+## A sign-in does not start
+
+Open the sign-in address as a normal page. The connector refuses it in a frame, through `fetch()` or as a prefetch, and counts the refusal under `client_request`.
+
+Many simultaneous starts from one network can be refused for a moment, which counts under `admission`. The table under [What it enforces](security.md#what-it-enforces) lists the limits. Retry after a short wait. When 16 sign-ins from one network are unfinished, the wait is ten minutes at most.
 
 ## A level stops working for one person
 

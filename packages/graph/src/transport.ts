@@ -256,6 +256,22 @@ export async function graphRequest(grant: GraphGrant, input: unknown, signal?: A
   });
 }
 
+// Holds back enough of each part to find a credential split between two, before any of it is passed on.
+function withhold(bearer: string) {
+  let held = Buffer.alloc(0);
+  return new TransformStream<Uint8Array, Uint8Array>({
+    transform(part, controller) {
+      held = Buffer.concat([held, part]);
+      if (held.includes(bearer)) throw new GraphError("provider_error");
+      const ready = held.length - bearer.length + 1;
+      if (ready <= 0) return;
+      controller.enqueue(held.subarray(0, ready));
+      held = held.subarray(ready);
+    },
+    flush(controller) { if (held.length) controller.enqueue(held); },
+  });
+}
+
 // Repeat a read and pass its original bytes on. Only the wait for Graph to answer is timed.
 export async function graphDownload(grant: GraphGrant, input: unknown, expected?: number, signal?: AbortSignal): Promise<ReadableStream | null> {
   const prepared = checked(input, grant.abilities);
@@ -274,7 +290,8 @@ export async function graphDownload(grant: GraphGrant, input: unknown, expected?
         const response = await fetch(request);
         const size = exactLength(response) ?? expected;
         if (response.status !== 200 || response.redirected || (expected !== undefined && size !== expected)) throw new GraphError("provider_error");
-        return size === undefined ? response.body : response.body?.pipeThrough(new FixedLengthStream(size)) ?? null;
+        const body = response.body?.pipeThrough(withhold(bearer)) ?? null;
+        return size === undefined ? body : body?.pipeThrough(new FixedLengthStream(size)) ?? null;
       };
     });
   } catch (error) {

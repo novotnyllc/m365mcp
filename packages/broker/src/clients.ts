@@ -48,16 +48,18 @@ export function registration(document: unknown) {
   return client;
 }
 
-let lookups = 0;
+// The source of each metadata read in flight.
+const lookups: string[] = [];
 // Read a Client ID Metadata Document. The URL is the client's identity, so the document must name itself.
-export async function published(id: string, issuer: string): Promise<Client> {
+export async function published(id: string, issuer: string, source = ''): Promise<Client> {
   if (id === issuer + checkPath) return describe(checkDocument(issuer));
   const url = URL.parse(id);
   requireValid(url && url.protocol === 'https:' && url.href === id && id.length <= 2048 && !url.port && !url.username &&
     !url.password && !id.includes('#') && url.pathname !== '/' && url.origin !== issuer &&
     /\.[a-z][a-z0-9-]*$/.test(url.hostname), 'client');
-  requireValid(lookups < 16, 'admission');
-  lookups++;
+  // shortcut: 8 sources together can still fill the total, add an edge rate limit on /authorize when that happens
+  requireValid(lookups.length < 16 && (!source || lookups.filter(other => other === source).length < 2), 'admission');
+  lookups.push(source);
   try {
     const response = await fetch(id, {
       headers: { Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -70,7 +72,7 @@ export async function published(id: string, issuer: string): Promise<Client> {
   } catch {
     throw new Denied('client');
   } finally {
-    lookups--;
+    lookups.splice(lookups.indexOf(source), 1);
   }
 }
 
