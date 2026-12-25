@@ -86,10 +86,11 @@ function address(path: unknown, query?: unknown) {
   return url;
 }
 
-// File names between ":/" and ":" are not part of the route, but only directly after a drive item or site. Without the closing
-// colon the rest could still be a route. That colon stays, because the next name can follow it directly.
+// File names between ":/" and ":" are not part of the route, but only directly after a drive, drive item, site or
+// share. Without the closing colon the rest could still be a route. That colon stays, because the next name can follow it directly.
 function route(text: string) {
   return text.replace(/(?<=^|:)([^:]*):\/[^:]*:/g, (all, before: string) =>
+    /\/(?:drives?|sites|shares|filesfolder)(?=[/(]|$)/i.test(before) &&
     /\/(?:drive|root|driveitem|filesfolder|(?:drives|sites|shares|items|special)(?:\/[^/]+|\([^/]+\)))$/i.test(before) ? before + ":" : all);
 }
 
@@ -100,10 +101,9 @@ const batches = segment("\\$batch");
 
 // Compatibility forms such as fullwidth letters become plain, invisible characters disappear and dotless i becomes I.
 function fold(text: string) {
-  // Normalizing a long run of combining marks takes time that grows with its square. Unicode's stream-safe format allows 30.
-  check(!/[\p{M}\uFF9E\uFF9F]{31}/u.test(text));
-  // Two Kirat Rai vowel signs are as slow and are not marks. No name compared here can hold one.
-  return text.replace(/[\u{16D67}\u{16D68}]/gu, "\uFFFD").normalize("NFKC")
+  // One character at a time, because normalizing a whole text can take time that grows with the square of its length.
+  // Only a single character ever becomes plain letters, so nothing is missed.
+  return text.replace(/\P{ASCII}/gu, character => character.normalize("NFKC"))
     .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").toUpperCase();
 }
 

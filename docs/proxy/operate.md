@@ -155,7 +155,7 @@ Send all traffic to the new version, and avoid gradual rollouts. Stored connecti
 
 | Change | Effect |
 | --- | --- |
-| Upgrade to the current version from `843b4232` or later | Connections that the policy still allows stay. Unfinished sign-ins and unused download links end once. The token rows stored at that moment are [accepted as they are](../security/threat-model.md#p-20), once |
+| Upgrade to the current version from `843b4232` or later | Connections that the policy still allows stay. Unfinished sign-ins and unused download links end once. The token rows stored at that moment are [accepted as they are](../security/threat-model.md#p-20), once. A connection with more than 64 unexpired access tokens keeps the latest 64, and its refresh token |
 | Deploy a version with the same format, policy and levels | Nothing ends because of the format |
 | Roll back to a version from `5c8ccaf8` on that writes a bare `levels-v2:` marker | Connections stay. Unfinished sign-ins and unused download links end once. That version does not check token rows, so [the protection against changed rows](../security/threat-model.md#p-20) is off until you upgrade again. That upgrade keeps connections and accepts the rows it finds |
 | Roll back past `5c8ccaf8` after that version was active | Every connection ends, because earlier versions do not accept the newer marker |

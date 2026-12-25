@@ -84,7 +84,7 @@ The proxy checks the form of these when it starts and [refuses to run](troublesh
 | Sign-in, from start to finish | Up to 10 minutes |
 | Authorization code | Up to 60 seconds. Less if the sign-in or the Microsoft token ends sooner |
 | Access token | Up to 15 minutes. Less if the Microsoft token or the connection ends sooner |
-| Earlier access tokens that keep working after a renewal | The latest 64, each until its own expiry |
+| Earlier access tokens that keep working after a renewal or after the upgrade that [sealed the list of tokens](../security/threat-model.md#p-20) | The latest 64, each until its own expiry |
 | Connection | Up to 30 days without use and 90 days in total |
 | Connection check | Up to 2 hours from the code exchange |
 | Unused download link | Up to 5 minutes. Less if the access token or connection ends sooner |

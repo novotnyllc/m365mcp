@@ -746,7 +746,7 @@ test('An earlier copy of a sealed connection brings back only the tokens it list
   assert.equal((await f.call(planted)).status, 401);
 });
 
-test('An upgrade keeps the newest access tokens when more are stored than a renewal carries over', async t => {
+test('An upgrade keeps only the newest access tokens and the refresh token, and a renewal after it drops no more', async t => {
   const f = fixture(t);
   const pairs = [await f.connect()];
   for (let i = 0; i < 66; i++) pairs.push(await (await f.refresh(pairs.at(-1).refresh_token)).json());
@@ -754,9 +754,12 @@ test('An upgrade keeps the newest access tokens when more are stored than a rene
   // SQLite promises no order unless a query asks for one.
   f.db.sql.exec('PRAGMA reverse_unordered_selects=ON');
   f.restart();
-  assert.equal((await f.call(pairs[0].access_token)).status, 200);
+  const kept = async () => {
+    for (const [i, status] of [[0, 401], [2, 401], [3, 200], [66, 200]]) assert.equal((await f.call(pairs[i].access_token)).status, status, String(i));
+  };
+  await kept();
   assert.equal((await f.refresh(pairs.at(-1).refresh_token)).status, 200);
-  for (const [i, status] of [[0, 401], [2, 401], [3, 200], [66, 200]]) assert.equal((await f.call(pairs[i].access_token)).status, status, String(i));
+  await kept();
 });
 
 test('A record sealed by the previous build that appears after the start is refused', async t => {

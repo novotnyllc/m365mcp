@@ -42,7 +42,7 @@ Listing existing subscriptions at `/v1.0/subscriptions` changes nothing, so this
 
 The rule looks for a path segment that is the word `subscriptions`, in any letter case, or that starts with it followed by a space, a bracket, a plus or other punctuation. Changing a worksheet called "Subscriptions Q4" by name is therefore refused. So is changing a file called "Subscriptions 2026.xlsx" by name, except in a file path as described below. Use the ID of the item instead. A name passes when a letter, digit or underscore follows the word directly or after dots, hyphens or at signs, as in `subscriptions.txt` or `Subscriptions_2026`.
 
-A file path directly after a drive item or site is left out when a colon closes it, as in `/me/drive/root:/Subscriptions%202026.xlsx:/content` or `/me/drive/root:/subscriptions/2026.xlsx:/content`. Without the closing colon, both are refused for a change. The rule also looks for a property with that name at any depth of a JSON body, and for links to a subscription. A list column or an extension with that name therefore cannot be written. The text of a message and the content of a file uploaded as text are not read.
+A file path directly after a drive, a drive item, a site or a share is left out when a colon closes it, as in `/me/drive/root:/Subscriptions%202026.xlsx:/content` or `/me/drive/root:/subscriptions/2026.xlsx:/content`. Without the closing colon, both are refused for a change. The rule also looks for a property with that name at any depth of a JSON body, and for links to a subscription. A list column or an extension with that name therefore cannot be written. The text of a message and the content of a file uploaded as text are not read.
 
 ## Writes act immediately
 

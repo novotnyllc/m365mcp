@@ -64,7 +64,7 @@ const checkLifetime = 2 * 60 * 60_000;
 export const browserLifetime = 600_000;
 const linkLifetime = 300_000;
 const linkLimit = 64;
-// Earlier access tokens that stay valid. Keeps the sealed record small when a client renews without pause.
+// Earlier access tokens that stay valid after a renewal or an upgrade. Keeps the sealed record small when a client renews without pause.
 const accessLimit = 64;
 
 function boundDigest(clientId: string, value: string) {
@@ -74,6 +74,10 @@ function boundDigest(clientId: string, value: string) {
 function stamp({ clientId, lineage, generation }: Stamp): Stamp {
   return { clientId, lineage, generation };
 }
+
+// The newest come last.
+const recentAccess = (tokens: Family['tokens']) =>
+  tokens.filter(({ kind, expires }) => kind === 'access' && expires > Date.now()).slice(-accessLimit);
 
 function issued(family: Family, token: Token | undefined, kind: 'access' | 'refresh') {
   return token?.kind === kind && token.lineage === family.lineage && token.generation === family.generation &&
@@ -172,7 +176,11 @@ export class Authority {
     if (family.policy === this.version) return;
     // Every build seals its own marker into each connection when it starts, so the marker tells who sealed this one last.
     // Token rows are taken as stored only after a build that did not seal them.
-    const tokens = family.policy.startsWith(recordFormat) ? family.tokens : this.vault.storedTokens(family);
+    let { tokens } = family;
+    if (!family.policy.startsWith(recordFormat)) {
+      const stored = this.vault.storedTokens(family);
+      tokens = [...recentAccess(stored), ...stored.filter(({ kind }) => kind === 'refresh')];
+    }
     this.#save({ ...family, tokens, policy: this.version });
   }
 
@@ -223,7 +231,7 @@ export class Authority {
     const accessId = digest(access_token);
     const refreshId = boundDigest(family.clientId, refresh_token);
     family.tokens = [
-      ...family.tokens.filter(({ kind, expires }) => kind === 'access' && expires > now).slice(-accessLimit),
+      ...recentAccess(family.tokens),
       { id: accessId, kind: 'access', expires: accessExpiry },
       { id: refreshId, kind: 'refresh', expires: family.expires },
     ];

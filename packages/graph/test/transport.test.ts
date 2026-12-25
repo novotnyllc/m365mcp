@@ -329,6 +329,8 @@ test("a subscription is refused however its address is encoded or punctuated, al
     "/subscr%C4%B1ptions", "/sub%EF%B8%8Fscriptions", "/sub%CD%8Fscriptions", "/sub%E1%85%9Fscriptions", "/sub%E3%85%A4scriptions", "/sub%F3%A0%84%80scriptions", "/sub%EF%BF%B9scriptions",
     // A closed path after something that is no drive item.
     "/sites/S/lists/L:/subscriptions:", "/sites/S/lists/L:/subscriptions/id:", "/drives/D/root:/a:/drives:/subscriptions:", "/drives/D/root/x:/subscriptions:/y",
+    // The same without a drive, site or share before it.
+    "/me/messages/root:/subscriptions:", "/root:/subscriptions:", "/items/I:/subscriptions:", "/items('I'):/subscriptions:", "/special/approot:/subscriptions:", "/driveItem:/subscriptions:", "/me/todo/lists/L/tasks/T/driveItem:/subscriptions:",
     // Lookalike colons do not make a file path.
     "/me/drive/a%EF%BC%9A/subscriptions/x%EF%BC%9A",
     // Names that go on after a space, a bracket or a plus.
@@ -344,13 +346,13 @@ test("a subscription is refused however its address is encoded or punctuated, al
     ["/sites/a.example:/sites/x:/drive/root:/subscriptions/a.txt:/content", "PUT"], ["/teams/t/channels/19:a@thread.tacv2/filesFolder:/subscriptions/a.txt:/content", "PUT"],
     ["/drives/d/root:/subscriptions/2026.xlsx:/content", "PUT"], ["/drives/D/items/I:/subscriptions:/children"], ["/me/drive/root:/subscriptions/2026.xlsx:", "PATCH"],
     // Other places where a file or site path can follow.
-    ["/me/drive/special/approot:/subscriptions/a.txt:/content", "PUT"], ["/shares/u!a/root:/subscriptions/a.txt:/content", "PUT"], ["/shares/u!a/driveItem:/subscriptions/a.txt:/content", "PUT"],
+    ["/me/drive/special/approot:/subscriptions/a.txt:/content", "PUT"], ["/shares/u!a/root:/subscriptions/a.txt:/content", "PUT"], ["/shares/u!a/driveItem:/subscriptions/a.txt:/content", "PUT"], ["/sites/s/lists/l/items/3/driveItem:/subscriptions/a.txt:/content", "PUT"],
     ["/groups/g/drive/root:/subscriptions/a.txt:/content", "PUT"], ["/sites/a.example,1,2/drive/items/i:/subscriptions/a.txt:/content", "PUT"], ["/drives('d')/items('i'):/subscriptions/a.txt:/content", "PUT"],
     ["/sites/a.example:/sites/subscriptions:/lists/l/items"], ["/me/drive:/subscriptions/a.txt:/content", "PUT"], ["/drives/d:/subscriptions/a.txt:/content", "PUT"], ["/shares/u!a:/subscriptions/a.txt:/content", "PUT"],
     ["/me/drive/root:/Subscriptions%202026.xlsx:/content", "PUT"],
     ["/users/subscriptions@example.com/sendMail"], ["/subscriptions-report"], ["/me/drive/items/1/workbook/worksheets('Subscriptions')/range"], ["/me/drive/items/1/workbook/worksheets/Subscriptions_2026"],
   ]) for (const send of both(f, { method: method!, path: path! })) await send();
-  assert.equal(f.calls, 64);
+  assert.equal(f.calls, 66);
 });
 
 test("a subscription inside a body or a link target is refused, and other text is not read", async t => {
@@ -411,25 +413,25 @@ test("a batch step cannot be absolute, and a batch cannot hide in another one", 
   assert.equal(f.calls, 0);
 });
 
-test("more than 30 combining marks in a row are refused before they are normalized", async t => {
+test("text that is slow to normalize as a whole does not hold up a request", async t => {
   const f = fixture(t);
-  const parts = (count: number) => {
-    // Alternating classes are the slow case, because normalizing has to sort them.
-    const name = "a" + "\u0316\u0301".repeat(count).slice(0, count);
-    return [{ path: "/me/drive/items/1/children", body: { [name]: 1 } }, { path: "/me/drive/items/1/children", body: { "owner@odata.bind": "users/" + name } },
-      { path: "/me/drive/items/1/children/" + encodeURIComponent(name) }];
-  };
-  for (const part of parts(31)) for (const send of both(f, { method: "POST", ...part })) await assert.rejects(send, invalid);
-  assert.equal(f.calls, 0);
-  for (const part of parts(30)) for (const send of both(f, { method: "POST", ...part })) await send();
+  // Combining marks of alternating classes, a Kirat Rai vowel sign, and a Hangul vowel before Gurung Khema vowel signs.
+  for (const [unit, count] of [["\u0316\u0301", 60_000], ["\u{16D68}", 60_000], ["\u1161" + "\u{16121}".repeat(30), 1_950]] as const) {
+    // A link target is compared after each decoding.
+    const body = { "owner@odata.bind": "%252541" + unit.repeat(count) };
+    const start = performance.now();
+    for (const send of both(f, { method: "POST", path: "/groups", body })) await send();
+    assert.ok(performance.now() - start < 1_000, unit.slice(0, 2));
+  }
   assert.equal(f.calls, 6);
 });
 
-test("vowel signs that are slow to normalize do not hold up a request", async t => {
+test("long names pass in ASCII and in other scripts", async t => {
   const f = fixture(t);
-  // A link target is compared after each decoding.
-  const body = { "owner@odata.bind": "%252541" + "\u{16D68}".repeat(60_000) };
-  const start = performance.now();
-  for (const send of both(f, { method: "POST", path: "/groups", body })) await send();
-  assert.ok(performance.now() - start < 1_000);
+  const item = "/sites/contoso.sharepoint.com,11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222/drives/b!" + "x".repeat(64);
+  const parts = [{ method: "PUT", path: item + "/root:/" + encodeURIComponent("資料").repeat(200) + ":/content", body: "x", headers: { "Content-Type": "text/plain" } },
+    { method: "PATCH", path: item + "/root:/" + encodeURIComponent("e\u0301\u0323").repeat(400), body: {} },
+    { method: "POST", path: "/me/extensions", body: { ["x".repeat(100_000)]: 1, ["é".repeat(5_000)]: 1 } }];
+  for (const part of parts) for (const send of both(f, part)) await send();
+  assert.equal(f.calls, 6);
 });
