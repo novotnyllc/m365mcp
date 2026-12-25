@@ -1,31 +1,27 @@
-# Connector for M365
+# m365mcp
 
-Use Outlook, Teams, OneDrive and more from an MCP client. Not affiliated with Microsoft.
+Two pieces of software for connecting MCP clients to services that people sign in to with Microsoft Entra. Not affiliated with Microsoft.
 
-Connect an MCP client to Microsoft Graph through a Cloudflare Worker. At sign-in, each person ticks what the client can use, such as reading mail or editing the calendar. Three separate Microsoft applications limit what a connection's token can ever do, and the connector refuses anything left off. The Worker keeps Microsoft tokens out of the model and uses Cloudflare OIDC to authenticate to Entra.
+**[Read the documentation](https://novotnyllc.github.io/m365mcp/)**
 
-**Writes take effect immediately.** The MCP client must ask for confirmation before sending a write. The connector has no separate approval step. A connection can change only what the user turned on. See [permissions](docs/permissions.md).
+| | |
+| --- | --- |
+| **[The proxy](docs/proxy/index.md)** | Lets MCP clients use your own API that is protected by Entra. It handles MCP OAuth, Entra sign-in, the consent page and encrypted token storage. [Run the example](docs/proxy/example.md), then [put it in front of your API](docs/proxy/your-api.md) |
+| **[Connector for M365](docs/m365/index.md)** | Lets MCP clients use Outlook, Teams, OneDrive, SharePoint and more through Microsoft Graph. Each person ticks what a client can do. [Set it up](docs/m365/index.md), then [connect a client](docs/clients/index.md) |
 
-## Use the connector
+Both run on Cloudflare Workers in your own account. The Worker proves its identity to Entra through Cloudflare OIDC, so there is no client secret. Microsoft's tokens stay on the server.
 
-- `get_me` identifies the connected account.
-- [Everyday lookups](docs/clients.md#everyday-lookups) such as `search_outlook_email`, `search_teams_messages` and `list_planner_tasks` read one service each. A connection lists only those its scopes allow.
-- `microsoft365_discover` reports what the user turned on and the matching scopes, and filters [endpoint suggestions](docs/clients.md#discover) to match.
-- `microsoft365_execute` sends one Graph request and returns the status, selected headers and response body. Files and large results come back as [single-use download links](docs/clients.md#files-and-large-results).
+**Writes take effect immediately.** The connector sends a change as soon as the client asks for it and has no approval step of its own. The MCP client must ask the person first. A connection can change only what the person turned on. See [permissions](docs/m365/permissions.md).
 
-For example, to list the five most recent messages, use `search_outlook_email` with a limit of 5, or `microsoft365_execute`.
+## Before you use it
 
-```json
-{"path": "/v1.0/me/messages", "query": {"$top": 5, "$orderby": "receivedDateTime desc", "$select": "subject,from,receivedDateTime"}}
-```
+- [Why it exists and where it fits](docs/why.md), with a dated comparison to Microsoft's current options
+- [Security overview](docs/security/index.md) and [threat model](docs/security/threat-model.md). No independent human security audit has been done
+- [Architecture](docs/reference/architecture.md)
 
-[Connect a client](docs/clients.md) · [Choose what a client can do](docs/consent.md) · [Review permissions](docs/permissions.md)
+## Develop
 
-## Install and develop
-
-[Set up Entra](docs/setup.md), [deploy the Worker](docs/deploy.md) and [operate the connector](docs/operations.md). See the [architecture](docs/architecture.md) and [security model](docs/security.md) before granting access.
-
-Use Node 26. The tests use synthetic data and the build runs locally without deploying.
+Use Node 26. The tests use synthetic data, and the builds run locally without deploying.
 
 ```sh
 npm ci --ignore-scripts
@@ -33,8 +29,16 @@ npm run check
 npm run lint
 npm test
 npm run build
+npm run test:example
+npm run build:example
 ```
 
-To reuse the broker with another API, see the optional [Entra MCP example](examples/entra-mcp/README.md).
+To preview the documentation, use Python 3.12 or later.
+
+```sh
+python3 -m venv .venv-docs
+.venv-docs/bin/pip install --require-hashes -r requirements-docs.txt
+.venv-docs/bin/zensical serve
+```
 
 [MIT license](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md) · [Report a vulnerability](SECURITY.md)

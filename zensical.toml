@@ -1,0 +1,102 @@
+[project]
+site_name = "m365mcp"
+site_url = "https://novotnyllc.github.io/m365mcp/"
+site_description = "Documentation for a proxy between MCP clients and APIs protected by Microsoft Entra, and for Connector for M365, which is built on it."
+repo_url = "https://github.com/novotnyllc/m365mcp"
+repo_name = "novotnyllc/m365mcp"
+edit_uri = "edit/main/docs/"
+copyright = "MIT license. Not affiliated with Microsoft."
+extra_css = ["stylesheets/extra.css"]
+extra_javascript = ["javascripts/site.js"]
+nav = [
+  { "Overview" = [
+    { "Home" = "index.md" },
+    { "Why it exists and where it fits" = "why.md" },
+  ] },
+  { "The proxy" = [
+    { "Why the proxy exists" = "proxy/index.md" },
+    { "Start with the example" = "proxy/example.md" },
+    { "Put it in front of your API" = "proxy/your-api.md" },
+    { "Operate" = "proxy/operate.md" },
+    { "Your security duties" = "proxy/security.md" },
+    { "Sign-in problems" = "proxy/troubleshooting.md" },
+    { "Options and addresses" = "proxy/reference.md" },
+  ] },
+  { "Microsoft 365" = [
+    { "Set up Microsoft 365" = "m365/index.md" },
+    { "1. Register in Entra" = "m365/setup.md" },
+    { "2. Deploy the Worker" = "m365/deploy.md" },
+    { "3. Open it to people" = "m365/open.md" },
+    { "4. Connect and choose" = "m365/connect.md" },
+    { "Permissions" = "m365/permissions.md" },
+    { "Operate" = "m365/operations.md" },
+    { "Troubleshooting" = "m365/troubleshooting.md" },
+  ] },
+  { "Clients" = [
+    { "Connect a client" = "clients/index.md" },
+    { "Microsoft 365 tools" = "clients/tools.md" },
+  ] },
+  { "Security" = [
+    { "Security overview" = "security/index.md" },
+    { "Threat model" = "security/threat-model.md" },
+    { "Report a vulnerability" = "security/reporting.md" },
+  ] },
+  { "Reference" = [
+    { "Architecture" = "reference/architecture.md" },
+    { "JavaScript reads" = "reference/programs.md" },
+  ] },
+]
+
+[project.theme]
+language = "en"
+font = false
+custom_dir = "overrides"
+features = [
+  "content.action.edit",
+  "content.code.copy",
+  "navigation.footer",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.tabs",
+  "navigation.tabs.sticky",
+  "navigation.top",
+  "search.highlight",
+  "toc.follow",
+]
+
+[project.theme.icon]
+logo = "lucide/layers"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+[project.plugins.search]
+
+[project.plugins.gh-admonitions]
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+tables = {}
+toc.permalink = true
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.snippets.base_path = ["."]
+pymdownx.snippets.check_paths = true
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]

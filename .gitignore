@@ -18,6 +18,9 @@ coverage/
 private/
 secrets/
 credentials*.json
+/site/
+/.cache/
+.venv*/
 docs/plans/
 docs/brainstorms/
 docs/ideation/
