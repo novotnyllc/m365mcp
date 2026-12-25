@@ -32,13 +32,23 @@ An administrator grants consent for the whole organization, once for each applic
 
 ### In your own tenant
 
-Prepare the request in a private interactive terminal. The command checks the registration in its home tenant and prints a consent link for that tenant. It prints no link when consent is already complete, or in CI.
+Prepare the request in a private interactive terminal. The command checks the registration in its home tenant and prints a consent link for that tenant. It prints no link when consent is already complete, when an earlier consent is [incomplete](#if-consent-is-incomplete), or in CI.
 
 ```sh
 setup_m365 --client-id "$CLIENT_ID" --issuer "$CF_ISSUER" --subject "$CF_SUBJECT" --prepare-admin-consent
 ```
 
 The administrator opens the link, checks the directory, the application and the full permission list, and approves. The browser then returns to the connector's address. If you have not bound the domain yet, that page does not load. Verify the consent as shown below in either case.
+
+#### If consent is incomplete
+
+The command stops with `Incomplete tenant consent` when an administrator approved this application earlier and that approval lacks a permission of the level. The script cannot prepare a link in this state.
+
+1. Run the command with `--verify-registration` in place of `--prepare-admin-consent`. It confirms that the registration lists exactly the level's permissions. If it reports a problem, resolve that first.
+2. Build a link with the [command for another organization](#in-another-organization), and set `OTHER_TENANT` to your own tenant ID. The link asks for [every permission in the registration](https://learn.microsoft.com/en-us/entra/identity-platform/v2-admin-consent#request-the-permissions-from-a-directory-admin). The administrator checks and approves it as described above.
+3. [Verify the consent](#verify-in-each-tenant). Continue with the setup only when this succeeds.
+
+If the check still reports incomplete consent, compare the permissions under **Admin consent** in the Entra admin center with the level's list. Completing an earlier consent this way has not been tested against a real tenant.
 
 ### In another organization
 

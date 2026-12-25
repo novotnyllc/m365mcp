@@ -52,7 +52,7 @@ Your client and its model can see everything Microsoft returns. Returned content
 
 ## Check that it works
 
-Ask the client which Microsoft 365 account it is connected to. It should call `get_me` and name your account. Then ask for something small, such as the subjects of your five latest messages. If the client does not use the connector, name it in your request. In Gemini, [select it with @](../clients/index.md#gemini-apps).
+Ask the client which Microsoft 365 account it is connected to. It should call `get_me` and name your account. Then ask for something small from a service you turned on. With Mail, that could be the subjects of your five latest messages, and with Calendar, the titles of today’s events. If the client does not use the connector, name it in your request. In Gemini, [select it with @](../clients/index.md#gemini-apps).
 
 ## Change or remove access
 

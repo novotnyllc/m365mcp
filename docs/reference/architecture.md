@@ -2,7 +2,7 @@
 
 This page describes Connector for M365 as an example of a complete server on [the proxy](../proxy/index.md).
 
-- **For any server on the proxy,** read [Sign-in](#sign-in) and [Clients](#clients). The components are the same too, with your own API in place of Microsoft Graph and one Entra application for each of your levels.
+- **For any server on the proxy,** read [Sign-in](#sign-in) and [Clients](#clients). The components are the same too, with your own API in place of Microsoft Graph and one Entra application for each of your levels. Picking the lowest level is the connector's own rule. The proxy uses the level that your [`resolve`](../proxy/reference.md#options) callback returns, if the person's organization offers it.
 - **For the connector only,** read [A request](#a-request), [What limits access](#what-limits-access) and [Discovery metadata](#discovery-metadata).
 
 The connector is one Cloudflare Worker with one SQLite Durable Object. It signs users in with Microsoft Entra ID, stores each user's delegated tokens encrypted, and forwards Graph requests on their behalf.
@@ -61,7 +61,7 @@ sequenceDiagram
     Worker->>Worker: Check invitation and tenant policy
     Worker-->>User: One page of choices
     User->>Worker: Tick what the client can use and Connect
-    Worker->>Entra: The lowest level that covers the choices
+    Worker->>Entra: The level for these choices (the connector picks the lowest that covers them)
     Entra-->>Worker: Authorization code
     Worker->>Entra: Redeem with a Workers OIDC assertion
     Entra-->>Worker: Delegated tokens

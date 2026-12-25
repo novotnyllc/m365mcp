@@ -63,7 +63,7 @@ A download link that answers 404 with `link_unavailable` was used, has expired o
 | `No changes or review digest mismatch` | The plan changed since you reviewed it, or nothing is left to do. Run the command without `--apply` |
 | `Registration drift in ...` | Someone changed that setting of the application. Find out why before you correct it |
 | `Unexpected federated trust` | The application trusts another Worker, or a second credential was added |
-| `Missing tenant consent` or `Incomplete tenant consent` | The administrator has not approved this application, or approved before a permission was added |
+| `Missing tenant consent` or `Incomplete tenant consent` | The administrator has not approved this application, or approved before a permission was added. For incomplete consent, [ask for approval again](open.md#if-consent-is-incomplete) |
 | `Unexpected delegated scope` | A grant includes a permission outside the level. If it belongs to one person, [remove that grant](#a-level-stops-working-for-one-person). If it is the administrator's, revoke the extra permission under **Admin consent** in the Entra admin center |
 
 New applications can take a short time to appear everywhere in Entra. If a command fails right after a change, run it again without `--apply`.

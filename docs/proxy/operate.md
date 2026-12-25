@@ -116,7 +116,9 @@ Cloudflare releases new versions [gradually across its network](https://develope
 | --- | --- |
 | Any change to the policy | A `version` in `broker_policy` that differs from the one before the change |
 | Closing the policy | No rows of the kind `family`, which are the connections |
-| Activating a new key | Only the new key's ID in the `kid` column |
+| Activating a new key | At least one row, and only the new key's ID in the `kid` column |
+
+With the policy closed, there may be no rows to show a key's ID. Start a sign-in in any client, leave it unfinished and export again within ten minutes. It adds a row of the kind `browser`.
 
 If you see something else, wait and repeat steps 2 and 3. A connection of your own that answers 401 after you removed it is a quick sign that the policy is active.
 
@@ -132,12 +134,16 @@ Follow these steps for a routine change.
 
 Clients that used dynamic registration carry their registration in their own identifier, encrypted with the old key. They must register again before their next sign-in once that key is removed.
 
-If a key may be exposed, end the connections first, while the old key is still present.
+If a key may be exposed, end the connections first, while the old key is still present. If someone else may have deployed code, [restore a reviewed version](../security/threat-model.md#x-01) before these steps.
 
 1. Upload the closed policy `{"version": "v1", "tenants": {}}` and leave `BROKER_KEYS` unchanged.
 2. [Confirm that the closed policy is active](#confirm-that-a-change-is-active). The object ends every connection and deletes its stored tokens when it starts with that policy.
-3. Replace `BROKER_KEYS` with a new key alone.
-4. When the new key is active, restore the policy. Everyone connects again.
+3. Add a new key to `BROKER_KEYS`, set it as `active` and keep the old key. Upload the secret.
+4. [Confirm that the new key is active](#confirm-that-a-change-is-active).
+5. Remove the old key and upload the secret again.
+6. Restore the policy. Everyone connects again.
+
+Step 3 keeps the old key because a closed policy does not stop anyone from starting a sign-in. Each start stores a record for up to ten minutes, encrypted with the active key. If the old key disappears while such a record still needs it, the Durable Object does not start until the record expires or the key is back.
 
 A new key does not protect a copy of the database that someone already took. Ask each tenant to [revoke sessions](https://learn.microsoft.com/en-us/graph/api/user-revokesigninsessions?view=graph-rest-1.0) for the affected people. The [threat model](../security/threat-model.md#p-21) covers what a leaked key exposes.
 
