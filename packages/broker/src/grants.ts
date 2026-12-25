@@ -77,7 +77,8 @@ function stamp({ clientId, lineage, generation }: Stamp): Stamp {
 
 function issued(family: Family, token: Token | undefined, kind: 'access' | 'refresh') {
   return token?.kind === kind && token.lineage === family.lineage && token.generation === family.generation &&
-    family.tokens.some(item => item.id === token.id && item.kind === kind && item.expires === token.expires);
+    // An earlier build's record put back after the start has no list.
+    family.tokens?.some(item => item.id === token.id && item.kind === kind && item.expires === token.expires);
 }
 
 export class Authority {

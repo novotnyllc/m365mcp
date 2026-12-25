@@ -321,6 +321,14 @@ test("a subscription is refused however its address is encoded or punctuated, al
     "/subscriptions.", "/subscriptions..", "/subscriptions./id", "/subscriptions;v=1/id", "/subscriptions;", "/subscriptions()", "/subscriptions(id='x')", "/subscriptions/$ref", "/subscriptions,", "/subscriptions'",
     "/subscriptions:", "/subscriptions::$DATA", "/subscriptions%3Fa", "/subscriptions%23a", "/subscriptions%25", "/subscriptions%2500", "/subscriptions%E2%80%8B", "/subscriptions%20.", "/%20subscriptions", "/%E2%80%8Bsubscriptions",
     "/microsoft.graph.subscriptions", "/v1.0/subscriptions", "/beta/subscriptions", "/%252473/subscriptions",
+    // A file path that no colon closes.
+    "/sites/S/lists/L:/subscriptions", "/me/messages/drive:/subscriptions", "/users/drive:/subscriptions", "/sites:/subscriptions", "/me/drive/root:/subscriptions", "/me/drive/root:/subscriptions/2026.xlsx",
+    // Fullwidth letters, a soft hyphen, a zero-width space and a combining mark.
+    "/%EF%BD%93ubscriptions", "/ｓｕｂｓｃｒｉｐｔｉｏｎｓ/id", "/sub%C2%ADscriptions", "/sub%E2%80%8Bscriptions", "/sub%25E2%2580%258Bscriptions", "/subscriptions%CC%81",
+    // Lookalike colons do not make a file path.
+    "/me/drive/a%EF%BC%9A/subscriptions/x%EF%BC%9A",
+    // Names that go on after a space, a bracket or a plus.
+    "/me/drive/items/1/workbook/worksheets/Subscriptions%20Q4", "/me/drive/items/1/children/Subscriptions(1).xlsx/content", "/users/subscriptions+news@example.com/sendMail",
   ]) {
     for (const method of ["POST", "PUT", "PATCH", "DELETE"]) for (const send of both(f, { method, path })) await assert.rejects(send, blocked, method + path);
   }
@@ -330,9 +338,10 @@ test("a subscription is refused however its address is encoded or punctuated, al
     ["/me/drive/root:/subscriptions.txt:/content", "PUT"], ["/me/drive/root:/subscriptions/a%20b.txt:/content", "PUT"], ["/me/drive/root%3A/subscriptions/a.txt%3A/content", "PUT"],
     ["/me/drive/root:%2Fsubscriptions%2Fa.txt:/content", "PUT"], ["/drives/d/items/i:/subscriptions/100%25.txt:/content", "PUT"], ["/me/drive/root:/a%2520b.txt:/content", "PUT"],
     ["/sites/a.example:/sites/x:/drive/root:/subscriptions/a.txt:/content", "PUT"], ["/teams/t/channels/19:a@thread.tacv2/filesFolder:/subscriptions/a.txt:/content", "PUT"],
-    ["/me/drive/root:/subscriptions", "PATCH"], ["/users/subscriptions@example.com/sendMail"], ["/subscriptions-report"], ["/me/drive/items/1/workbook/worksheets('Subscriptions')/range"],
+    ["/drives/d/root:/subscriptions/2026.xlsx:/content", "PUT"], ["/drives/D/items/I:/subscriptions:/children"], ["/me/drive/root:/subscriptions/2026.xlsx:", "PATCH"],
+    ["/users/subscriptions@example.com/sendMail"], ["/subscriptions-report"], ["/me/drive/items/1/workbook/worksheets('Subscriptions')/range"], ["/me/drive/items/1/workbook/worksheets/Subscriptions_2026"],
   ]) for (const send of both(f, { method: method!, path: path! })) await send();
-  assert.equal(f.calls, 36);
+  assert.equal(f.calls, 42);
 });
 
 test("a subscription inside a body or a link target is refused, and other text is not read", async t => {
@@ -342,6 +351,9 @@ test("a subscription inside a body or a link target is refused, and other text i
   const deep = { name: "a", folder: {}, children: [{ name: "b", Subscriptions: [{ notificationUrl: "https://other.test" }] }] };
   for (const body of [{ subscriptions: [] }, deep, [[deep]], { "subscriptions@odata.bind": ["x"] }, { " subscriptions ": null }, { SUBSCRIPTIONS: {} },
     { "owner@odata.bind": target }, { "items@odata.bind": ["users/x", "Subscriptions('id')"] }, { "@odata.id": target }, { "x@bind": "/%2573ubscriptions/id" }, JSON.stringify(deep)]) {
+    for (const send of both(f, { method: "POST", path, body })) await assert.rejects(send, blocked, JSON.stringify(body));
+  }
+  for (const body of [{ "ｓubscriptions": [] }, { "sub\u00adscriptions": [] }, { a: [{ "sub\u200bscriptions": [] }] }, { "owner@odata\u200b.bind": target }]) {
     for (const send of both(f, { method: "POST", path, body })) await assert.rejects(send, blocked, JSON.stringify(body));
   }
   // A content type that only resembles JSON.
@@ -359,12 +371,28 @@ test("a subscription inside a body or a link target is refused, and other text i
   assert.equal(f.calls, 10);
 });
 
+test("a batch part cannot carry a text body that could be read as JSON, and a text upload still works", async t => {
+  const f = fixture(t);
+  const send = (body: unknown, type?: string) => graphRequest(f.grant, { path: "/v1.0/$batch", method: "POST", body: { requests: [
+    { id: "a", method: "PUT", url: "/me/drive/root:/a.json:/content", body, ...type && { headers: { "Content-Type": type } } }] } });
+  const text = JSON.stringify({ subscriptions: [] });
+  for (const type of [undefined, "application/json", "application/json charset=utf-8", "application/merge-patch+json"]) {
+    await assert.rejects(send(btoa(text), type), invalid, type);
+  }
+  assert.equal(f.calls, 0);
+  await send(text, "text/plain");
+  await send(btoa(text), "application/octet-stream");
+  await send({ name: "a" });
+  assert.equal(f.calls, 3);
+});
+
 test("a batch step cannot be absolute, and a batch cannot hide in another one", async t => {
   const f = fixture(t);
   const step = { id: "a", method: "POST", url: "/subscriptions", body: {} };
   const post = (path: string, part: object) => graphRequest(f.grant, { path, method: "POST", body: { requests: [part] } });
   await assert.rejects(post("/v1.0/$batch", { ...step, url: origin + "/v1.0/subscriptions" }), invalid);
-  for (const name of ["%2524batch", "%252524batch", "$batch.", "$batch;v=1", "$batch()", "%20$batch", "v1.0/$batch", "me:/$batch"]) {
+  for (const name of ["%2524batch", "%252524batch", "$batch.", "$batch;v=1", "$batch()", "%20$batch", "v1.0/$batch", "me:/$batch",
+    "drives:/$batch", "me/drive/root:/$batch", "me/drive/root:/$batch:/content", "$ba%C2%ADtch", "%EF%BC%84batch"]) {
     await assert.rejects(post("/v1.0/" + name, step), invalid, name);
     await assert.rejects(post("/v1.0/$batch", { ...step, url: "/" + name, body: { requests: [step] } }), invalid, name);
   }

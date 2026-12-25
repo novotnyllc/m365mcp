@@ -86,10 +86,10 @@ function address(path: unknown, query?: unknown) {
   return url;
 }
 
-// File names between ":/" and ":" are not part of the route, but only where a drive or site address can hold them.
-// The closing colon stays, because the next name can follow it directly.
+// File names between ":/" and ":" are not part of the route, but only after a drive or site segment. Without the closing
+// colon the rest could still be a route. That colon stays, because the next name can follow it directly.
 function route(text: string) {
-  return text.replace(/(?<=^|:)([^:]*):\/[^:]*(?::|$)/g, (all, before: string) =>
+  return text.replace(/(?<=^|:)([^:]*):\/[^:]*:/g, (all, before: string) =>
     /\/(?:drives?|sites|shares|filesfolder)(?=[/(]|$)/i.test(before) ? before + ":" : all);
 }
 
@@ -98,13 +98,18 @@ const segment = (name: string) => new RegExp("[/:][\\s\\p{C}]*(?:microsoft\\.gra
 const subscription = segment("subscriptions");
 const batches = segment("\\$batch");
 
+// Compatibility forms such as fullwidth letters become plain, and invisible characters disappear.
+const fold = (text: string) => text.normalize("NFKC").replace(/\p{Cf}/gu, "");
+
 // Microsoft could decode an address again, so the name counts after each decoding. No ordinary address needs a fourth.
 function leads(text: string, name: RegExp) {
   for (let depth = 0; depth < 4; depth++) {
     const decoded = text.replace(/(?:%[\da-f]{2})+/gi, run => Buffer.from(run.replaceAll("%", ""), "hex").toString());
     if (depth && decoded === text) return false;
     text = decoded;
-    if (name.test(route(text))) return true;
+    // An unchecked batch would skip every rule, so a file path is no exception for it.
+    const visible = name === batches ? text : route(text);
+    if (name.test(visible) || name.test(fold(visible))) return true;
   }
   return true;
 }
@@ -122,6 +127,7 @@ function subscriptions(url: URL, method: string, body: unknown, type: string | n
   }
   // A new resource can contain a subscription or link to one. Only names and link targets count, never other text.
   JSON.stringify(body, (key, value: unknown) => {
+    key = fold(key);
     found ||= /^\s*subscriptions\s*(?:@|$)/iu.test(key) || (/@(?:odata\.)?(?:bind|id)\s*$/i.test(key) &&
       [value].flat().some(target => typeof target === "string" && leads("/" + target, subscription)));
     return value;
@@ -150,6 +156,8 @@ function batch(url: URL, method: string, body: unknown, selected: readonly Abili
     const headers = requestHeaders(part.headers);
     subscriptions(target, part.method, part.body, headers.get("content-type"));
     check(!leads(target.pathname, batches));
+    // The text could be an encoded JSON body, which is not read here.
+    check(typeof part.body !== "string" || !/json/i.test(headers.get("content-type") ?? "json"));
     permitted(selected, part as GraphRequest, target, headers.get("prefer"));
   }
   return true;

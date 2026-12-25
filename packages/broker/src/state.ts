@@ -284,7 +284,7 @@ export class Vault {
   // Unauthenticated. Only for a connection last sealed by a build that kept its tokens nowhere else.
   storedTokens({ lineage, generation }: RecordBinding) {
     return this.sql.exec<Pick<Token, 'id' | 'kind' | 'expires'>>(`SELECT id, kind, expires FROM broker_tokens
-      WHERE lineage=? AND generation=? AND kind IN ('access','refresh')`, lineage, generation).toArray();
+      WHERE lineage=? AND generation=? AND kind IN ('access','refresh') ORDER BY rowid`, lineage, generation).toArray();
   }
 
   // Called inside the replay or revocation transaction.

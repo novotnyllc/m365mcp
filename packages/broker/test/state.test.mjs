@@ -745,3 +745,51 @@ test('An earlier copy of a sealed connection brings back only the tokens it list
   assert.equal((await f.call(second.access_token)).status, 401);
   assert.equal((await f.call(planted)).status, 401);
 });
+
+test('An upgrade keeps the newest access tokens when more are stored than a renewal carries over', async t => {
+  const f = fixture(t);
+  const pairs = [await f.connect()];
+  for (let i = 0; i < 66; i++) pairs.push(await (await f.refresh(pairs.at(-1).refresh_token)).json());
+  sealAsPreviousBuild(f, () => undefined);
+  // SQLite promises no order unless a query asks for one.
+  f.db.sql.exec('PRAGMA reverse_unordered_selects=ON');
+  f.restart();
+  assert.equal((await f.call(pairs[0].access_token)).status, 200);
+  assert.equal((await f.refresh(pairs.at(-1).refresh_token)).status, 200);
+  for (const [i, status] of [[0, 401], [2, 401], [3, 200], [66, 200]]) assert.equal((await f.call(pairs[i].access_token)).status, status, String(i));
+});
+
+test('A record sealed by the previous build that appears after the start is refused', async t => {
+  const f = fixture(t);
+  const pair = await f.connect();
+  sealAsPreviousBuild(f, () => undefined);
+  assert.equal((await f.call(pair.access_token)).status, 401);
+  assert.equal((await f.refresh(pair.refresh_token)).status, 400);
+});
+
+test('A grant in use ends when its access token leaves the sealed list', async t => {
+  const f = fixture(t);
+  let current = await f.connect();
+  const { handle } = f.options;
+  let held;
+  f.options.handle = (request, grant) => { held = grant; return handle(request, grant); };
+  await f.call(current.access_token);
+  for (let i = 0; i < 64; i++) current = await (await f.refresh(current.refresh_token)).json();
+  held.recheck();
+  await f.refresh(current.refresh_token);
+  assert.throws(() => held.recheck());
+});
+
+test('A renewal is withheld when its refresh token row no longer matches the sealed list', async t => {
+  const f = fixture(t);
+  const pair = await f.connect();
+  const previous = f.db.getAlarm;
+  f.db.getAlarm = async () => {
+    f.db.getAlarm = previous;
+    f.db.sql.exec("UPDATE broker_tokens SET expires=expires+1 WHERE kind='refresh'");
+    return previous();
+  };
+  const result = await f.refresh(pair.refresh_token);
+  assert.equal(result.status, 400);
+  assert.doesNotMatch(await result.text(), /access_token|refresh_token/);
+});

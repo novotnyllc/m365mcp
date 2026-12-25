@@ -41,7 +41,7 @@ This applies to every server built on it, including the connector.
 | Control | Behavior |
 | --- | --- |
 | User choices | Every request, batch part and download is checked against what the user turned on. Addresses the connector does not recognize are refused unless everything is on |
-| Subscriptions | Creating, changing and deleting Graph subscriptions is refused at every level, also in a batch or inside the JSON body of another change. The rule compares names and has [known limits](threat-model.md#c-07) |
+| Subscriptions | The connector refuses requests it recognizes as creating, changing or deleting a Graph subscription. This applies at every level, also in a batch or inside the JSON body of another change. The rule compares names and has [known limits](threat-model.md#c-07) |
 | Requests | No account selector and no tool that returns a Microsoft token. Graph host only, versioned paths, an allowlist of headers, size and time limits, no retries, redirect targets withheld |
 
 ## What it does not do
@@ -69,4 +69,4 @@ These are for the connector. A developer using the proxy has [a list of their ow
 
 ## Remaining exposure
 
-A stolen MCP bearer works until it expires or the connection is cut off. Trusted code and anyone who can deploy the Worker can read plaintext tokens in memory. Anyone who can write to the Durable Object's storage can end connections and [put back earlier copies of records](threat-model.md#p-20) without a key. The Worker holds tokens for all three levels, so a compromised Worker exposes them all. A policy mistake can offer a higher level than intended. Local tests cannot show that the deployed platform enforces isolation, federation or limits.
+A stolen MCP bearer works until it expires or the connection is cut off. Trusted code and anyone who can deploy the Worker can read plaintext tokens in memory. Anyone who can write to the Durable Object's storage can end connections and [put back earlier copies of records](threat-model.md#p-20) without a key. A copy from before the upgrade that sealed the list of tokens can give them access to that connection for up to 30 days, or until the key that sealed it is removed. The Worker holds tokens for all three levels, so a compromised Worker exposes them all. A policy mistake can offer a higher level than intended. Local tests cannot show that the deployed platform enforces isolation, federation or limits.
