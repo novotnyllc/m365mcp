@@ -2,7 +2,7 @@
 
 ## QuickJS and quickjs-emscripten
 
-The optional [JavaScript guest](docs/programs.md) runs programs in QuickJS compiled to WebAssembly. The default build leaves the guest out, so these packages are bundled only when an operator builds with that feature.
+The optional [JavaScript guest](docs/reference/programs.md) runs programs in QuickJS compiled to WebAssembly. The default build leaves the guest out, so these packages are bundled only when an operator builds with that feature.
 The build takes these packages from npm at the versions pinned in the lockfile. The repository contains no copy of the interpreter or any other binary.
 
 | Package | Version | Use |
@@ -74,7 +74,7 @@ Binaryen runs only at build time. Neither the repository nor a deployed Worker c
 
 ## Packages bundled into built Workers
 
-The repository contains no third-party package source. `npm run build` bundles the packages below from the locked npm versions into Worker scripts, so a deployed or redistributed build carries their code. The list is the runtime dependencies declared by the workspaces. Development tools such as Wrangler, esbuild and TypeScript stay out of the bundles.
+The repository contains no source of the packages used in the Workers. `npm run build` bundles the packages below from the locked npm versions into Worker scripts, so a deployed or redistributed build carries their code. The list is the runtime dependencies declared by the workspaces. Development tools such as Wrangler, esbuild and TypeScript stay out of the bundles.
 
 | Package | Version | License | Bundled into |
 | --- | --- | --- | --- |
@@ -82,7 +82,7 @@ The repository contains no third-party package source. `npm run build` bundles t
 | [`zod`](https://registry.npmjs.org/zod/-/zod-4.6.7.tgz) | 4.6.7 | MIT | Connector for M365 |
 | [`@modelcontextprotocol/sdk`](https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.32.3.tgz) | 1.32.3 | MIT | Connector for M365 |
 
-The QuickJS packages above are bundled only into a build that enables the optional guest. The optional [starter template](examples/entra-mcp/README.md) is built separately and bundles only `jose`.
+The QuickJS packages above are bundled only into a build that enables the optional guest. The [example server on the proxy](examples/entra-mcp/README.md) is built separately and bundles only `jose`.
 
 ### jose 6.3.1
 
@@ -228,3 +228,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Mermaid
+
+The repository includes one third-party file for the diagrams on the documentation site. It is `dist/mermaid.tiny.js` from the npm package `@mermaid-js/tiny@12.4.1`, copied unchanged to [docs/javascripts/vendor](docs/javascripts/vendor). It is MIT licensed, and [its license file](docs/javascripts/vendor/mermaid-LICENSE.txt) includes the notices for the code bundled in it. It is not part of any Worker.

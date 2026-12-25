@@ -1,0 +1,77 @@
+/* The palette of the proxy's own sign-in page, in packages/broker/src/screen.ts. */
+:root {
+  --md-text-font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --md-code-font-family: ui-monospace, SFMono-Regular, "Cascadia Code", Menlo, Consolas, monospace;
+}
+[data-md-color-scheme="default"][data-md-color-primary] {
+  --md-primary-fg-color: #1357bb;
+  --md-accent-fg-color: #0952c9;
+  --md-accent-fg-color--transparent: #0952c914;
+  --md-default-fg-color: #172234;
+  --md-default-fg-color--light: #536277;
+  --md-code-fg-color: #24344d;
+  --md-code-bg-color: #f2f5f9;
+  --md-code-hl-string-color: #17663f;
+  --md-code-hl-number-color: #af2539;
+  --md-code-hl-constant-color: #5b46c4;
+  --md-code-hl-keyword-color: #1357bb;
+  --md-code-hl-function-color: #8a3699;
+  --md-typeset-a-color: #1357bb;
+  --md-typeset-table-color: #dce2ea;
+  --head-bg: #f4f6f9;
+}
+[data-md-color-scheme="slate"][data-md-color-primary] {
+  --md-primary-fg-color: #92bdff;
+  --md-accent-fg-color: #a7ccff;
+  --md-accent-fg-color--transparent: #a7ccff1c;
+  --md-accent-bg-color: #092650;
+  --md-default-fg-color: #e3e8f1;
+  --md-default-fg-color--light: #b0bed0;
+  --md-default-bg-color: #101318;
+  --md-default-bg-color--light: #1013188a;
+  --md-code-fg-color: #d5deeb;
+  --md-code-bg-color: #191e26;
+  --md-code-hl-string-color: #7fd6a6;
+  --md-code-hl-number-color: #ffafba;
+  --md-code-hl-constant-color: #c3b6ff;
+  --md-code-hl-keyword-color: #92bdff;
+  --md-code-hl-function-color: #e0a8ec;
+  --md-typeset-a-color: #92bdff;
+  --md-typeset-table-color: #374252;
+  --head-bg: #191e26;
+}
+
+/* Reading column */
+.md-typeset { line-height: 1.65; }
+.md-typeset h1 { margin-bottom: 0.7em; }
+.md-typeset h2 { margin-top: 2.2em; }
+.md-typeset h1, .md-typeset h2, .md-typeset h3 { text-wrap: balance; }
+.md-content__inner > :is(p, ul, ol, .admonition) { max-width: 70ch; }
+.md-typeset a { text-underline-offset: 0.18em; }
+.md-typeset .admonition { font-size: 0.95em; }
+/* Threat links point at anchors that sit just above a heading. */
+.md-typeset a[id]:empty { scroll-margin-top: 5.5rem; }
+
+/* Tables scroll inside their own box. */
+.md-typeset table:not([class]) { font-size: 0.92em; line-height: 1.5; border-radius: 0.4rem; }
+.md-typeset table:not([class]) th { background: var(--head-bg); vertical-align: bottom; }
+.md-typeset table:not([class]) :is(th, td) { min-width: 6rem; padding: 0.6em 0.9em; }
+
+.md-typeset .mermaid { overflow-x: auto; }
+
+/* Below this width the page contents open from a floating button. The theme leaves its closed links in the tab order and its switch out of it. */
+@media (max-width: 59.984375em) {
+  .md-sidebar--secondary #__toc { display: block; position: absolute; inset: auto 0 0 auto; width: 1.9rem; height: 1.9rem; margin: 0; opacity: 0; }
+  .md-sidebar--secondary #__toc:focus-visible ~ * .md-sidebar-button { outline: 0.15rem solid var(--md-accent-fg-color); outline-offset: 0.12rem; }
+  .md-sidebar--secondary #__toc:not(:checked) ~ .md-sidebar__inner { visibility: hidden; }
+}
+
+:focus-visible { outline: 0.15rem solid var(--md-accent-fg-color) !important; outline-offset: 0.12rem; }
+::selection { background: color-mix(in srgb, var(--md-accent-fg-color) 30%, transparent); }
+
+@media (max-width: 44.98em) {
+  .md-typeset table:not([class]) :is(th, td) { min-width: 5rem; padding: 0.55em 0.65em; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}

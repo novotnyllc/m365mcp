@@ -1,0 +1,76 @@
+name: Documentation
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+env:
+  LYCHEE_VERSION: 0.24.2
+  LYCHEE_SHA256: 1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.15.3
+      - run: "pip install --require-hashes --only-binary :all: -r requirements-docs.txt"
+      - run: zensical build --strict --clean
+      - name: Install lychee
+        run: &install-lychee |
+          curl -fsSL --retry 3 -o lychee.tar.gz "https://github.com/lycheeverse/lychee/releases/download/lychee-v$LYCHEE_VERSION/lychee-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$LYCHEE_SHA256  lychee.tar.gz" | sha256sum --check
+          tar -xzf lychee.tar.gz --strip-components=1 -C "$RUNNER_TEMP" lychee-x86_64-unknown-linux-gnu/lychee
+          rm lychee.tar.gz
+      # Links to this repository and to the published site are checked against the checkout and the build.
+      # The 404 page repeats the navigation with absolute paths.
+      - name: Check internal links and anchors
+        run: |
+          "$RUNNER_TEMP/lychee" --config .github/lychee.toml --offline --exclude-path site/404.html \
+            --remap "https://novotnyllc.github.io/m365mcp/?(.*) file://$PWD/site/\$1" \
+            --remap "https://github.com/novotnyllc/m365mcp/(?:blob|tree|edit)/main/(.*) file://$PWD/\$1" \
+            'site/**/*.html' 'docs/**/*.md' 'examples/**/README.md' ./*.md
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+  # Separate from the build and allowed to fail, so that another site's outage cannot block a change or a deployment.
+  external-links:
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install lychee
+        run: *install-lychee
+      - run: |
+          "$RUNNER_TEMP/lychee" --config .github/lychee.toml --scheme https --scheme http \
+            --exclude '^https://novotnyllc\.github\.io/m365mcp' \
+            --exclude '^https://github\.com/novotnyllc/m365mcp/(blob|tree)/main/' \
+            'docs/**/*.md' 'examples/**/README.md' ./*.md
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+    steps:
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deployment
