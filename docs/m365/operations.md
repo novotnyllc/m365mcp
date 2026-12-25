@@ -20,10 +20,12 @@ Keep a private record of the Cloudflare account, Worker name and version, Durabl
 
 | Upgrade from | Effect |
 | --- | --- |
-| Commit `843b4232` through `a1dd7692` | See [what stays and what ends](../proxy/operate.md#publish-and-roll-back) |
+| Commit `843b4232` or later | See [what stays and what ends](../proxy/operate.md#publish-and-roll-back) |
 | A version before `843b4232`, with one application | All connections end once, and people connect again. [Prepare the new applications](#upgrade-from-one-application) before you deploy |
 
 Connections made before individual choices existed keep every ability in their level. Some less common requests they could make are now refused, because the connector does not recognize the address or cannot tell that a file belongs to the user. Connecting again lets the user choose more.
+
+The current version also refuses more spellings of a [subscription change](permissions.md#subscription-changes-are-blocked-at-every-level), and JSON bodies with a property named `subscriptions`. A client that worked with such an item needs its ID, or has to upload a JSON file as text.
 
 A version without individual choices gives each new connection its whole level. That matters if you [roll back](../proxy/operate.md#publish-and-roll-back).
 

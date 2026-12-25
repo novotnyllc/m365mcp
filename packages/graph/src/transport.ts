@@ -86,13 +86,59 @@ function address(path: unknown, query?: unknown) {
   return url;
 }
 
+// File names between ":/" and ":" are not part of the route, but only directly after a drive, drive item, site or
+// share. Without the closing colon the rest could still be a route. That colon stays, because the next name can follow it directly.
+function route(text: string) {
+  return text.replace(/(?<=^|:)([^:]*):\/[^:]*:/g, (all, before: string) =>
+    /\/(?:drives?|sites|shares|filesfolder)(?=[/(]|$)/i.test(before) &&
+    /\/(?:drive|root|driveitem|filesfolder|(?:drives|sites|shares|items|special)(?:\/[^/]+|\([^/]+\)))$/i.test(before) ? before + ":" : all);
+}
+
+// A route segment, unless its name goes on, as in subscriptions.txt or subscriptions@example.com.
+const segment = (name: string) => new RegExp("[/:][\\s\\p{C}]*(?:microsoft\\.graph\\.)*" + name + "(?![.@-]*[\\p{L}\\p{N}_])", "iu");
+const subscription = segment("subscriptions");
+const batches = segment("\\$batch");
+
+// Compatibility forms such as fullwidth letters become plain, invisible characters disappear and dotless i becomes I.
+function fold(text: string) {
+  // One character at a time, because normalizing a whole text can take time that grows with the square of its length.
+  // Only a single character ever becomes plain letters, so nothing is missed.
+  return text.replace(/\P{ASCII}/gu, character => character.normalize("NFKC"))
+    .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").toUpperCase();
+}
+
+// Microsoft could decode an address again, so the name counts after each decoding. No ordinary address needs a fourth.
+function leads(text: string, name: RegExp) {
+  for (let depth = 0; depth < 4; depth++) {
+    const decoded = text.replace(/(?:%[\da-f]{2})+/gi, run => Buffer.from(run.replaceAll("%", ""), "hex").toString());
+    if (depth && decoded === text) return false;
+    text = decoded;
+    // An unchecked batch would skip every rule, so a file path is no exception for it.
+    const visible = name === batches ? text : route(text);
+    if (name.test(visible) || name.test(fold(visible))) return true;
+  }
+  return true;
+}
+
 // A subscription makes Microsoft send later mail and messages to an outside address without the agent.
 // Permissions that only read allow it, so no access level can prevent it.
-function subscriptions(url: URL, method: string) {
-  // Drive items and lists have their own subscriptions, so refuse every route with that segment. File names
-  // between ":/" and ":" do not count. Anything else with this name can be reached by its ID.
-  const route = decodeURIComponent(url.pathname).replace(/:\/[^:]*(?::|$)/g, "");
-  if (method !== "GET" && /\/subscriptions(?=[/(;\s]|$)/iu.test(route)) throw new GraphError("subscriptions_blocked");
+function subscriptions(url: URL, method: string, body: unknown, type: string | null) {
+  if (method === "GET") return;
+  // Drive items and lists have their own subscriptions, so refuse every route with that segment.
+  // Anything else with this name can be reached by its ID.
+  let found = leads(url.pathname, subscription);
+  // Text marked as JSON could still be read as JSON.
+  if (typeof body === "string" && /json/i.test(type?.trim() || "json")) {
+    try { body = JSON.parse(body.trim()); } catch { /* It stays text. */ }
+  }
+  // A new resource can contain a subscription or link to one. Only names and link targets count, never other text.
+  JSON.stringify(body, (key, value: unknown) => {
+    key = fold(key);
+    found ||= /^\s*subscriptions\s*(?:@|$)/iu.test(key) || (/@(?:odata\.)?(?:bind|id)\s*$/i.test(key) &&
+      [value].flat().some(target => typeof target === "string" && leads("/" + target, subscription)));
+    return value;
+  });
+  if (found) throw new GraphError("subscriptions_blocked");
 }
 
 function permitted(selected: readonly Ability[], request: Pick<GraphRequest, "method" | "body">, url: URL, prefer?: string | null) {
@@ -105,7 +151,7 @@ function permitted(selected: readonly Ability[], request: Pick<GraphRequest, "me
 // Only native JSON batches of same-service relative requests. Graph supplies
 // the outer credential to each part. Do not allow nested header overrides.
 function batch(url: URL, method: string, body: unknown, selected: readonly Ability[]) {
-  if (!/\/\$batch(?:\/|$)/i.test(decodeURIComponent(url.pathname))) return false;
+  if (!leads(url.pathname, batches)) return false;
   check(method === "POST" && /^\/(beta|v1\.0)\/\$batch$/.test(url.pathname) && object(body) &&
     Object.keys(body).length === 1 && Array.isArray(body.requests) && body.requests.length > 0 && body.requests.length <= 20);
   for (const part of body.requests) {
@@ -113,9 +159,12 @@ function batch(url: URL, method: string, body: unknown, selected: readonly Abili
     check(object(part) && Object.keys(part).every(key => batchFields.has(key)) && typeof part.method === "string" && methods.has(part.method) &&
       typeof part.url === "string" && /^\/[^/]/.test(part.url));
     const target = address("/" + url.pathname.split("/")[1] + part.url);
-    check(!/\/\$batch(?:\/|$)/i.test(decodeURIComponent(target.pathname)));
-    subscriptions(target, part.method);
-    permitted(selected, part as GraphRequest, target, requestHeaders(part.headers).get("prefer"));
+    const headers = requestHeaders(part.headers);
+    subscriptions(target, part.method, part.body, headers.get("content-type"));
+    check(!leads(target.pathname, batches));
+    // The text could be an encoded JSON body, which is not read here.
+    check(typeof part.body !== "string" || !/json/i.test(headers.get("content-type")?.trim() || "json"));
+    permitted(selected, part as GraphRequest, target, headers.get("prefer"));
   }
   return true;
 }
@@ -128,7 +177,7 @@ function prepare(input: unknown, readOnly: boolean, selected: readonly Ability[]
   const url = address(path, query);
   const headers = requestHeaders(fields);
   if (readOnly) check(!/redeemSharingLink/i.test(headers.get("prefer") ?? ""));
-  subscriptions(url, method);
+  subscriptions(url, method, body, headers.get("content-type"));
   // Graph could apply a batch's own preference to every part.
   if (batch(url, method, body, selected)) check(!/redeemSharingLink/i.test(headers.get("prefer") ?? ""));
   else permitted(selected, { method: method as GraphRequest["method"], body }, url, headers.get("prefer"));

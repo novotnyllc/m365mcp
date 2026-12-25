@@ -300,3 +300,138 @@ test("subscriptions can be read but never created or changed, directly or in a b
   }
   assert.equal(f.calls, 7);
 });
+
+const blocked = { code: "subscriptions_blocked" };
+// Sends one request alone and as the second step of a batch.
+const both = (f: ReturnType<typeof fixture>, part: { method: string; path: string; body?: unknown; headers?: object }) => {
+  const { path: url, ...rest } = part;
+  return [{ ...part, path: "/v1.0" + url }, { path: "/beta/$batch", method: "POST",
+    body: { requests: [{ id: "a", method: "GET", url: "/me" }, { id: "b", url, ...rest }] } }].map(input => () => graphRequest(f.grant, input));
+};
+
+test("a subscription is refused however its address is encoded or punctuated, alone and in a batch", async t => {
+  const f = fixture(t);
+  for (const path of [
+    // Encoded more than once.
+    "/%2573ubscriptions", "/%252573ubscriptions", "/%25%37%33ubscriptions", "/x%252Fsubscriptions", "/me/%25FF%252F%2573ubscriptions", "/subscriptions%252Fid", "/%2525252573ubscriptions",
+    // Colons outside a file path, and a file path that ends just before the name.
+    "/me:/subscriptions", "/users/x:/subscriptions/id", "/x:/subscriptions:/y", "/root:subscriptions", "/me/drive/root:/a.txt:subscriptions", "/me/drive/root:/a%253A/subscriptions",
+    "/x%253A/subscriptions", "/me/drive/root:/a:/b:/subscriptions", "/me/events:/subscriptions", "/drivesx:/subscriptions",
+    // Punctuation and spaces around the name.
+    "/subscriptions.", "/subscriptions..", "/subscriptions./id", "/subscriptions;v=1/id", "/subscriptions;", "/subscriptions()", "/subscriptions(id='x')", "/subscriptions/$ref", "/subscriptions,", "/subscriptions'",
+    "/subscriptions:", "/subscriptions::$DATA", "/subscriptions%3Fa", "/subscriptions%23a", "/subscriptions%25", "/subscriptions%2500", "/subscriptions%E2%80%8B", "/subscriptions%20.", "/%20subscriptions", "/%E2%80%8Bsubscriptions",
+    "/microsoft.graph.subscriptions", "/v1.0/subscriptions", "/beta/subscriptions", "/%252473/subscriptions",
+    // A file path that no colon closes.
+    "/sites/S/lists/L:/subscriptions", "/me/messages/drive:/subscriptions", "/users/drive:/subscriptions", "/sites:/subscriptions", "/me/drive/root:/subscriptions", "/me/drive/root:/subscriptions/2026.xlsx",
+    // Fullwidth letters, a soft hyphen, a zero-width space and a combining mark.
+    "/%EF%BD%93ubscriptions", "/ｓｕｂｓｃｒｉｐｔｉｏｎｓ/id", "/sub%C2%ADscriptions", "/sub%E2%80%8Bscriptions", "/sub%25E2%2580%258Bscriptions", "/subscriptions%CC%81",
+    // Dotless i, and invisible characters of other categories.
+    "/subscr%C4%B1ptions", "/sub%EF%B8%8Fscriptions", "/sub%CD%8Fscriptions", "/sub%E1%85%9Fscriptions", "/sub%E3%85%A4scriptions", "/sub%F3%A0%84%80scriptions", "/sub%EF%BF%B9scriptions",
+    // A closed path after something that is no drive item.
+    "/sites/S/lists/L:/subscriptions:", "/sites/S/lists/L:/subscriptions/id:", "/drives/D/root:/a:/drives:/subscriptions:", "/drives/D/root/x:/subscriptions:/y",
+    // The same without a drive, site or share before it.
+    "/me/messages/root:/subscriptions:", "/root:/subscriptions:", "/items/I:/subscriptions:", "/items('I'):/subscriptions:", "/special/approot:/subscriptions:", "/driveItem:/subscriptions:", "/me/todo/lists/L/tasks/T/driveItem:/subscriptions:",
+    // Lookalike colons do not make a file path.
+    "/me/drive/a%EF%BC%9A/subscriptions/x%EF%BC%9A",
+    // Names that go on after a space, a bracket or a plus.
+    "/me/drive/items/1/workbook/worksheets/Subscriptions%20Q4", "/me/drive/items/1/children/Subscriptions(1).xlsx/content", "/users/subscriptions+news@example.com/sendMail",
+  ]) {
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) for (const send of both(f, { method, path })) await assert.rejects(send, blocked, method + path);
+  }
+  assert.equal(f.calls, 0);
+  for (const path of ["/subscriptions", "/subscriptions/id", "/subscriptions('id')", "/%2573ubscriptions"]) for (const send of both(f, { method: "GET", path })) await send();
+  for (const [path, method = "POST"] of [["/me/drive/items/1/children/subscriptions.txt/content", "PUT"], ["/me/drive/items/1/children/%73ubscriptions.txt/content", "PUT"],
+    ["/me/drive/root:/subscriptions.txt:/content", "PUT"], ["/me/drive/root:/subscriptions/a%20b.txt:/content", "PUT"], ["/me/drive/root%3A/subscriptions/a.txt%3A/content", "PUT"],
+    ["/me/drive/root:%2Fsubscriptions%2Fa.txt:/content", "PUT"], ["/drives/d/items/i:/subscriptions/100%25.txt:/content", "PUT"], ["/me/drive/root:/a%2520b.txt:/content", "PUT"],
+    ["/sites/a.example:/sites/x:/drive/root:/subscriptions/a.txt:/content", "PUT"], ["/teams/t/channels/19:a@thread.tacv2/filesFolder:/subscriptions/a.txt:/content", "PUT"],
+    ["/drives/d/root:/subscriptions/2026.xlsx:/content", "PUT"], ["/drives/D/items/I:/subscriptions:/children"], ["/me/drive/root:/subscriptions/2026.xlsx:", "PATCH"],
+    // Other places where a file or site path can follow.
+    ["/me/drive/special/approot:/subscriptions/a.txt:/content", "PUT"], ["/shares/u!a/root:/subscriptions/a.txt:/content", "PUT"], ["/shares/u!a/driveItem:/subscriptions/a.txt:/content", "PUT"], ["/sites/s/lists/l/items/3/driveItem:/subscriptions/a.txt:/content", "PUT"],
+    ["/groups/g/drive/root:/subscriptions/a.txt:/content", "PUT"], ["/sites/a.example,1,2/drive/items/i:/subscriptions/a.txt:/content", "PUT"], ["/drives('d')/items('i'):/subscriptions/a.txt:/content", "PUT"],
+    ["/sites/a.example:/sites/subscriptions:/lists/l/items"], ["/me/drive:/subscriptions/a.txt:/content", "PUT"], ["/drives/d:/subscriptions/a.txt:/content", "PUT"], ["/shares/u!a:/subscriptions/a.txt:/content", "PUT"],
+    ["/me/drive/root:/Subscriptions%202026.xlsx:/content", "PUT"],
+    ["/users/subscriptions@example.com/sendMail"], ["/subscriptions-report"], ["/me/drive/items/1/workbook/worksheets('Subscriptions')/range"], ["/me/drive/items/1/workbook/worksheets/Subscriptions_2026"],
+  ]) for (const send of both(f, { method: method!, path: path! })) await send();
+  assert.equal(f.calls, 66);
+});
+
+test("a subscription inside a body or a link target is refused, and other text is not read", async t => {
+  const f = fixture(t);
+  const path = "/me/drive/items/1/children";
+  const target = "https://graph.microsoft.com/v1.0/subscriptions/id";
+  const deep = { name: "a", folder: {}, children: [{ name: "b", Subscriptions: [{ notificationUrl: "https://other.test" }] }] };
+  for (const body of [{ subscriptions: [] }, deep, [[deep]], { "subscriptions@odata.bind": ["x"] }, { " subscriptions ": null }, { SUBSCRIPTIONS: {} },
+    { "owner@odata.bind": target }, { "items@odata.bind": ["users/x", "Subscriptions('id')"] }, { "@odata.id": target }, { "x@bind": "/%2573ubscriptions/id" }, JSON.stringify(deep)]) {
+    for (const send of both(f, { method: "POST", path, body })) await assert.rejects(send, blocked, JSON.stringify(body));
+  }
+  for (const body of [{ "ｓubscriptions": [] }, { "sub\u00adscriptions": [] }, { a: [{ "sub\u200bscriptions": [] }] }, { "owner@odata\u200b.bind": target },
+    { "subscrıptions": [] }, { "sub\ufe0fscriptions": [] }, { "owner@odata.bınd": target }, { "owner@odata.bind": "subscr%C4%B1ptions/id" }]) {
+    for (const send of both(f, { method: "POST", path, body })) await assert.rejects(send, blocked, JSON.stringify(body));
+  }
+  // A content type that only resembles JSON, and a blank one.
+  for (const type of ["application/json charset=utf-8", " "]) {
+    for (const send of both(f, { method: "POST", path, body: " " + JSON.stringify(deep), headers: { "Content-Type": type } })) await assert.rejects(send, blocked);
+  }
+  assert.equal(f.calls, 0);
+  const text = '"subscriptions": [] at https://graph.microsoft.com/v1.0/subscriptions/id';
+  const mail = { message: { subject: "subscriptions", body: { contentType: "Text", content: text } } };
+  for (const part of [{ path: "/me/sendMail", body: mail }, { path: "/me/messages/id/reply", body: { comment: text } },
+    { path, body: { name: "subscriptions", folder: {}, subscriptionsCount: 1, parentReference: { path: "/drive/root:/subscriptions" } } },
+    { path: "/groups", body: { "owners@odata.bind": ["https://graph.microsoft.com/v1.0/users/subscriptions@example.com"] } },
+    // An upload is not JSON, whatever the file holds.
+    { method: "PUT", path: "/me/drive/root:/a.json:/content", body: JSON.stringify(deep), headers: { "Content-Type": "text/plain" } }]) {
+    for (const send of both(f, { method: "POST", ...part })) await send();
+  }
+  assert.equal(f.calls, 10);
+});
+
+test("a batch part cannot carry a text body that could be read as JSON, and a text upload still works", async t => {
+  const f = fixture(t);
+  const send = (body: unknown, type?: string) => graphRequest(f.grant, { path: "/v1.0/$batch", method: "POST", body: { requests: [
+    { id: "a", method: "PUT", url: "/me/drive/root:/a.json:/content", body, ...type && { headers: { "Content-Type": type } } }] } });
+  const text = JSON.stringify({ subscriptions: [] });
+  for (const type of [undefined, " ", "application/json", "application/json charset=utf-8", "application/merge-patch+json"]) {
+    await assert.rejects(send(btoa(text), type), invalid, type);
+  }
+  assert.equal(f.calls, 0);
+  await send(text, "text/plain");
+  await send(btoa(text), "application/octet-stream");
+  await send({ name: "a" });
+  assert.equal(f.calls, 3);
+});
+
+test("a batch step cannot be absolute, and a batch cannot hide in another one", async t => {
+  const f = fixture(t);
+  const step = { id: "a", method: "POST", url: "/subscriptions", body: {} };
+  const post = (path: string, part: object) => graphRequest(f.grant, { path, method: "POST", body: { requests: [part] } });
+  await assert.rejects(post("/v1.0/$batch", { ...step, url: origin + "/v1.0/subscriptions" }), invalid);
+  for (const name of ["%2524batch", "%252524batch", "$batch.", "$batch;v=1", "$batch()", "%20$batch", "v1.0/$batch", "me:/$batch",
+    "drives:/$batch", "me/drive/root:/$batch", "me/drive/root:/$batch:/content", "$ba%C2%ADtch", "%EF%BC%84batch", "$b%EF%B8%8Fatch"]) {
+    await assert.rejects(post("/v1.0/" + name, step), invalid, name);
+    await assert.rejects(post("/v1.0/$batch", { ...step, url: "/" + name, body: { requests: [step] } }), invalid, name);
+  }
+  assert.equal(f.calls, 0);
+});
+
+test("text that is slow to normalize as a whole does not hold up a request", async t => {
+  const f = fixture(t);
+  // Combining marks of alternating classes, a Kirat Rai vowel sign, and a Hangul vowel before Gurung Khema vowel signs.
+  for (const [unit, count] of [["\u0316\u0301", 60_000], ["\u{16D68}", 60_000], ["\u1161" + "\u{16121}".repeat(30), 1_950]] as const) {
+    // A link target is compared after each decoding.
+    const body = { "owner@odata.bind": "%252541" + unit.repeat(count) };
+    const start = performance.now();
+    for (const send of both(f, { method: "POST", path: "/groups", body })) await send();
+    assert.ok(performance.now() - start < 1_000, unit.slice(0, 2));
+  }
+  assert.equal(f.calls, 6);
+});
+
+test("long names pass in ASCII and in other scripts", async t => {
+  const f = fixture(t);
+  const item = "/sites/contoso.sharepoint.com,11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222/drives/b!" + "x".repeat(64);
+  const parts = [{ method: "PUT", path: item + "/root:/" + encodeURIComponent("資料").repeat(200) + ":/content", body: "x", headers: { "Content-Type": "text/plain" } },
+    { method: "PATCH", path: item + "/root:/" + encodeURIComponent("e\u0301\u0323").repeat(400), body: {} },
+    { method: "POST", path: "/me/extensions", body: { ["x".repeat(100_000)]: 1, ["é".repeat(5_000)]: 1 } }];
+  for (const part of parts) for (const send of both(f, part)) await send();
+  assert.equal(f.calls, 6);
+});

@@ -144,7 +144,7 @@ export async function call(
         " Only the user can turn more on, by connecting again.");
     }
     if (error.code === "subscriptions_blocked") {
-      return toolError(error.code, "This connector never creates or changes Graph subscriptions. If this is a list, sheet or folder with that name, use its ID.");
+      return toolError(error.code, "This connector never creates or changes Graph subscriptions. If this is a list, sheet or folder with that name, use its ID. A body cannot have a property with that name.");
     }
     return toolError(error.code, error.accepted && name === execute
       ? "Graph accepted the request, so a change may have been made. Do not send it again." : undefined);

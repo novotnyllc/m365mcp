@@ -17,10 +17,11 @@ export type BrokerEnv = {
 };
 
 export type Tenant = { label?: string; invited: string[]; scopes: string[] };
-// Builds that write the earlier marker can ignore what a person turned on, so they must not accept these records.
-export const recordFormat = 'levels-v2:';
+// Builds that write levels-v1 can ignore what a person turned on, so they must not accept these records.
+// Builds that write a bare levels-v2 accept them and trust token rows as stored.
+export const recordFormat = 'levels-v2:tokens:';
 // Stored connections in any other format end once, at upgrade.
-const readable = ['levels-v1:', recordFormat];
+const readable = ['levels-v1:', 'levels-v2:'];
 // Unfinished public sign-ins from one source. Leaves room for retries and for several people behind one address.
 const sourceLimit = 16;
 
@@ -77,7 +78,7 @@ export type RecordBinding = {
 
 type Kind = 'browser' | 'code' | 'family' | 'download';
 type Sealed = RecordBinding & { id: string; kind: Kind; kid: string; body: string };
-type Token = { id: string; kind: 'access' | 'refresh' | 'spent' | 'redeemed'; lineage: string; generation: number; expires: number };
+export type Token = { id: string; kind: 'access' | 'refresh' | 'spent' | 'redeemed'; lineage: string; generation: number; expires: number };
 type KeyRing = { active: string; keys: Record<string, string> };
 
 export class Keyring {
@@ -278,6 +279,12 @@ export class Vault {
 
   token(id: string) {
     return this.sql.exec<Token>('SELECT * FROM broker_tokens WHERE id=? AND expires>?', id, Date.now()).toArray()[0];
+  }
+
+  // Unauthenticated. Only for a connection last sealed by a build that kept its tokens nowhere else.
+  storedTokens({ lineage, generation }: RecordBinding) {
+    return this.sql.exec<Pick<Token, 'id' | 'kind' | 'expires'>>(`SELECT id, kind, expires FROM broker_tokens
+      WHERE lineage=? AND generation=? AND kind IN ('access','refresh') ORDER BY rowid`, lineage, generation).toArray();
   }
 
   // Called inside the replay or revocation transaction.

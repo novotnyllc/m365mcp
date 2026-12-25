@@ -409,7 +409,7 @@ sequenceDiagram
 - **Control.** Tokens are 256-bit random strings. They last at most 15 minutes, and less when the Microsoft token ends sooner. They are accepted only in the `Authorization` header. The connection is checked again before each call goes out and before its result is released.
 - **Code.** `Authority.#tokens` and `#grant` in [grants.ts]. `Broker.#mcp` in [oauth.ts].
 - **Test.** "SF5 code, browser, earlier upstream, access, idle and absolute expiry at equality without cleanup" and "SF5 concurrent renewal is serialized and revoked reads never dispatch or release" in [state.test.mjs]. Refusing a token sent in the address or a body, and the last check before a result is released, were inspected in the code and are **untested**.
-- **Remaining risk.** Anyone who holds the token can use the connection until it expires or is ended. Tokens are not tied to a device or key. Renewing issues a new access token, and the earlier one keeps working until its own expiry.
+- **Remaining risk.** Anyone who holds the token can use the connection until it expires or is ended. Tokens are not tied to a device or key. Renewing issues a new access token, and earlier ones keep working until their own expiry. When a client renews more than 64 times within that period, the oldest stop sooner. An upgrade from a version without a [sealed list of tokens](#p-20) also keeps only the latest 64.
 
 <a id="p-12"></a>
 #### P-12 A stolen refresh token
@@ -417,10 +417,10 @@ sequenceDiagram
 *Spoofing, elevation of privilege*
 
 - **Attack.** Someone copies a refresh token and renews it. The client identifier they also need is public.
-- **Control.** Each refresh token works once and is replaced. Using a spent one again ends the connection for everyone, which is the rotation method in [RFC 9700 section 4.14][rfc9700]. Tokens are bound to the client identifier and stored as digests. They end after 30 days without use. An ordinary connection ends 90 days after its code was exchanged in any case, and one made by the built-in Connection check after two hours.
-- **Code.** `Authority.refresh`, `#replay` and `#tokens` in [grants.ts]. `Vault.retireGeneration` in [state.ts].
-- **Test.** "SF5 single-use refresh, client and resource binding, proven replay and restart" and "SF5 replay of a spent refresh or redeemed code cannot revoke another connection" in [state.test.mjs]. The lifetimes are asserted in "SF5 code, browser, earlier upstream, access, idle and absolute expiry at equality without cleanup" in [state.test.mjs] and "SF5 Connection check expires exactly two hours after exchange despite rotation and restart" in [clients.test.mjs].
-- **Remaining risk.** Detection needs the real client to try again. If the thief renews first and the real client never returns, the thief keeps access for up to 90 days from the original approval. Replay detection also relies on stored rows that are not protected against someone who can write to storage, as described in [P-20](#p-20). There is no grace period, so a client that loses the reply to a renewal and repeats the request ends its own connection. The RFC leaves lifetimes to the server. An operator who wants shorter ones must change the values in [grants.ts].
+- **Control.** Each refresh token works once and is replaced. Using a spent one again ends the connection for everyone, which is the rotation method in [RFC 9700 section 4.14][rfc9700]. The encrypted connection record names the one refresh token that works now, so a spent one stays unusable even if the row that marks it is deleted or changed. Tokens are bound to the client identifier and stored as digests. They end after 30 days without use. An ordinary connection ends 90 days after its code was exchanged in any case, and one made by the built-in Connection check after two hours.
+- **Code.** `Authority.refresh`, `#replay` and `#tokens`, and `issued`, in [grants.ts]. `Vault.retireGeneration` in [state.ts].
+- **Test.** "SF5 single-use refresh, client and resource binding, proven replay and restart" and "SF5 replay of a spent refresh or redeemed code cannot revoke another connection" in [state.test.mjs]. "A refresh token stays spent when its marker is deleted or turned back, and an intact marker still ends the connection" in the same file covers changed rows. The lifetimes are asserted in "SF5 code, browser, earlier upstream, access, idle and absolute expiry at equality without cleanup" in [state.test.mjs] and "SF5 Connection check expires exactly two hours after exchange despite rotation and restart" in [clients.test.mjs].
+- **Remaining risk.** Detection needs the real client to try again. If the thief renews first and the real client never returns, the thief keeps access for up to 90 days from the original approval. Someone who can write to storage can delete the row that marks a spent token. The token is then still refused, but its use no longer ends the connection. See [P-20](#p-20). There is no grace period, so a client that loses the reply to a renewal and repeats the request ends its own connection. The RFC leaves lifetimes to the server. An operator who wants shorter ones must change the values in [grants.ts].
 
 <a id="p-13"></a>
 #### P-13 Tokens meant for another service
@@ -498,7 +498,7 @@ sequenceDiagram
 *Information disclosure*
 
 - **Attack.** Someone obtains an export or backup of the Durable Object database.
-- **Control.** Microsoft tokens, identities, choices, unfinished sign-ins and download targets are stored in the table `broker_records`, encrypted with AES-256-GCM and a fresh random value for each record. Proxy tokens, codes and links are stored only as SHA-256 digests of values that contain a 256-bit random string. The keys are in Worker secrets, outside the database. Cloudflare also [encrypts Durable Object data at rest][cf-do-security].
+- **Control.** Microsoft tokens, identities, choices, unfinished sign-ins and download targets are stored in the table `broker_records`, encrypted with AES-256-GCM and a fresh random value for each record. Proxy tokens, codes and links are stored only as SHA-256 digests of values that contain a 256-bit random string. The connection record repeats the digests of its current tokens inside the encryption. The keys are in Worker secrets, outside the database. Cloudflare also [encrypts Durable Object data at rest][cf-do-security].
 - **Code.** `Keyring.seal`, `Vault.put` and `Vault.recordToken` in [state.ts].
 - **Test.** "SF6 seal credentials and identity, reject swapped rows, rotate key, keep one profile per invitation" in [state.test.mjs].
 - **Remaining risk.** Someone with both the database and the keys can read everything, and one Cloudflare account holds both. Some columns are readable, including record types, times and a digest of tenant and object ID. The table `broker_profiles` holds that digest for every invited person, with their random profile ID. The digest uses no key. Someone who can read the database and knows or lists an organization's object IDs could tell who is invited and who is connected.
@@ -509,16 +509,22 @@ sequenceDiagram
 *Tampering*
 
 - **Attack.** Someone who can write to the Durable Object's storage, without holding a storage key, swaps one person's encrypted record into another's row, extends an expiry, changes an owner or adds a token row of their own.
-- **Control.** Records in `broker_records` are sealed. The encryption also authenticates the record's ID, type, connection, owner, expiry and key ID, together with the issuer address, the installation's main application and the API. A sealed record that has been moved or edited does not open. The rows in `broker_tokens`, `broker_profiles` and `broker_policy` have no such protection.
-- **Code.** `Vault.#aad` and the `Keyring` constructor in [state.ts].
-- **Test.** "SF6 seal credentials and identity, reject swapped rows, rotate key, keep one profile per invitation" in [state.test.mjs] swaps a record's content. "SF6–7 count record authentication failure and admission without exposing details" in [signals.test.mjs] damages it. Editing the expiry or owner of a sealed record, and any change to the other tables, is **untested** in the repository.
+- **Control.** Records in `broker_records` are sealed. The encryption also authenticates the record's ID, type, connection, owner, expiry and key ID, together with the issuer address, the installation's main application and the API. A sealed record that has been moved or edited does not open. Each connection record also holds the list of access and refresh tokens that work now, with their kind and expiry. A row in `broker_tokens` only helps to find the connection. A token is accepted only when its row matches that sealed list, so an added row or a changed kind, connection, generation or expiry is refused. The digest of a refresh token includes the client identifier, which binds it to its client. Records from versions without such a list get one at the first start after the upgrade, from the rows stored at that moment. The list takes the refresh token and the latest 64 access tokens, so that a client that renewed very often cannot make the record too large to save. Older access tokens end then. If such a record appears later, its tokens are refused until the next start. The sealed record itself says whether that has happened, so changing the readable marker in `broker_policy` does not repeat it. The rows in `broker_profiles` and `broker_policy` have no such protection.
+- **Code.** `Vault.#aad`, `Vault.storedTokens` and the `Keyring` constructor in [state.ts]. `issued`, `Authority.#tokens` and `Authority.#reconcile` in [grants.ts].
+- **Test.** "SF6 seal credentials and identity, reject swapped rows, rotate key, keep one profile per invitation" in [state.test.mjs] swaps a record's content. "A sealed record is refused after its owner or expiry is edited" in the same file edits its columns. "SF6–7 count record authentication failure and admission without exposing details" in [signals.test.mjs] damages it.
+    - Token rows are covered in [state.test.mjs] by "A planted token row is refused, also after a restart and a policy change", "A token row is refused after any change to its expiry, connection, generation or kind", "Connections from a build that did not seal its tokens keep them, and rows planted after the upgrade are refused", "Tokens issued by the previous build during a rollback work after the next upgrade", "An earlier copy of a sealed connection brings back only the tokens it lists" and "A record sealed by the previous build that appears after the start is refused".
+    - The list is checked again while a call or a renewal is running. "A grant in use ends when its access token leaves the sealed list" and "A renewal is withheld when its refresh token row no longer matches the sealed list" in [state.test.mjs] cover this.
+    - The limit on earlier access tokens is covered in [state.test.mjs] by "A sealed record holds a bounded number of earlier access tokens" and "An upgrade keeps only the newest access tokens and the refresh token, and a renewal after it drops no more".
+    - "A damaged connection record stops the start until it is repaired, removed or expired" in [state.test.mjs] covers damage.
+    - Changes to `broker_profiles`, rows added to end a connection, and accepting a restored record from before the upgrade at the next start are **untested** in the repository.
 - **Remaining risk.**
-    - Token rows are trusted as stored. A person who can write to storage can add a row for a string they chose, attach it to a stored connection and set any expiry. That string then works as an access token until the connection ends. They need no key and no new deployment.
-    - The same person can delete the rows that mark spent refresh tokens, which turns off the replay detection in [P-12](#p-12).
-    - Both need write access to the storage, which is access at the level of the Cloudflare account or the operator. Someone with that access can often deploy code as well, which gives them more. See [X-01](#x-01).
-    - Hardening is recommended and not implemented. A keyed authentication code over each token row would stop this, and so would keeping the digests of the current tokens inside the sealed connection record.
-    - An older copy of a sealed record is still authentic, so restoring one can bring back an ended connection. See [X-08](#x-08).
-    - A damaged connection record makes the Durable Object refuse to start, which stops the whole installation until the record is removed or expires. That behavior is **untested** in the repository.
+    - Rows that exist at the first start after the upgrade are accepted as they are, because nothing shows who wrote them. A row that someone planted before the upgrade keeps working until the connection ends. The same applies to rows planted while an earlier version runs after a rollback. An operator who suspects this can [end every connection](../proxy/operate.md#change-access) once after the upgrade.
+    - An older copy of a sealed record is still authentic. Someone who kept one can put it back together with the matching rows, and the tokens it lists then work again until their expiry. See [X-08](#x-08).
+    - A copy sealed by a version without the list is worse, because the next start accepts the rows stored next to it, including a planted one. Such a copy stops working at the expiry sealed into it, which is at most 30 days after the last renewal that version made. It also stops working when the key that sealed it is removed, so [replacing the storage key](../proxy/operate.md#rotate-storage-keys) after the upgrade ends this earlier.
+    - Someone who can write to storage can still end connections by deleting records or by adding or changing a row that marks a token or code as used. They can delete the rows that mark spent refresh tokens, which turns off the replay detection in [P-12](#p-12) without making those tokens usable.
+    - They can change the random profile ID in `broker_profiles` that a client sees for a person, or delete the row. The identity and the Microsoft tokens come from the sealed record, so this does not change whose data is reached.
+    - All of this needs write access to the storage, which is access at the level of the Cloudflare account or the operator. Someone with that access can often deploy code as well, which gives them everything. See [X-01](#x-01).
+    - A damaged connection record makes the Durable Object refuse to start, which stops the whole installation until the record is repaired, removed or expires.
 
 <a id="p-21"></a>
 #### P-21 Key exposure, rotation and loss
@@ -526,9 +532,9 @@ sequenceDiagram
 *Information disclosure, denial of service*
 
 - **Attack.** A storage key leaks, or an operator removes a key while records still depend on it.
-- **Control.** Several keys can be configured, with one active. When the Durable Object starts with a new active key, it encrypts every sealed record under another key again. The old key can be removed after that.
+- **Control.** Several keys can be configured, with one active. When the Durable Object starts with a new active key, it encrypts every sealed record under another key again. The old key can be removed after that. The list of working tokens is part of the connection record, so it moves to the new key as well.
 - **Code.** `Keyring` and `Vault.reconcile` in [state.ts].
-- **Test.** "SF6 seal credentials and identity, reject swapped rows, rotate key, keep one profile per invitation" in [state.test.mjs]. Removing a key too early is **untested**.
+- **Test.** "SF6 seal credentials and identity, reject swapped rows, rotate key, keep one profile per invitation", "A key can be removed after rotation, and removing it earlier stops the start until it is back" and "An unfinished sign-in under a removed key stops the start for at most ten minutes" in [state.test.mjs]. These run in Node with a local database. Rotation on the deployed platform is **untested**.
 - **Remaining risk.**
     - Removing a key before its records are converted makes the Durable Object refuse to start. Nothing is exposed, and nobody can connect until the key is restored. To drop a leaked key, first upload a policy with no tenants while the key is still present, and [confirm that the change is active](../proxy/operate.md#confirm-that-a-change-is-active). That ends every connection. Then make a new key active while the leaked one is still present, confirm that too, and only then remove the leaked key. A closed policy does not stop anonymous callers from starting a sign-in, and each start stores a record under the active key for up to ten minutes. Replacing the key in one step can therefore stop the object from starting until those records expire. The [rotation steps](../proxy/operate.md#rotate-storage-keys) give the full order.
     - Rotation does not protect a copy of the database someone already took.
@@ -698,7 +704,7 @@ Everything in section 4 applies here. The connector adds a request handler that 
 | What the person can reach in Microsoft 365 | Microsoft | Yes |
 | The level, which is Read-only, Standard or Elevated | Microsoft, through three separate Entra applications | Yes, as long as the attacker cannot take the token of a higher level from the Worker |
 | The abilities the person ticked | The connector, by reading each request | No |
-| No change to a subscription through an address the connector recognizes as one | The connector | No |
+| No change to a subscription that the connector recognizes from the address or the body | The connector | No |
 
 The connector picks the lowest level that covers the ticked abilities. That level usually holds more than was ticked.
 
@@ -829,15 +835,21 @@ Each part of a batch goes through the same checks. So does a download when its l
 *Information disclosure*
 
 - **Attack.** A client creates a Graph [change notification subscription][ms-subscription] with an outside address. Microsoft then sends notices about new mail or messages there, for some resources with their content, without any further request. A read permission is enough.
-- **Control.** The connector refuses to create, change or delete a subscription through an address it recognizes as a subscription route. The rule applies to every connection, alone and in a batch, including the forms under drives and lists. The rule does not apply to reading.
-- **Code.** `subscriptions` in [transport.ts].
-- **Test.** "subscriptions can be read but never created or changed, directly or in a batch" in [transport.test.ts]. "no level can create a subscription" in [protocol.test.ts].
+- **Control.** The connector refuses to create, change or delete a subscription through an address or body it recognizes. The rule applies to every connection, whatever is ticked, alone and in each part of a batch. It does not apply to reading.
+    - **Address.** A segment named `subscriptions` is refused on every route, including the forms under drives and lists. The address is decoded up to four times and checked after each time. One that still changes at the fourth is refused. A colon counts as a separator like a slash. A file path is left out only directly after a drive, a drive item, a site or a share, and only when a colon closes it, because anything else could still be a route. The segment is refused when it is that word, or starts with it followed by a space, a bracket, a plus or other punctuation. It passes when a letter, digit or underscore follows the word directly or after dots, hyphens or at signs, as in `subscriptions.txt`. The prefix `microsoft.graph.` is ignored.
+    - **Lookalikes.** Addresses, link targets and property names are also compared after Unicode compatibility forms, such as fullwidth letters, are made plain. Formatting characters and characters that Unicode treats as invisible by default are removed, and a dotless i counts as an i. This happens one character at a time, because normalizing a long text as a whole could take seconds and hold up everyone.
+    - **Body.** A JSON body is refused when a property at any depth is named `subscriptions`, in any letter case, also with an annotation such as `subscriptions@odata.bind`. So is one whose `@odata.bind` or `@odata.id` value points at a subscription.
+    - **Batches.** A part must be a relative address, and a batch inside a batch is refused with the same decoding. The exception for file paths does not apply when the connector looks for `$batch`. A part whose body is text is refused when its content type mentions JSON, is blank or is missing, because the text could be an encoded JSON body.
+- **Code.** `subscriptions`, `leads`, `route`, `fold` and `batch` in [transport.ts].
+- **Test.** "subscriptions can be read but never created or changed, directly or in a batch", "a subscription is refused however its address is encoded or punctuated, alone and in a batch", "a subscription inside a body or a link target is refused, and other text is not read", "a batch step cannot be absolute, and a batch cannot hide in another one", "a batch part cannot carry a text body that could be read as JSON, and a text upload still works", "text that is slow to normalize as a whole does not hold up a request" and "long names pass in ASCII and in other scripts" in [transport.test.ts]. "no level can create a subscription" and "no choice lets a hidden or nested subscription through, alone or in a batch, and its neighbours still work" in [protocol.test.ts].
 - **Remaining risk.**
-    - Microsoft would allow the request at every level, so this rule is the only barrier. It is a pattern match on the address. It does not interpret an address the way Microsoft Graph does.
-    - It decodes an address once, so an address encoded twice passes. It does not normalize colons used as path separators outside their usual place, or punctuation directly after the last name. It does not read request bodies, so a subscription nested in the creation of another resource passes.
-    - Most of these forms are forwarded only when every ability is on, because the ability check refuses them otherwise. A form under a drive address and the nested form are also forwarded when the matching file ability is on.
-    - None was sent to Microsoft Graph, so whether Graph treats any of them as a subscription request is unknown. All are **untested** in the repository.
-    - Hardening is recommended and not implemented. The rule could refuse any address that is still encoded after decoding, treat colons as separators only on drive and site routes, refuse the name with any punctuation after it, and look for the name in bodies.
+    - Microsoft would allow the request at every level, so this rule is the only barrier. It compares names. It does not interpret an address the way Microsoft Graph does, so a spelling it does not know would pass.
+    - None of the refused forms was sent to Microsoft Graph. Whether Graph treats any of them as a subscription request is unknown and **untested**.
+    - Other dotted prefixes before the name pass, as in `graph.subscriptions`. So do accented letters, letters from another script that only look similar, and a letter encoded with a fullwidth percent sign, as in `/％73ubscriptions`. A closed path after something that is addressed like a drive item is taken for a file path. Examples are a person named `drive`, a list item and a print share, as in `/users/drive:/subscriptions:`, `/sites/S/lists/L/items/5:/subscriptions:` and `/print/shares/P:/subscriptions:`. All of these are **untested** in the repository, and their effect at Microsoft Graph is unknown.
+    - Only JSON is read. Outside a batch, a body sent as text is checked when its content type mentions JSON and it can be read as JSON. Text and encoded files sent with another content type are not inspected, alone or in a batch part.
+    - The rule also refuses harmless changes. Examples are a worksheet called "Subscriptions Q4" addressed by name, and a file called "Subscriptions 2026.xlsx" or below a folder called `subscriptions` when it is addressed by name outside a closed file path. A file or folder called `$batch` cannot be addressed by name or path at all, also for reading. An absolute link to such a file is refused as well, and so is a list column, an extension or an uploaded JSON object with a property called `subscriptions`. An item can be changed by its ID, and a JSON file can be uploaded as text.
+    - Deleting an existing subscription is refused too, so the connector cannot be used to clean one up.
+    - Other Microsoft features that send data out without a subscription are outside this rule. See [C-06](#c-06).
 
 <a id="c-08"></a>
 #### C-08 Prompt injection and data leaving through other tools
@@ -915,15 +927,16 @@ Each part of a batch goes through the same checks. So does a download when its l
 *Elevation of privilege*
 
 - **Attack.** An operator rolls back to a version that does not know about abilities. That version would treat a connection limited to the calendar as approval for its whole level.
-- **Control.** Stored state carries a format marker. The build that introduced `levels-v2:` is commit `5c8ccaf8`. Builds before it do not accept that marker and delete every connection when they meet it. This build also reads the earlier marker `levels-v1:`. An upgrade therefore keeps connections and their choices, and clears only unfinished sign-ins and unused download links.
+- **Control.** Stored state carries a format marker. The build that introduced `levels-v2:` is commit `5c8ccaf8`. Builds before it do not accept that marker and delete every connection when they meet it. The current build writes `levels-v2:tokens:`, which starts the same way. Builds from `5c8ccaf8` on therefore accept its connections and keep each person's choices. This build also reads both earlier markers. An upgrade therefore keeps connections and their choices, and clears only unfinished sign-ins and unused download links.
 - **Code.** `recordFormat`, `readable` and `Vault.reconcile` in [state.ts].
 - **Test.** "Connections stored under the earlier marker keep their tokens and choices, and the new marker is not the earlier one" and "SF5 a new credential format retires earlier credentials, codes and browser state once" in [state.test.mjs]. Running real earlier builds against the new marker is **untested** in the repository.
 - **Remaining risk.**
+    - A build that writes a bare `levels-v2:` trusts token rows as stored. While one runs after a rollback, the protection of token rows in [P-20](#p-20) is off. The next upgrade accepts the rows it finds.
     - The protection starts with `5c8ccaf8`. The first build with abilities, `a1dd7692`, still wrote `levels-v1:`. Rolling back from that build to one of the two before it gives stored connections their whole level. The [advisory][advisory] covers this.
-    - After a rollback from a current build everyone must connect again. New connections made on a build without abilities get their whole level.
+    - After a rollback from a current build to one before `5c8ccaf8`, everyone must connect again. New connections made on a build without abilities get their whole level.
     - The marker is written when the new build handles its first request or alarm. An object that was already active can reach that point later than the deployment, as [P-17](#p-17) describes. If an operator rolls back before that, the earlier build still accepts the stored connections, and a build without abilities gives them their whole level.
     - Restoring storage from before the marker has the same effect as that window.
-    - Each switch back to an earlier build ends the connections again, so all traffic should move at once.
+    - Each switch back to a build before `5c8ccaf8` ends the connections again, so all traffic should move at once.
 
 <a id="c-15"></a>
 #### C-15 The optional JavaScript feature
@@ -1031,11 +1044,11 @@ Each part of a batch goes through the same checks. So does a download when its l
 
 *Elevation of privilege*
 
-- **Attack.** An operator restores the Durable Object to an earlier time. Cloudflare can do this for [up to 30 days back][cf-pitr]. Connections that a person ended since then return, and refresh tokens that were already spent look unused.
-- **Control.** The current policy still applies at the next start, so removed people and levels stay out. Expiry times still hold.
+- **Attack.** An operator restores the Durable Object to an earlier time. Cloudflare can do this for [up to 30 days back][cf-pitr]. Connections that a person ended since then return, and refresh tokens that were already spent work again. Someone who can write to storage can do the same for one connection with a copy of its earlier rows.
+- **Control.** The current policy still applies at the next start, so removed people and levels stay out. Expiry times still hold, because they are sealed. The seal on a record shows that a Worker with the key wrote it. It does not show that the record is the latest one.
 - **Code.** `Vault.reconcile` in [state.ts].
 - **Test.** **Untested** in the repository.
-- **Remaining risk.** Revocations made after the restore point are lost. After any restore, upload a policy with no tenants to end every connection, [confirm that the change is active](../proxy/operate.md#confirm-that-a-change-is-active), and then restore the policy. Deleted records can also remain in Cloudflare's recovery history for that period, encrypted under the storage key.
+- **Remaining risk.** Revocations made after the restore point are lost. Storage from before the [upgrade that sealed the list of tokens](#p-20) goes through that upgrade again, so its token rows are accepted as stored. After any restore, upload a policy with no tenants to end every connection, [confirm that the change is active](../proxy/operate.md#confirm-that-a-change-is-active), and then restore the policy. Deleted records can also remain in Cloudflare's recovery history for that period, encrypted under the storage key.
 
 <a id="x-09"></a>
 ### X-09 Cloudflare settings that weaken a control
@@ -1080,7 +1093,8 @@ Each part of a batch goes through the same checks. So does a download when its l
 - Removing a storage key too early, or a damaged connection record, stops the installation ([P-20](#p-20), [P-21](#p-21)).
 - The connector alone enforces individual abilities, by reading the text of each request ([C-01](#c-01), [C-02](#c-02)).
 - Four kinds of request have a meaning at Microsoft that is not settled ([C-05](#c-05)).
-- The subscription rule is a pattern match on the address. Some unusual spellings and nested bodies pass it, and their effect at Microsoft is unknown ([C-07](#c-07)).
+- The subscription rule compares names in the address and the body. A spelling it does not know would pass, text and file content are not read, and how Microsoft treats unusual spellings is unknown. It also refuses other items whose name is that word or starts with it followed by a space or most punctuation ([C-07](#c-07)).
+- Token rows stored before the upgrade that sealed the list of tokens, or while an earlier version runs after a rollback, are accepted as they are ([P-20](#p-20)).
 - Calendar and file editing can cause mail without mail Send, and mail settings can forward mail ([C-06](#c-06)).
 - A policy or key change takes effect when the Durable Object restarts on the new version, which can be minutes after the upload. A change that is replaced quickly may never take effect ([P-17](#p-17), [P-21](#p-21)).
 - Rolling back to a build before the `levels-v2:` marker ends every connection, and the marker takes effect only after the new build handles its first request or alarm ([C-14](#c-14)).
@@ -1091,7 +1105,7 @@ Each part of a batch goes through the same checks. So does a download when its l
 - Unwanted writes, when the client does not ask first ([C-09](#c-09)).
 - Malware on the person's device, or a client that leaks its tokens.
 - A dishonest operator, or anyone who can deploy the Worker ([X-01](#x-01), [X-03](#x-03)).
-- Someone who can write to the Durable Object's storage. Without any key they can give themselves access to a stored connection ([P-20](#p-20)).
+- Someone who can write to the Durable Object's storage. Without a key they can end connections, turn off replay detection and put back earlier copies of records. A copy from before the upgrade that sealed the list of tokens can still give them access to that connection until it expires or its key is removed ([P-20](#p-20), [X-08](#x-08)).
 - Failure or compromise of Microsoft or Cloudflare.
 - Malicious files ([C-11](#c-11)).
 - Undoing what was done. Sent messages, invitations, sharing links, mail rules and deleted items are not reversed when a connection ends.

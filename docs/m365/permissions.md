@@ -36,11 +36,13 @@ A GET counts as reading, and Graph can still act on some of them. It can [set up
 
 ## Subscription changes are blocked at every level
 
-A Graph [subscription](https://learn.microsoft.com/en-us/graph/api/subscription-post-subscriptions?view=graph-rest-1.0) makes Microsoft report new mail or messages to an outside address without any further request, and read permissions allow it. The connector refuses requests that it recognizes as creating, changing or deleting one, directly or in a batch, whatever the user turned on. It recognizes them by a pattern in the address, and Microsoft would allow them, so nothing else stands in the way. Some unusual spellings and nested requests pass the pattern. Their effect at Microsoft is unknown. See the [known limits](../security/threat-model.md#c-07).
+A Graph [subscription](https://learn.microsoft.com/en-us/graph/api/subscription-post-subscriptions?view=graph-rest-1.0) makes Microsoft report new mail or messages to an outside address without any further request, and read permissions allow it. The connector refuses requests that it recognizes as creating, changing or deleting one, directly or in a batch, whatever the user turned on. It recognizes them by a name in the address or in a JSON body, and Microsoft would allow them, so nothing else stands in the way. A spelling that the rule does not know would pass. How Microsoft treats unusual spellings is unknown. Deleting an existing subscription is refused too, so remove one with another tool or let it expire. See the [known limits](../security/threat-model.md#c-07).
 
 Listing existing subscriptions at `/v1.0/subscriptions` changes nothing, so this rule does not refuse it. The connector does not assign that address to any service, so only a connection with everything turned on can read it.
 
-The pattern looks for a path segment named `subscriptions`, leaving out file names in drive paths. Change a list, worksheet or folder with that exact name by its ID.
+The rule looks for a path segment that is the word `subscriptions`, in any letter case, or that starts with it followed by a space, a bracket, a plus or other punctuation. Changing a worksheet called "Subscriptions Q4" by name is therefore refused. So is changing a file called "Subscriptions 2026.xlsx" by name, except in a file path as described below. Use the ID of the item instead. A name passes when a letter, digit or underscore follows the word directly or after dots, hyphens or at signs, as in `subscriptions.txt` or `Subscriptions_2026`.
+
+A file path directly after a drive, a drive item, a site or a share is left out when a colon closes it, as in `/me/drive/root:/Subscriptions%202026.xlsx:/content` or `/me/drive/root:/subscriptions/2026.xlsx:/content`. Without the closing colon, both are refused for a change. The rule also looks for a property with that name at any depth of a JSON body, and for links to a subscription. A list column or an extension with that name therefore cannot be written. The text of a message and the content of a file uploaded as text are not read.
 
 ## Writes act immediately
 

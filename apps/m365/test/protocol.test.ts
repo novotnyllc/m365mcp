@@ -547,6 +547,36 @@ test("no level can create a subscription", async () => {
   }
 });
 
+test("no choice lets a hidden or nested subscription through, alone or in a batch, and its neighbours still work", async t => {
+  let sent = 0;
+  t.mock.method(globalThis, "fetch", async () => { sent++; return Response.json({}); });
+  const base = { ...account, scopes: levelScopes.elevated, dispatch(prepare: (bearer: string) => () => Promise<unknown>) { return prepare("fixture-secret")(); } } as Connection;
+  for (const selected of [["files.read", "files.edit", "mail.read", "mail.send"], undefined]) {
+    const run = async (input: { method: string; path: string; body?: unknown; headers?: object }) => {
+      const { path: url, ...rest } = input;
+      const results = [];
+      for (const call of [{ ...input, path: "/v1.0" + url }, { method: "POST", path: "/v1.0/$batch", body: { requests: [{ id: "1", url, ...rest }] } }]) {
+        const { result } = await json(post(tool("microsoft365_execute", call), {}, connection({ ...base, selected })));
+        results.push(singlePayload(result));
+      }
+      return results;
+    };
+    for (const input of [{ path: "/%2573ubscriptions" }, { path: "/me/drive/root:/a.txt:subscriptions" }, { path: "/me/drive/root/subscriptions." }, { path: "/me/drive/root/subscriptions/$ref" },
+      { path: "/me/drive/root/children", body: { name: "a", folder: {}, subscriptions: [{ resource: "/me/messages" }] } },
+      { path: "/me/drive/root/children", body: { "owner@odata.bind": "https://graph.microsoft.com/v1.0/subscriptions/id" } }]) {
+      for (const result of await run({ method: "POST", ...input })) assert.equal(result.error, "subscriptions_blocked", input.path);
+    }
+    assert.equal(sent, 0);
+    for (const input of [{ method: "POST", path: "/me/sendMail", body: { message: { subject: "subscriptions", body: { content: "POST /subscriptions" } } } },
+      { method: "PUT", path: "/me/drive/root:/subscriptions/subscriptions.txt:/content", body: "x", headers: { "Content-Type": "text/plain" } },
+      { method: "PUT", path: "/me/drive/items/1/children/subscriptions.txt/content", body: "x", headers: { "Content-Type": "text/plain" } }]) {
+      for (const result of await run(input)) assert.equal(result.status, 200, input.path);
+    }
+    assert.equal(sent, 6);
+    sent = 0;
+  }
+});
+
 test("the organization address uses the organization as the name to say", async () => {
   const title = async (path: string, nickname?: string) => {
     const body = JSON.stringify(request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "client", version: "1" } }));

@@ -35,7 +35,7 @@ These two secrets are yours to create and guard. The proxy only checks their for
 
 ## In Cloudflare
 
-- Protect the account. Anyone who can deploy the Worker can [reach every connected person's access](../security/threat-model.md#x-01), and anyone who can write to its storage can [use a stored connection](../security/threat-model.md#p-20).
+- Protect the account. Anyone who can deploy the Worker can [reach every connected person's access](../security/threat-model.md#x-01), and anyone who can write to its storage can end connections or [put back earlier copies of records](../security/threat-model.md#p-20).
 - Keep all three compatibility flags, and keep "Remove visitor IP headers" off. See [P-23](../security/threat-model.md#p-23) and [X-09](../security/threat-model.md#x-09).
 - Consider [a rate limit on `/authorize`](operate.md#limit-sign-ins-at-the-edge) at the edge if strangers can reach it. The proxy's own limits can be [filled by many sources together, or by one invited member](../security/threat-model.md#p-25).
 - Leave request paths, bodies and tokens out of logs.
