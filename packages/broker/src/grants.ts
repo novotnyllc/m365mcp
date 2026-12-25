@@ -1,7 +1,7 @@
 import { checkPath, Denied, digest, opaque, requireValid, type Authorization } from './clients.ts';
 import { hasWorkerPins, InteractionRequired, renew, type Credential, type EntraConfig, type Identity } from './entra.ts';
 import { Signals } from './signals.ts';
-import { guid, policy, recordFormat, subject, Vault, workloadScope, type BrokerEnv, type Policy, type RecordBinding } from './state.ts';
+import { guid, policy, recordFormat, subject, Vault, workloadScope, type BrokerEnv, type Policy, type RecordBinding, type Token } from './state.ts';
 
 // One Entra application and exactly the delegated permissions it grants.
 export type Level = { id: string; clientId: string; scopes: readonly string[] };
@@ -45,6 +45,8 @@ type Family = RecordBinding & Stamp & {
   app: string;
   selected?: readonly string[];
   policy: string;
+  // The tokens that work now. Rows in broker_tokens are not authenticated and only find the connection.
+  tokens: Pick<Token, 'id' | 'kind' | 'expires'>[];
 };
 type Offer = {
   auth: Authorization;
@@ -62,6 +64,8 @@ const checkLifetime = 2 * 60 * 60_000;
 export const browserLifetime = 600_000;
 const linkLifetime = 300_000;
 const linkLimit = 64;
+// Earlier access tokens that stay valid. Keeps the sealed record small when a client renews without pause.
+const accessLimit = 64;
 
 function boundDigest(clientId: string, value: string) {
   return digest(JSON.stringify([clientId, value]));
@@ -69,6 +73,11 @@ function boundDigest(clientId: string, value: string) {
 
 function stamp({ clientId, lineage, generation }: Stamp): Stamp {
   return { clientId, lineage, generation };
+}
+
+function issued(family: Family, token: Token | undefined, kind: 'access' | 'refresh') {
+  return token?.kind === kind && token.lineage === family.lineage && token.generation === family.generation &&
+    family.tokens.some(item => item.id === token.id && item.kind === kind && item.expires === token.expires);
 }
 
 export class Authority {
@@ -159,7 +168,11 @@ export class Authority {
     const family = this.vault.read<Family>('family', lineage);
     if (!family) return;
     if (!this.#allowed(family)) return this.vault.invalidate(lineage);
-    if (family.policy !== this.version) this.#save({ ...family, policy: this.version });
+    if (family.policy === this.version) return;
+    // Every build seals its own marker into each connection when it starts, so the marker tells who sealed this one last.
+    // Token rows are taken as stored only after a build that did not seal them.
+    const tokens = family.policy.startsWith(recordFormat) ? family.tokens : this.vault.storedTokens(family);
+    this.#save({ ...family, tokens, policy: this.version });
   }
 
   #current(expected: Stamp) {
@@ -175,7 +188,7 @@ export class Authority {
     const token = this.vault.token(id);
     this.signals.check(token?.kind === kind, 'stale');
     const family = this.vault.read<Family>('family', token.lineage);
-    this.signals.check(family && family.generation === token.generation, 'stale');
+    this.signals.check(family && issued(family, token, kind), 'stale');
     return this.#current(family);
   }
 
@@ -206,17 +219,20 @@ export class Authority {
     requireValid(expires_in > 0);
     const access_token = opaque();
     const refresh_token = opaque();
-    this.#save(family);
     const accessId = digest(access_token);
     const refreshId = boundDigest(family.clientId, refresh_token);
+    family.tokens = [
+      ...family.tokens.filter(({ kind, expires }) => kind === 'access' && expires > now).slice(-accessLimit),
+      { id: accessId, kind: 'access', expires: accessExpiry },
+      { id: refreshId, kind: 'refresh', expires: family.expires },
+    ];
+    this.#save(family);
     this.vault.recordToken('access', accessId, family, accessExpiry);
     this.vault.recordToken('refresh', refreshId, family, family.expires);
     const recheck = () => {
       const current = this.#fromToken(accessId, 'access');
-      const refresh = this.vault.token(refreshId);
       requireValid(current.clientId === family.clientId && current.lineage === family.lineage && current.generation === family.generation &&
-        current.credential.expiresAt > Date.now() && refresh?.kind === 'refresh' &&
-        refresh.lineage === family.lineage && refresh.generation === family.generation);
+        current.credential.expiresAt > Date.now() && issued(current, this.vault.token(refreshId), 'refresh'));
     };
     return { token_type: 'Bearer', access_token, refresh_token, expires_in, scope: 'mcp', recheck };
   }
@@ -241,6 +257,7 @@ export class Authority {
         app: offer.app, selected: offer.selected, policy: this.version,
         subject: subject(offer.identity), identity: offer.identity, credential: offer.credential,
         absolute: Date.now() + (clientId === this.issuer + checkPath ? checkLifetime : 90 * day), expires: 0,
+        tokens: [],
       };
       this.vault.recordToken('redeemed', proof, family, family.absolute);
       return this.#tokens(family);
@@ -338,8 +355,7 @@ export class Authority {
     const family = this.#fromToken(id, 'access');
     const live = () => {
       const current = this.#current(family);
-      const token = this.vault.token(id);
-      requireValid(token?.kind === 'access' && token.lineage === family.lineage && token.generation === family.generation);
+      requireValid(issued(current, this.vault.token(id), 'access'));
       return current;
     };
     const recheck = () => this.signals.check(live().credential.expiresAt > Date.now(), 'stale');

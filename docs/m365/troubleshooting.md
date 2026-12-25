@@ -32,7 +32,7 @@ The scripts on Microsoft's page remove every grant of the application, so do not
 | --- | --- |
 | `turned_off` with a name | The request needs something the user left off. Only the user can turn it on, by connecting again |
 | `turned_off` with "This address is not covered" | The connector does not recognize the address. Check its spelling against the Graph reference. Only a connection with everything turned on can send it |
-| `subscriptions_blocked` | The connector recognized a [change to a subscription](permissions.md#subscription-changes-are-blocked-at-every-level). Change an item with that name by its ID |
+| `subscriptions_blocked` | The connector recognized a [change to a subscription](permissions.md#subscription-changes-are-blocked-at-every-level). Change an item with that name by its ID. A JSON body cannot have a property with that name |
 | `read_only` | The client marked this call as read-only and named a method other than GET. This includes a POST that only reads |
 | `invalid_arguments` | The path, a header, the query or the body breaks a [rule of the tool](../clients/tools.md#execute) |
 | `too_large` | The Graph request in the call is over 256 KiB, or a response over 512 KiB could not become a download |

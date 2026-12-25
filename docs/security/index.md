@@ -31,7 +31,7 @@ This applies to every server built on it, including the connector.
 | Access levels | One Entra application for each level. Each time Entra issues tokens for a connection, the workload scopes it reports for the delegated grant must equal the level's. Identity scopes are left out |
 | Unfinished sign-ins | Limited in total and for each source address, together with lookups of client metadata. The proxy reference has [the numbers and how sources are counted](../proxy/reference.md#lifetimes-and-limits). Many sources together can still fill the totals, and [one invited member can hold every sign-in slot](threat-model.md#p-25). The operator's control for that is [an edge rate limit](../proxy/operate.md#limit-sign-ins-at-the-edge), which is a recommendation this project does not configure |
 | Isolation | Each credential maps to one connection and one account |
-| Tokens | Microsoft tokens stay in encrypted storage and reach the request handler only while it sends a call. MCP credentials are stored as digests |
+| Tokens | Microsoft tokens stay in encrypted storage and reach the request handler only while it sends a call. MCP credentials are stored as digests, and the encrypted connection record lists the ones that work |
 | Lifetimes | Codes last up to 60 seconds, access tokens up to 15 minutes and connections up to 90 days. Refresh tokens change at each use. See [all limits](../proxy/reference.md#lifetimes-and-limits) |
 | Worker identity | Federated credential pinned to one Cloudflare account and one Worker. No stored client secret |
 | Download links | Links issued by the proxy are random, single use and valid for at most 5 minutes. Stored as a digest with an encrypted request. They end with the access token, connection or invitation that created them. Files are sent as generic downloads and are never rendered |
@@ -41,7 +41,7 @@ This applies to every server built on it, including the connector.
 | Control | Behavior |
 | --- | --- |
 | User choices | Every request, batch part and download is checked against what the user turned on. Addresses the connector does not recognize are refused unless everything is on |
-| Subscriptions | Creating, changing and deleting Graph subscriptions through recognized addresses is refused at every level, also in a batch. The rule is a pattern match with [known limits](threat-model.md#c-07) |
+| Subscriptions | Creating, changing and deleting Graph subscriptions is refused at every level, also in a batch or inside the JSON body of another change. The rule compares names and has [known limits](threat-model.md#c-07) |
 | Requests | No account selector and no tool that returns a Microsoft token. Graph host only, versioned paths, an allowlist of headers, size and time limits, no retries, redirect targets withheld |
 
 ## What it does not do
@@ -69,4 +69,4 @@ These are for the connector. A developer using the proxy has [a list of their ow
 
 ## Remaining exposure
 
-A stolen MCP bearer works until it expires or the connection is cut off. Trusted code and anyone who can deploy the Worker can read plaintext tokens in memory. Anyone who can write to the Durable Object's storage can [give themselves access to a stored connection](threat-model.md#p-20) without a key. The Worker holds tokens for all three levels, so a compromised Worker exposes them all. A policy mistake can offer a higher level than intended. Local tests cannot show that the deployed platform enforces isolation, federation or limits.
+A stolen MCP bearer works until it expires or the connection is cut off. Trusted code and anyone who can deploy the Worker can read plaintext tokens in memory. Anyone who can write to the Durable Object's storage can end connections and [put back earlier copies of records](threat-model.md#p-20) without a key. The Worker holds tokens for all three levels, so a compromised Worker exposes them all. A policy mistake can offer a higher level than intended. Local tests cannot show that the deployed platform enforces isolation, federation or limits.

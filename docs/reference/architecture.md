@@ -38,7 +38,7 @@ flowchart TB
 
 | Credential | Held by | Purpose |
 | --- | --- | --- |
-| Opaque MCP bearer | The MCP client | Selects one connection. It carries no Microsoft token |
+| Opaque MCP bearer | The MCP client | Selects one connection. It carries no Microsoft token. The Worker stores a digest of it and accepts it only if the encrypted connection record lists that digest |
 | Workers OIDC assertion | The Worker, at run time | Authenticates the Worker to Entra |
 | Delegated access and refresh tokens | The encrypted grant store | Call Graph for one user. No tool returns them |
 | Storage keys and policy | Worker secret bindings | Encrypt stored state and list invited tenants, members and allowed permissions |
@@ -101,7 +101,7 @@ The Worker sends each request once and never retries. A file or large result ret
 | Choices | The user, for each connection | What the connector lets through, and the lowest level that covers it. The level sets the application used for sign-in and renewal, and so the permissions requested. It can hold more than the user chose |
 | The user's own access | Microsoft 365 | Graph returns only what this person can already reach |
 
-The connector adds one fixed rule. It refuses requests that it recognizes as creating, changing or deleting a [subscription](../m365/permissions.md#subscription-changes-are-blocked-at-every-level), for every connection. The rule has [known limits](../security/threat-model.md#c-07). The connector has no approval step for writes. The MCP client decides when to ask the user before a write.
+The connector adds one fixed rule. It refuses requests that it recognizes, from the address or a JSON body, as creating, changing or deleting a [subscription](../m365/permissions.md#subscription-changes-are-blocked-at-every-level), for every connection. The rule has [known limits](../security/threat-model.md#c-07). The connector has no approval step for writes. The MCP client decides when to ask the user before a write.
 
 ## Clients
 

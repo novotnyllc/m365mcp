@@ -300,3 +300,73 @@ test("subscriptions can be read but never created or changed, directly or in a b
   }
   assert.equal(f.calls, 7);
 });
+
+const blocked = { code: "subscriptions_blocked" };
+// Sends one request alone and as the second step of a batch.
+const both = (f: ReturnType<typeof fixture>, part: { method: string; path: string; body?: unknown; headers?: object }) => {
+  const { path: url, ...rest } = part;
+  return [{ ...part, path: "/v1.0" + url }, { path: "/beta/$batch", method: "POST",
+    body: { requests: [{ id: "a", method: "GET", url: "/me" }, { id: "b", url, ...rest }] } }].map(input => () => graphRequest(f.grant, input));
+};
+
+test("a subscription is refused however its address is encoded or punctuated, alone and in a batch", async t => {
+  const f = fixture(t);
+  for (const path of [
+    // Encoded more than once.
+    "/%2573ubscriptions", "/%252573ubscriptions", "/%25%37%33ubscriptions", "/x%252Fsubscriptions", "/me/%25FF%252F%2573ubscriptions", "/subscriptions%252Fid", "/%2525252573ubscriptions",
+    // Colons outside a file path, and a file path that ends just before the name.
+    "/me:/subscriptions", "/users/x:/subscriptions/id", "/x:/subscriptions:/y", "/root:subscriptions", "/me/drive/root:/a.txt:subscriptions", "/me/drive/root:/a%253A/subscriptions",
+    "/x%253A/subscriptions", "/me/drive/root:/a:/b:/subscriptions", "/me/events:/subscriptions", "/drivesx:/subscriptions",
+    // Punctuation and spaces around the name.
+    "/subscriptions.", "/subscriptions..", "/subscriptions./id", "/subscriptions;v=1/id", "/subscriptions;", "/subscriptions()", "/subscriptions(id='x')", "/subscriptions/$ref", "/subscriptions,", "/subscriptions'",
+    "/subscriptions:", "/subscriptions::$DATA", "/subscriptions%3Fa", "/subscriptions%23a", "/subscriptions%25", "/subscriptions%2500", "/subscriptions%E2%80%8B", "/subscriptions%20.", "/%20subscriptions", "/%E2%80%8Bsubscriptions",
+    "/microsoft.graph.subscriptions", "/v1.0/subscriptions", "/beta/subscriptions", "/%252473/subscriptions",
+  ]) {
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) for (const send of both(f, { method, path })) await assert.rejects(send, blocked, method + path);
+  }
+  assert.equal(f.calls, 0);
+  for (const path of ["/subscriptions", "/subscriptions/id", "/subscriptions('id')", "/%2573ubscriptions"]) for (const send of both(f, { method: "GET", path })) await send();
+  for (const [path, method = "POST"] of [["/me/drive/items/1/children/subscriptions.txt/content", "PUT"], ["/me/drive/items/1/children/%73ubscriptions.txt/content", "PUT"],
+    ["/me/drive/root:/subscriptions.txt:/content", "PUT"], ["/me/drive/root:/subscriptions/a%20b.txt:/content", "PUT"], ["/me/drive/root%3A/subscriptions/a.txt%3A/content", "PUT"],
+    ["/me/drive/root:%2Fsubscriptions%2Fa.txt:/content", "PUT"], ["/drives/d/items/i:/subscriptions/100%25.txt:/content", "PUT"], ["/me/drive/root:/a%2520b.txt:/content", "PUT"],
+    ["/sites/a.example:/sites/x:/drive/root:/subscriptions/a.txt:/content", "PUT"], ["/teams/t/channels/19:a@thread.tacv2/filesFolder:/subscriptions/a.txt:/content", "PUT"],
+    ["/me/drive/root:/subscriptions", "PATCH"], ["/users/subscriptions@example.com/sendMail"], ["/subscriptions-report"], ["/me/drive/items/1/workbook/worksheets('Subscriptions')/range"],
+  ]) for (const send of both(f, { method: method!, path: path! })) await send();
+  assert.equal(f.calls, 36);
+});
+
+test("a subscription inside a body or a link target is refused, and other text is not read", async t => {
+  const f = fixture(t);
+  const path = "/me/drive/items/1/children";
+  const target = "https://graph.microsoft.com/v1.0/subscriptions/id";
+  const deep = { name: "a", folder: {}, children: [{ name: "b", Subscriptions: [{ notificationUrl: "https://other.test" }] }] };
+  for (const body of [{ subscriptions: [] }, deep, [[deep]], { "subscriptions@odata.bind": ["x"] }, { " subscriptions ": null }, { SUBSCRIPTIONS: {} },
+    { "owner@odata.bind": target }, { "items@odata.bind": ["users/x", "Subscriptions('id')"] }, { "@odata.id": target }, { "x@bind": "/%2573ubscriptions/id" }, JSON.stringify(deep)]) {
+    for (const send of both(f, { method: "POST", path, body })) await assert.rejects(send, blocked, JSON.stringify(body));
+  }
+  // A content type that only resembles JSON.
+  for (const send of both(f, { method: "POST", path, body: " " + JSON.stringify(deep), headers: { "Content-Type": "application/json charset=utf-8" } })) await assert.rejects(send, blocked);
+  assert.equal(f.calls, 0);
+  const text = '"subscriptions": [] at https://graph.microsoft.com/v1.0/subscriptions/id';
+  const mail = { message: { subject: "subscriptions", body: { contentType: "Text", content: text } } };
+  for (const part of [{ path: "/me/sendMail", body: mail }, { path: "/me/messages/id/reply", body: { comment: text } },
+    { path, body: { name: "subscriptions", folder: {}, subscriptionsCount: 1, parentReference: { path: "/drive/root:/subscriptions" } } },
+    { path: "/groups", body: { "owners@odata.bind": ["https://graph.microsoft.com/v1.0/users/subscriptions@example.com"] } },
+    // An upload is not JSON, whatever the file holds.
+    { method: "PUT", path: "/me/drive/root:/a.json:/content", body: JSON.stringify(deep), headers: { "Content-Type": "text/plain" } }]) {
+    for (const send of both(f, { method: "POST", ...part })) await send();
+  }
+  assert.equal(f.calls, 10);
+});
+
+test("a batch step cannot be absolute, and a batch cannot hide in another one", async t => {
+  const f = fixture(t);
+  const step = { id: "a", method: "POST", url: "/subscriptions", body: {} };
+  const post = (path: string, part: object) => graphRequest(f.grant, { path, method: "POST", body: { requests: [part] } });
+  await assert.rejects(post("/v1.0/$batch", { ...step, url: origin + "/v1.0/subscriptions" }), invalid);
+  for (const name of ["%2524batch", "%252524batch", "$batch.", "$batch;v=1", "$batch()", "%20$batch", "v1.0/$batch", "me:/$batch"]) {
+    await assert.rejects(post("/v1.0/" + name, step), invalid, name);
+    await assert.rejects(post("/v1.0/$batch", { ...step, url: "/" + name, body: { requests: [step] } }), invalid, name);
+  }
+  assert.equal(f.calls, 0);
+});

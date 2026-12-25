@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { opaque } from '../src/clients.ts';
+import { digest, opaque } from '../src/clients.ts';
 import { Keyring, Vault } from '../src/state.ts';
 import { apps, fixture, issuer, location, oid, other, tid } from './flow.mjs';
+import { client } from './provider.mjs';
 
 const day = 86_400_000;
 function clock(t) {
@@ -512,4 +513,235 @@ test('Connections from the earlier permission picker end once and keep registrat
   const state = await (await f.call(fresh.access_token)).json();
   assert.equal(state.profile, profile);
   assert.equal(state.level, 'read');
+});
+
+const insertToken = (f, row) => f.db.sql.exec('INSERT INTO broker_tokens VALUES (?,?,?,?,?)', row.id, row.kind, row.lineage, row.generation, row.expires);
+const tokenRow = (f, kind, lineage) => f.db.sql.exec('SELECT * FROM broker_tokens WHERE kind=? AND lineage=?', kind, lineage).one();
+const lineageOf = async (f, pair) => (await (await f.call(pair.access_token)).json()).lineage;
+const oldMarker = () => 'levels-v2:' + opaque();
+// Leaves every connection as the previous build seals it. That build keeps a token list it does not know, and does not update it.
+function sealAsPreviousBuild(f, tokens = family => family.tokens) {
+  const vault = new Vault(f.db, f.env, f.options.audience);
+  const policy = oldMarker();
+  for (const { id } of f.db.sql.exec("SELECT id FROM broker_records WHERE kind='family'")) {
+    const family = vault.read('family', id);
+    vault.put('family', id, family, { ...family, tokens: tokens(family), policy });
+  }
+  f.db.sql.exec('UPDATE broker_policy SET version=?', policy);
+}
+
+test('A planted token row is refused, also after a restart and a policy change', async t => {
+  const f = fixture(t);
+  const pair = await f.connect();
+  const lineage = await lineageOf(f, pair);
+  const access = opaque();
+  const refresh = opaque();
+  const row = { lineage, generation: 1, expires: Date.now() + day };
+  insertToken(f, { ...row, id: digest(access), kind: 'access' });
+  insertToken(f, { ...tokenRow(f, 'refresh', lineage), id: digest(JSON.stringify([client, refresh])) });
+  const refused = async () => {
+    assert.equal((await f.call(access)).status, 401);
+    assert.equal((await f.refresh(refresh)).status, 400);
+  };
+  await refused();
+  f.restart();
+  await refused();
+  f.policy.version = 'v2';
+  f.restart();
+  await refused();
+  // An edited marker makes the proxy clean up, and never makes it trust the rows again.
+  f.db.sql.exec('UPDATE broker_policy SET version=?', oldMarker());
+  f.restart();
+  await refused();
+  assert.equal((await f.call(pair.access_token)).status, 200);
+  assert.equal((await f.refresh(pair.refresh_token)).status, 200);
+});
+
+test('A token row is refused after any change to its expiry, connection, generation or kind', async t => {
+  const f = fixture(t);
+  const pair = await f.connect();
+  const lineage = await lineageOf(f, pair);
+  const victim = await lineageOf(f, await f.connect('send'));
+  for (const [kind, use, ok, refused] of [['access', () => f.call(pair.access_token), 200, 401], ['refresh', () => f.refresh(pair.refresh_token), 200, 400]]) {
+    const row = tokenRow(f, kind, lineage);
+    for (const change of [{ expires: row.expires + 1 }, { expires: row.expires + 80 * day }, { expires: row.expires - 1 }, { lineage: victim }, { generation: 2 },
+      { kind: kind === 'access' ? 'refresh' : 'access' }]) {
+      f.db.sql.exec('DELETE FROM broker_tokens WHERE id=?', row.id);
+      insertToken(f, { ...row, ...change });
+      assert.equal((await use()).status, refused, kind + JSON.stringify(change));
+    }
+    f.db.sql.exec('DELETE FROM broker_tokens WHERE id=?', row.id);
+    insertToken(f, row);
+    assert.equal((await use()).status, ok);
+  }
+});
+
+test('A refresh token stays spent when its marker is deleted or turned back, and an intact marker still ends the connection', async t => {
+  const f = fixture(t);
+  const first = await f.connect();
+  const lineage = await lineageOf(f, first);
+  const unused = tokenRow(f, 'refresh', lineage);
+  const second = await (await f.refresh(first.refresh_token)).json();
+  const spent = tokenRow(f, 'spent', lineage);
+  f.db.sql.exec('DELETE FROM broker_tokens WHERE id=?', spent.id);
+  assert.equal((await f.refresh(first.refresh_token)).status, 400);
+  for (const row of [unused, { ...spent, kind: 'refresh' }]) {
+    insertToken(f, row);
+    assert.equal((await f.refresh(first.refresh_token)).status, 400);
+    f.restart();
+    assert.equal((await f.refresh(first.refresh_token)).status, 400);
+    f.db.sql.exec('DELETE FROM broker_tokens WHERE id=?', spent.id);
+  }
+  // The earlier access token keeps working until its own expiry.
+  assert.equal((await f.call(first.access_token)).status, 200);
+  assert.equal((await f.call(second.access_token)).status, 200);
+  insertToken(f, spent);
+  assert.equal((await f.refresh(first.refresh_token)).status, 400);
+  assert.equal((await f.call(second.access_token)).status, 401);
+  assert.equal((await f.refresh(second.refresh_token)).status, 400);
+});
+
+test('Connections from a build that did not seal its tokens keep them, and rows planted after the upgrade are refused', async t => {
+  const f = fixture(t);
+  const pairs = [await f.connect(), await f.connect('send')];
+  const lineage = await lineageOf(f, pairs[0]);
+  const legacy = tokenRow(f, 'access', lineage);
+  sealAsPreviousBuild(f, () => undefined);
+  f.restart();
+  for (const pair of pairs) assert.equal((await f.call(pair.access_token)).status, 200);
+  const planted = opaque();
+  insertToken(f, { ...legacy, id: digest(planted) });
+  // The marker of the installation is not authenticated. Turning it back must not repeat the upgrade.
+  f.db.sql.exec('UPDATE broker_policy SET version=?', oldMarker());
+  f.restart();
+  assert.equal((await f.call(planted)).status, 401);
+  for (const pair of pairs) {
+    const next = await f.refresh(pair.refresh_token);
+    assert.equal(next.status, 200);
+    assert.equal((await f.call((await next.json()).access_token)).status, 200);
+  }
+});
+
+test('Tokens issued by the previous build during a rollback work after the next upgrade', async t => {
+  const f = fixture(t);
+  const pair = await f.connect();
+  const lineage = await lineageOf(f, pair);
+  const before = tokenRow(f, 'refresh', lineage);
+  const refresh = opaque();
+  sealAsPreviousBuild(f);
+  // What the previous build stores when it renews.
+  f.db.sql.exec("UPDATE broker_tokens SET kind='spent' WHERE id=?", before.id);
+  insertToken(f, { ...before, id: digest(JSON.stringify([client, refresh])) });
+  f.restart();
+  assert.equal((await f.refresh(refresh)).status, 200);
+  assert.equal((await f.refresh(pair.refresh_token)).status, 400);
+  assert.equal((await f.call(pair.access_token)).status, 401);
+});
+
+test('A sealed record holds a bounded number of earlier access tokens', async t => {
+  const f = fixture(t);
+  const first = await f.connect();
+  let current = first;
+  for (let i = 0; i < 64; i++) current = await (await f.refresh(current.refresh_token)).json();
+  assert.equal((await f.call(first.access_token)).status, 200);
+  current = await (await f.refresh(current.refresh_token)).json();
+  assert.equal((await f.call(first.access_token)).status, 401);
+  assert.equal((await f.call(current.access_token)).status, 200);
+});
+
+test('A key can be removed after rotation, and removing it earlier stops the start until it is back', async t => {
+  const f = fixture(t);
+  const pair = await f.connect();
+  const spent = pair.refresh_token;
+  const current = await (await f.refresh(spent)).json();
+  const { a } = JSON.parse(f.env.BROKER_KEYS).keys;
+  const b = opaque();
+  const keys = value => { f.env.BROKER_KEYS = JSON.stringify(value); };
+  const stored = () => JSON.stringify(['broker_records', 'broker_tokens', 'broker_policy'].map(table => f.db.sql.exec('SELECT * FROM ' + table).toArray()));
+  const before = stored();
+  keys({ active: 'b', keys: { b } });
+  assert.throws(f.restart, /Missing encryption key/);
+  assert.equal(stored(), before);
+  keys({ active: 'a', keys: { a } });
+  f.restart();
+  assert.equal((await f.call(current.access_token)).status, 200);
+  keys({ active: 'b', keys: { a, b } });
+  f.restart();
+  assert.deepEqual(f.db.sql.exec('SELECT DISTINCT kid FROM broker_records').map(row => row.kid), ['b']);
+  assert.equal((await f.call(current.access_token)).status, 200);
+  keys({ active: 'b', keys: { b } });
+  f.restart();
+  assert.equal((await f.call(current.access_token)).status, 200);
+  const next = await (await f.refresh(current.refresh_token)).json();
+  assert.equal((await f.call(next.access_token)).status, 200);
+  assert.equal((await f.refresh(spent)).status, 400);
+  assert.equal((await f.call(next.access_token)).status, 401);
+});
+
+test('An unfinished sign-in under a removed key stops the start for at most ten minutes', async t => {
+  const advance = clock(t);
+  const f = fixture(t);
+  await f.start();
+  const b = opaque();
+  f.env.BROKER_KEYS = JSON.stringify({ active: 'b', keys: { b } });
+  assert.throws(f.restart, /Missing encryption key/);
+  advance(600_000);
+  f.restart();
+  await f.connect();
+});
+
+test('A damaged connection record stops the start until it is repaired, removed or expired', async t => {
+  const advance = clock(t);
+  const f = fixture(t);
+  const pair = await f.connect();
+  const lineage = await lineageOf(f, await f.connect('send'));
+  const { body } = f.db.sql.exec('SELECT body FROM broker_records WHERE id=?', lineage).one();
+  const set = value => f.db.sql.exec('UPDATE broker_records SET body=? WHERE id=?', value, lineage);
+  const [kid, bytes] = JSON.parse(body);
+  const damaged = JSON.stringify([kid, (bytes[0] === 'A' ? 'B' : 'A') + bytes.slice(1)]);
+  set(damaged);
+  assert.throws(f.restart);
+  set(body);
+  f.restart();
+  assert.equal((await f.call(pair.access_token)).status, 200);
+  set(damaged);
+  f.db.sql.exec('UPDATE broker_records SET expires=expires+1 WHERE id=?', lineage);
+  assert.throws(f.restart);
+  f.db.sql.exec('DELETE FROM broker_records WHERE id=?', lineage);
+  f.restart();
+  assert.equal((await f.call(pair.access_token)).status, 200);
+  const only = f.db.sql.exec("SELECT id FROM broker_records WHERE kind='family'").one().id;
+  f.db.sql.exec('UPDATE broker_records SET body=? WHERE id=?', damaged, only);
+  assert.throws(f.restart);
+  advance(30 * day);
+  f.restart();
+  await f.connect();
+});
+
+test('A sealed record is refused after its owner or expiry is edited', async t => {
+  const f = fixture(t);
+  const pair = await f.connect();
+  for (const edit of ["subject='x'", 'expires=expires+1', 'generation=2']) {
+    const row = f.db.sql.exec("SELECT * FROM broker_records WHERE kind='family'").one();
+    f.db.sql.exec('UPDATE broker_records SET ' + edit);
+    assert.equal((await f.call(pair.access_token)).status, 503, edit);
+    f.db.sql.exec('UPDATE broker_records SET subject=?, expires=?, generation=?', row.subject, row.expires, row.generation);
+  }
+  assert.equal((await f.call(pair.access_token)).status, 200);
+});
+
+test('An earlier copy of a sealed connection brings back only the tokens it lists', async t => {
+  const f = fixture(t);
+  const first = await f.connect();
+  const lineage = await lineageOf(f, first);
+  const saved = f.db.sql.exec('SELECT * FROM broker_records WHERE id=?', lineage).one();
+  const row = tokenRow(f, 'access', lineage);
+  const second = await (await f.refresh(first.refresh_token)).json();
+  f.db.sql.exec('UPDATE broker_records SET expires=?, body=? WHERE id=?', saved.expires, saved.body, lineage);
+  const planted = opaque();
+  insertToken(f, { ...row, id: digest(planted) });
+  f.restart();
+  assert.equal((await f.call(first.access_token)).status, 200);
+  assert.equal((await f.call(second.access_token)).status, 401);
+  assert.equal((await f.call(planted)).status, 401);
 });

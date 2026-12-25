@@ -21,7 +21,7 @@ Edit the name and variables in the copy. Leave `ENTRA_OIDC_ISSUER` and `ENTRA_OI
 
 ## Create the secrets
 
-The proxy needs two secrets. `BROKER_KEYS` encrypts stored record bodies, including Microsoft credentials, and dynamic registrations. Other columns, such as times and digests of tokens, stay readable. `BROKER_POLICY` is your list of who may connect. The proxy also requires a valid Microsoft sign-in as a member. Start with a random key and a policy that invites nobody.
+The proxy needs two secrets. `BROKER_KEYS` encrypts stored record bodies, including Microsoft credentials, and dynamic registrations. Other columns, such as times and digests of tokens, stay readable. The encryption also protects the list of tokens that work, so a [changed token row is refused](../security/threat-model.md#p-20). `BROKER_POLICY` is your list of who may connect. The proxy also requires a valid Microsoft sign-in as a member. Start with a random key and a policy that invites nobody.
 
 ```sh
 (umask 077
@@ -129,7 +129,7 @@ A stored record can be read only with the key that encrypted it. If a key is mis
 Follow these steps for a routine change.
 
 1. Add a new key to `BROKER_KEYS`, set it as `active` and keep the old key. Upload the secret.
-2. [Confirm that the new key is active](#confirm-that-a-change-is-active). The object encrypts every stored record again when it starts with the new key.
+2. [Confirm that the new key is active](#confirm-that-a-change-is-active). The object encrypts every stored record again when it starts with the new key, including the list of tokens that work.
 3. Check that an existing connection still works, then remove the old key.
 
 Clients that used dynamic registration carry their registration in their own identifier, encrypted with the old key. They must register again before their next sign-in once that key is removed.
@@ -151,16 +151,19 @@ A new key does not protect a copy of the database that someone already took. Ask
 
 Run a version at or after commit `5c8ccaf8`. Earlier ones have [known problems](https://github.com/novotnyllc/m365mcp/security/advisories/GHSA-7hr2-26gg-fjff).
 
-Send all traffic to the new version, and avoid gradual rollouts. Stored connections carry a format marker, and moving between formats works in one direction only.
+Send all traffic to the new version, and avoid gradual rollouts. Stored connections carry a format marker, and an earlier version accepts only the markers it knows. The current marker starts with `levels-v2:tokens:`. You can see it in the `version` column of `broker_policy`.
 
 | Change | Effect |
 | --- | --- |
-| Upgrade to `5c8ccaf8` or later from `843b4232` through `a1dd7692` | Connections that the policy still allows stay. Unfinished sign-ins and unused download links end once |
+| Upgrade to the current version from `843b4232` or later | Connections that the policy still allows stay. Unfinished sign-ins and unused download links end once. The token rows stored at that moment are [accepted as they are](../security/threat-model.md#p-20), once |
 | Deploy a version with the same format, policy and levels | Nothing ends because of the format |
+| Roll back to a version from `5c8ccaf8` on that writes a bare `levels-v2:` marker | Connections stay. Unfinished sign-ins and unused download links end once. That version does not check token rows, so [the protection against changed rows](../security/threat-model.md#p-20) is off until you upgrade again. That upgrade keeps connections and accepts the rows it finds |
 | Roll back past `5c8ccaf8` after that version was active | Every connection ends, because earlier versions do not accept the newer marker |
 | Roll back past `5c8ccaf8` before that version handled its first request or alarm | The earlier version still accepts the stored connections and can [ignore what each person chose](../security/threat-model.md#c-14) |
 
 Keep the previous version available, and plan for these effects before you use it.
+
+To leave nothing behind from before token rows were checked, [replace the storage key](#rotate-storage-keys) after the upgrade. Earlier copies of records then no longer open once the old key is gone. If you suspect that someone changed the storage before the upgrade, close the policy once as well, so that everyone connects again.
 
 Restoring the Durable Object's storage to an earlier time [brings back connections that ended since](../security/threat-model.md#x-08).
 
