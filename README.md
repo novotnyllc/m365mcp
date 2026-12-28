@@ -1,4 +1,4 @@
-# m365mcp
+# Connector for M365
 
 Two pieces of software for connecting MCP clients to services that people sign in to with Microsoft Entra. Not affiliated with Microsoft.
 
