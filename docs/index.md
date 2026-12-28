@@ -1,4 +1,4 @@
-# m365mcp
+# Connector for M365 { #home }
 
 This repository holds two pieces of software for connecting MCP clients, such as chat and coding tools, to services that people sign in to with Microsoft Entra. Each is useful on its own. Not affiliated with Microsoft.
 

@@ -1,5 +1,5 @@
 [project]
-site_name = "m365mcp"
+site_name = "Connector for M365"
 site_url = "https://novotnyllc.github.io/m365mcp/"
 site_description = "Documentation for a proxy between MCP clients and APIs protected by Microsoft Entra, and for Connector for M365, which is built on it."
 repo_url = "https://github.com/novotnyllc/m365mcp"
