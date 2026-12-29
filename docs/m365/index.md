@@ -1,6 +1,6 @@
 # Set up Microsoft 365
 
-Follow these pages in order to connect your own organization. At the end, people you invite can connect an MCP client and choose what it can do.
+Follow these pages in order to connect your own organization. At the end, people you invite can connect an MCP client and choose what it can do. If you prefer to drive setup with a coding agent, use [Install with an agent](agent-install.md) or point the agent at [`llms.txt`](https://novotnyllc.github.io/m365mcp/llms.txt).
 
 | Step | Page | Who does it |
 | --- | --- | --- |

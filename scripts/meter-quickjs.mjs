@@ -5,7 +5,7 @@ import { verifyQuickJS } from "./verify-quickjs.mjs";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 
-// This pass accepts only the audited release-sync binary, never user modules.
+// This pass accepts only the pinned release-sync binary, never user modules.
 export async function meterQuickJS(bytes) {
   assert.equal(hash(bytes), "105c3bed22d457e43e3d1c3c1c6959fda62a8fe06f0fc8a985303c3a2be72232");
   const m = b.readBinary(bytes);

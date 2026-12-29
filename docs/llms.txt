@@ -1,0 +1,60 @@
+# Connector for M365
+
+> Self-hosted MCP server for Microsoft 365 (`apps/m365`) and reusable Entra OAuth proxy (`packages/broker`) running on Cloudflare Workers with Cloudflare OIDC federation (no client secrets). Not affiliated with Microsoft.
+
+## Quick facts
+
+- Repository: https://github.com/novotnyllc/m365mcp
+- Documentation: https://novotnyllc.github.io/m365mcp/
+- Runtime: Cloudflare Workers + SQLite Durable Object (`M365Broker`)
+- Local toolchain: Node 26.x, npm lockfile with `--ignore-scripts`, Azure CLI (`az`) for Entra setup
+- Packaging: Private workspace repository (no published npm package); install by checking out a tagged release
+
+## Local verification commands
+
+```sh
+git clone https://github.com/novotnyllc/m365mcp.git
+cd m365mcp
+git checkout v1.0.0
+npm ci --ignore-scripts
+npm run check
+npm run lint
+npm test
+npm run build
+npm run test:example
+npm run build:example
+```
+
+## Safety rules for automated agents
+
+- Never run `npm ci` or `npm install` without `--ignore-scripts`.
+- Never commit `apps/m365/private/`, storage keys, policies, or real tenant/user/application IDs.
+- Always run `scripts/setup-entra.ts` in plan-only mode first and require explicit human approval before `--apply <digest>`.
+- Require explicit human approval before `wrangler deploy`, `wrangler secret put`, tenant admin consent, or policy changes.
+- Remember that writes execute immediately when enabled; start tenants with `read-only` scopes unless the tenant administrator explicitly approves `standard` or `elevated`.
+
+## Installation and operation
+
+- [Install with an agent (machine-targeted runbook)](https://novotnyllc.github.io/m365mcp/m365/agent-install/): Step-by-step automated setup with explicit human checkpoints
+- [Set up Microsoft 365 (human guide)](https://novotnyllc.github.io/m365mcp/m365/): Prerequisites and overview
+- [1. Register in Entra](https://novotnyllc.github.io/m365mcp/m365/setup/): Create Read-only, Standard, and Elevated Entra apps
+- [2. Deploy the Worker](https://novotnyllc.github.io/m365mcp/m365/deploy/): Build, configure private Wrangler settings, deploy closed
+- [3. Open it to people](https://novotnyllc.github.io/m365mcp/m365/open/): Attach Worker OIDC identity, grant/verify consent, bind domain, invite members
+- [4. Connect and choose](https://novotnyllc.github.io/m365mcp/m365/connect/): End-user sign-in and per-ability consent choices
+- [Connect a client](https://novotnyllc.github.io/m365mcp/clients/): CLI and UI setup for Claude Code, Codex, Gemini, ChatGPT, VS Code, Cursor, OpenCode, and others
+- [Operate Connector for M365](https://novotnyllc.github.io/m365mcp/m365/operations/): Upgrades, rollbacks, and incident response
+
+## The proxy (for your own Entra-protected API)
+
+- [Why the proxy exists](https://novotnyllc.github.io/m365mcp/proxy/): Problem statement and packaging
+- [Start with the example](https://novotnyllc.github.io/m365mcp/proxy/example/): Working non-Graph example in `examples/entra-mcp`
+- [Put it in front of your API](https://novotnyllc.github.io/m365mcp/proxy/your-api/): Integration guide
+- [Operate the proxy](https://novotnyllc.github.io/m365mcp/proxy/operate/): Secrets, policy, key rotation, monitoring
+
+## Security and reference
+
+- [Security overview](https://novotnyllc.github.io/m365mcp/security/): Controls, limits, and operator responsibilities
+- [Threat model](https://novotnyllc.github.io/m365mcp/security/threat-model/): Full STRIDE + OAuth/MCP threat model
+- [Report a vulnerability](https://novotnyllc.github.io/m365mcp/security/reporting/): Private disclosure process
+- [Architecture](https://novotnyllc.github.io/m365mcp/reference/architecture/): System and client rules
+- [Permissions](https://novotnyllc.github.io/m365mcp/m365/permissions/): Access levels, per-ability mapping, and subscription rules
