@@ -141,6 +141,13 @@ Capture the printed `ENTRA_OIDC_ISSUER` (`https://oidc.cloudflare.com/accounts/<
 
 ### Step 5. Attach Worker identity and verify Entra consent
 
+Export the Worker identity values printed in Step 4:
+
+```sh
+CF_ISSUER="https://oidc.cloudflare.com/accounts/<account-id>"
+CF_SUBJECT="worker:<worker-id>"
+```
+
 For each of the three applications, preview and (after approval) apply the federated credential binding to `CF_ISSUER` and `CF_SUBJECT`, then verify:
 
 ```sh
@@ -156,7 +163,7 @@ node scripts/setup-entra.ts \
   --verify-registration
 ```
 
-For each level the tenant will offer, prepare the admin consent link (interactive terminal only) and hand it to the tenant administrator to approve in a browser, then verify consent:
+For each level the tenant will offer, prepare the admin consent check (interactive terminal only). If it prints a consent URL, hand it to the tenant administrator to approve in a browser. If it reports `already-approved` without printing a URL (for example on a resumed setup), proceed directly to `--verify-consent`. If it stops with `Incomplete tenant consent`, follow [If consent is incomplete](open.md#if-consent-is-incomplete).
 
 ```sh
 node scripts/setup-entra.ts \
@@ -165,7 +172,7 @@ node scripts/setup-entra.ts \
   --client-id "$CLIENT_ID" --issuer "$CF_ISSUER" --subject "$CF_SUBJECT" \
   --prepare-admin-consent
 
-# After administrator approves in browser:
+# After administrator approves in browser (or if already-approved):
 node scripts/setup-entra.ts \
   --subscription "$SUBSCRIPTION" --tenant "$TENANT" --operator "$OPERATOR_OID" \
   --level "$LEVEL" --client-id "$CLIENT_ID" --origin "$ORIGIN" \
@@ -175,24 +182,26 @@ node scripts/setup-entra.ts \
 ### Step 6. Bind the custom domain and invite the first test member
 
 1. Add `"routes": [{ "pattern": "<hostname>", "custom_domain": true }]` to `apps/m365/private/wrangler.jsonc` and deploy after operator approval.
-2. Verify the public endpoints before inviting anyone:
+2. Verify all three public endpoints before inviting anyone (stop immediately if any check fails):
 
 ```sh
-curl -fsS "$ORIGIN/.well-known/oauth-authorization-server" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (d.issuer !== process.argv[1]) process.exit(1); console.log("issuer ok:", d.issuer)' "$ORIGIN"
-curl -fsS "$ORIGIN/clients/connection-check.json" > /dev/null && echo "connection-check ok"
+curl -fsS "$ORIGIN/.well-known/oauth-authorization-server" \
+  | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (d.issuer !== process.argv[1]) process.exit(1); console.log("issuer ok:", d.issuer)' "$ORIGIN" &&
+curl -fsS "$ORIGIN/clients/connection-check.json" > /dev/null && echo "connection-check ok" &&
 test "$(curl -s -o /dev/null -w '%{http_code}' "$ORIGIN/mcp")" = "401" && echo "unauthenticated 401 ok"
 ```
 
-3. Print the exact scope list for the approved level (start with `read-only`):
+3. Print the exact scope list for the highest level the operator approved (`read-only`, `standard`, or `elevated`; default to `read-only`):
 
 ```sh
-node -e 'import("./packages/graph/src/scopes.ts").then(m => console.log(JSON.stringify(m.levelScopes["read-only"])))'
+APPROVED_LEVEL="read-only" # or "standard" / "elevated" if explicitly approved
+node -e 'import("./packages/graph/src/scopes.ts").then(m => { const s = m.levelScopes[process.argv[1]]; if (!s) process.exit(1); console.log(JSON.stringify(s)); })' "$APPROVED_LEVEL"
 ```
 
-4. Update `apps/m365/private/policy.json` with the tenant ID, optional `label`, the single test member's lowercase object ID under `invited`, and the printed `scopes`. Upload after operator approval and confirm the new version has 100% traffic:
+4. Update `apps/m365/private/policy.json` with the tenant ID, optional `label`, the single test member's lowercase object ID under `invited`, and the printed `scopes`. Upload after operator approval, then follow [Confirm that a change is active](../proxy/operate.md#confirm-that-a-change-is-active) to verify both 100% traffic and that the Durable Object has loaded the new policy version before starting the sign-in test:
 
 ```sh
-npx wrangler secret put BROKER_POLICY --config "$APP/private/wrangler.jsonc" < "$APP/private/policy.json"
+npx wrangler secret put BROKER_POLICY --config "$APP/private/wrangler.jsonc" < "$APP/private/policy.json" &&
 npx wrangler deployments status --config "$APP/private/wrangler.jsonc"
 ```
 
