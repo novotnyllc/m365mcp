@@ -1004,7 +1004,7 @@ Each part of a batch goes through the same checks. So does a download when its l
 - **Control.** The code workflow uses no configured secret and does not deploy. GitHub [creates a token for every job][gh-token], which is limited here to reading repository contents and is not kept after checkout. The documentation workflow builds this site with the same limits. Its separate deploy job runs only for `main`. That job can publish to GitHub Pages and request an identity token for it, and it runs no code from the repository. Neither workflow can reach a Worker or its account. Every action is pinned to a full commit, which [GitHub recommends][gh-actions]. The Node and Python versions are exact.
 - **Code.** [ci.yml] and [docs.yml].
 - **Test.** **Untested.** The settings are visible in the files.
-- **Remaining risk.** The runner image is chosen by label and changes over time. Branch protection and who can merge are repository settings outside the code. A malicious change that is merged reaches users with the next deployment, and can change what this site tells operators to run. No step fails when a dependency has a known vulnerability.
+- **Remaining risk.** The runner image is chosen by label and changes over time. Branch protection and who can merge are repository settings outside the code. A malicious change that is merged reaches users with the next deployment, and can change what this site tells operators to run. The code workflow runs `npm audit --audit-level=moderate` against the lockfile, which catches only advisories known to the npm registry at the time of the run.
 
 <a id="x-05"></a>
 ### X-05 A malicious or vulnerable package
@@ -1015,7 +1015,7 @@ Each part of a batch goes through the same checks. So does a download when its l
 - **Control.** Direct dependencies from the registry are exact versions. References between the project's own packages use `*` and resolve inside the repository. The lockfile records a SHA-512 hash for each registry package, and [`npm ci`][npm-ci] fails when the lockfile and the manifest disagree. `--ignore-scripts` stops [install scripts][npm-config] from running. The documentation site uses its own set of Python packages, pinned by version and hash, one bundled browser script for diagrams and one link checker pinned by hash. None of them takes part in the Worker build.
 - **Code.** [package.json], [package-lock.json], [ci.yml], [requirements-docs.txt].
 - **Test.** "all registry dependencies have integrity hashes and license metadata" in [workspace.test.ts].
-- **Remaining risk.** A hash proves that a package is the one that was locked. It says nothing about whether that version is safe. Build tools such as Wrangler and esbuild run on the machine that deploys and could change the output or use its credentials. `npm ci` can report known vulnerabilities, but no CI step fails on them, and CI does not check [registry signatures or provenance][npm-audit]. Updating dependencies is a manual task.
+- **Remaining risk.** A hash proves that a package is the one that was locked. It says nothing about whether that version is safe. Build tools such as Wrangler and esbuild run on the machine that deploys and could change the output or use its credentials. CI runs `npm audit --audit-level=moderate` to fail on moderate or higher advisories known to the npm registry, and does not check [registry signatures or provenance][npm-audit]. Updating dependencies is a manual task.
 
 <a id="x-06"></a>
 ### X-06 Deployed code that differs from the repository
@@ -1075,7 +1075,7 @@ Each part of a batch goes through the same checks. So does a download when its l
 - **Control.** The interpreter build accepts one exact QuickJS binary, adds an instruction counter and compares the result with a digest in the code. A second script inspects the compiled result without relying on that digest. It checks the imports, memory, counter and every function. The catalog generator accepts only inputs with known digests.
 - **Code.** [meter-quickjs.mjs], [verify-quickjs.mjs], [guest.mjs], [program-version.ts], [generate.mjs].
 - **Test.** "the build rejects even a single-byte change to the upstream interpreter" and "the activation digest names the exact metered interpreter" in [meter-quickjs.test.mjs]. "inspect the emitted interpreter independently of its digest" in [verify-quickjs.test.mjs]. The digest check of the catalog generator is **untested**.
-- **Remaining risk.** A pin proves which binary is used. This project did not audit the upstream QuickJS binary or rebuild it from source. A comment in [meter-quickjs.mjs] calls it "audited", which overstates what was done. The catalog affects endpoint suggestions and tests, and it grants nothing.
+- **Remaining risk.** A pin proves which binary is used. This project did not audit the upstream QuickJS binary or rebuild it from source. The catalog affects endpoint suggestions and tests, and it grants nothing.
 
 ## 7. Accepted risks and what the design does not protect against
 
