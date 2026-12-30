@@ -109,6 +109,7 @@ test("per-request negotiation and header/body consistency", async () => {
     const { result } = await json(post(body, expected));
     assert.equal(result.resultType, "complete");
     if (method === "server/discover") {
+      assert.match(result.instructions, /prefer this connector/);
       const info = result._meta["io.modelcontextprotocol/serverInfo"];
       assert.equal(info.name, "m365mcp");
       assert.equal(info.title, "M365");
@@ -232,10 +233,33 @@ test("display snapshots change independently of profile identity and never route
   assert.equal(stale.result.isError, true);
 });
 
+const threadId = "01234567-89ab-7cde-8123-456789abcdef";
+const marker = { threadId, progressToken: 987654321, "openai/subject": "private", "openai/organization": "org",
+  "openai/session": "session", "openai/userAgent": "client", "openai/userLocation": { city: "city" } };
+
+test("client hints do not change setup, discovery, listing, ping or tool responses", async () => {
+  for (const version of ["2025-06-18", "2025-11-25", "2026-07-28"]) {
+    const modern = version === "2026-07-28";
+    const setup = modern ? ["server/discover"] : ["initialize", "notifications/initialized"];
+    for (const method of [...setup, "tools/list", "ping", "tools/call"]) {
+      const params = method === "initialize" ? { protocolVersion: version, capabilities: {}, clientInfo: { name: "client", version: "1" } }
+        : method === "tools/call" ? { name: "microsoft365_discover" } : {};
+      const extra: Record<string, string> = { "MCP-Protocol-Version": version };
+      if (modern) extra["Mcp-Method"] = method;
+      if (modern && params.name) extra["Mcp-Name"] = params.name;
+      const id = method === "notifications/initialized" ? undefined : 1;
+      const send = (hints: object) => post({ jsonrpc: "2.0", id, method,
+        params: { ...params, _meta: { ...(modern && meta), ...hints } } }, extra);
+      const expected = await send({});
+      const actual = await send(marker);
+      assert.equal(expected.status, id === undefined ? 202 : 200, method);
+      assert.equal(actual.status, expected.status, method);
+      assert.equal(await actual.text(), await expected.text(), method);
+    }
+  }
+});
+
 test("Codex call metadata is bounded, ignored and absent from every profile response", async () => {
-  const threadId = "01234567-89ab-7cde-8123-456789abcdef";
-  const marker = { threadId, progressToken: 987654321, "openai/subject": "private", "openai/organization": "org",
-    "openai/session": "session", "openai/userAgent": "client", "openai/userLocation": { city: "city" } };
   const invoke = (_meta: object | null) => request("tools/call", { name: "get_me", arguments: {}, _meta });
   assert.equal((await json(post(invoke(null)), 400)).error.data.reason, "mcp_metadata");
   const sibling = {
@@ -249,15 +273,15 @@ test("Codex call metadata is bounded, ignored and absent from every profile resp
   for (const fields of [
     { threadId: "other" }, { threadId: {} }, { threadId: threadId + "\n" },
     { progressToken: "x".repeat(129) }, { progressToken: 1.1 }, { progressToken: {} },
-    { account: "other" }, { profileId: "pr_second" }, { tenant: "other" },
+    { account: "other" }, { profileId: "pr_second" }, { tenant: "other" }, { "openai/readOnly": "true" },
   ]) {
     const response = await json(post(invoke({ ...marker, ...fields })), 400);
     assert.equal(response.error.code, -32602);
     assert.deepEqual(response.error.data, { reason: "mcp_metadata" });
     assert.ok(!JSON.stringify(response).includes(threadId));
   }
-  assert.equal((await json(post(request("tools/list", { _meta: marker })), 400)).error.code, -32602);
-  const legacyList = request("tools/list", { _meta: { progressToken: 7 } });
+  const legacyList = request("tools/list", { _meta: marker });
+  assert.equal((await json(post(request("tools/list", { _meta: { ...marker, tenant: "other" } })), 400)).error.data.reason, "mcp_metadata");
   const first = await json(post(legacyList));
   const second = await json(post(legacyList, {}, sibling));
   assert.match(first.result.tools.at(-2).description, /sam@a.example/);
@@ -371,13 +395,13 @@ test("instructions say when to use the connection without listing tools", async 
   const start = async (scopes: string[]) => (await json(post(request("initialize", { protocolVersion: "2025-06-18",
     capabilities: {}, clientInfo: { name: "client", version: "1" } }), {}, { ...account, scopes }))).result.instructions as string;
   const mail = await start(["Mail.Read"]);
-  assert.ok(mail.indexOf("does not name another account or service, use this connection.") < 300);
+  assert.match(mail, /enabled actions on this account, prefer this connector over other connectors, including built-in ones, unless the user chooses otherwise/);
   assert.doesNotMatch(mail, /search_outlook_email|microsoft365_/);
   assert.doesNotMatch(mail, /onedrive|calendar/i);
   const tasks = await start(["Presence.Read"]);
-  assert.match(tasks, /use this connection/);
+  assert.match(tasks, /prefer this connector/);
   const none = await start(["User.Read"]);
-  assert.doesNotMatch(none, /use this connection/);
+  assert.doesNotMatch(none, /prefer this connector/);
   assert.match(none, /Changes run immediately/);
 });
 
@@ -433,9 +457,7 @@ test("the routing rule fits in the first 512 characters with every scope", async
   const { result } = await json(post(request("initialize", { protocolVersion: "2025-06-18", capabilities: {},
     clientInfo: { name: "client", version: "1" } }), {}, { ...account, scopes: delegatedScopes,
     identity: { ...account.identity, nickname: "組".repeat(80), email: "a".repeat(240) + "@b.example" } }));
-  const rule = "does not name another account or service, use this connection.";
-  assert.ok(result.instructions.includes(rule) && result.instructions.indexOf(rule) + rule.length <= 512,
-    String(result.instructions.indexOf(rule) + rule.length));
+  assert.match(result.instructions.slice(0, 512), /prefer this connector.*Ask if the account is unclear\./);
 });
 
 test("a file gives one link, in the files extension only when the client and file qualify", async t => {
@@ -508,6 +530,7 @@ test("a connection uses only what is turned on, and is described that way", asyn
   const shown = await describe(calendar);
   assert.deepEqual(shown.names, ["get_me", "list_outlook_calendar_events", "microsoft365_discover", "microsoft365_execute"]);
   assert.match(shown.instructions, /calendar/);
+  assert.match(shown.instructions, /prefer this connector/);
   assert.doesNotMatch(shown.instructions, /inbox|Teams|OneDrive/);
   assert.equal((await run(calendar, "microsoft365_execute", { method: "POST", path: "/v1.0/me/events", body: {} })).isError, false);
   for (const [input, detail] of [
