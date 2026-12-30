@@ -30,7 +30,7 @@ export function about(grant: Connection, rule = "") {
   const { scopes } = grant;
   const covered = services.filter(([scope]) => scopes.some(id => scope.test(id))).map(([, service]) => service);
   // Labels vary in length, so they follow the part a client must not cut off.
-  return (covered.length ? `This connector provides access to the user's work in M365 (Microsoft 365): ${covered.join(", ")}. ${rule}` : "") +
+  return (covered.length ? `This connector provides access to these services in M365 (Microsoft 365): ${covered.join(", ")}. ${rule}` : "") +
     `It is connected to ${account ? "the Microsoft 365 account " + account : "the signed-in Microsoft 365 account"}${organization ? " (" + organization + ")" : ""}. `;
 }
 
