@@ -96,7 +96,8 @@ export async function mcp(
     return error(400, -32602, "Invalid parameters", id, { reason });
   };
   const mismatch = () => error(400, -32020, "Header mismatch", id);
-  const meta = (method === "tools/call" ? callMetadata : metadata).safeParse(params._meta ?? {});
+  const { _meta = {} } = params;
+  const meta = (method === "tools/call" ? callMetadata : metadata).safeParse(_meta);
   if (!meta.success) return invalid("mcp_metadata");
   const version = headers.get("mcp-protocol-version");
   const declared = meta.data[versionField];

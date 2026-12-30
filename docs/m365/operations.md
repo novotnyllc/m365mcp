@@ -15,7 +15,9 @@ Keep a private record of the Cloudflare account, Worker name and version, Durabl
 
 **Before upgrading**, check whether any organization relies on a `scopes` list to prevent writes. The connector ignores legacy lists and offers every choice to invited members at their next sign-in. Check Microsoft consent and user consent settings with each administrator first. If an organization requires restrictions that Microsoft does not enforce, remove it from the invitation list before upgrading.
 
-Existing connections keep their choices. [Reconnect](connect.md#change-or-remove-access) to add editing or sending. Use the [new invitation format](open.md#invite-people) on the next policy edit. Restore the earlier format with its scope lists before rolling back to a build that requires them.
+Existing connections keep their choices during the upgrade. [Reconnect](connect.md#change-or-remove-access) to add editing or sending. Use the [new invitation format](open.md#invite-people) on the next policy edit.
+
+**Before rolling back**, restore the earlier format with its scope lists. The earlier build ends any connection whose level those lists exclude. For example, restoring a Read-only list ends new Standard and Elevated connections even when the storage format stays the same.
 
 ## Publish a version of the connector
 

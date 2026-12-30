@@ -327,6 +327,7 @@ test('SF5 policy updates keep a level that is still offered and never revive one
 
 test('switching to membership-only invitations preserves a saved choice through restart and refresh', async t => {
   const f = fixture(t);
+  f.upstream.fields.expires_in = 700;
   f.tenant.scopes = ['Mail.Read'];
   f.restart();
   const read = await f.connect();
@@ -338,6 +339,10 @@ test('switching to membership-only invitations preserves a saved choice through 
   delete f.tenant.scopes;
   f.restart();
   const rotated = await (await f.refresh(read.refresh_token)).json();
+  const renewal = f.upstream.calls.at(-1);
+  assert.equal(renewal.get('grant_type'), 'refresh_token');
+  assert.equal(renewal.get('client_id'), apps.read);
+  assert.deepEqual(renewal.get('scope').split(' ').sort(), [f.options.audience + '/Mail.Read', 'offline_access', 'openid', 'profile']);
   assert.deepEqual(await (await f.call(rotated.access_token)).json(), before);
 });
 

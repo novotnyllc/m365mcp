@@ -135,8 +135,10 @@ test("client hints never reach Graph or diagnostics, and rejected calls record o
   const hints = { "openai/session":"private-session", "openai/userAgent":"client", "openai/userLocation":{city:"private"} };
   assert.deepEqual(await read("get_me", {}, hints), await read("get_me"));
   assert.deepEqual(await read("microsoft365_discover", {}, hints), await read("microsoft365_discover"));
-  await assert.rejects(read("get_me", {}, {...hints, "openai/readOnly":"false"}), /400/);
-  assert.equal(db.sql.exec("SELECT reason FROM broker_attempts ORDER BY id DESC LIMIT 1").one().reason, "mcp_metadata");
+  for (const invalid of [null, {...hints, "openai/readOnly":"false"}]) {
+    await assert.rejects(read("get_me", {}, invalid), /400/);
+    assert.equal(db.sql.exec("SELECT reason FROM broker_attempts ORDER BY id DESC LIMIT 1").one().reason, "mcp_metadata");
+  }
   assert.equal(requests.length, 0);
 });
 

@@ -236,7 +236,8 @@ test("Codex call metadata is bounded, ignored and absent from every profile resp
   const threadId = "01234567-89ab-7cde-8123-456789abcdef";
   const marker = { threadId, progressToken: 987654321, "openai/subject": "private", "openai/organization": "org",
     "openai/session": "session", "openai/userAgent": "client", "openai/userLocation": { city: "city" } };
-  const invoke = (_meta: object) => request("tools/call", { name: "get_me", arguments: {}, _meta });
+  const invoke = (_meta: object | null) => request("tools/call", { name: "get_me", arguments: {}, _meta });
+  assert.equal((await json(post(invoke(null)), 400)).error.data.reason, "mcp_metadata");
   const sibling = {
     ...account, lineage: "second", profileId: "pr_second", identity: { tid: "other", oid: "other", name: "Sam" },
   };
