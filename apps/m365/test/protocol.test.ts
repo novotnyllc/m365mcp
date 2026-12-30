@@ -233,8 +233,9 @@ test("display snapshots change independently of profile identity and never route
   assert.equal(stale.result.isError, true);
 });
 
-const threadId = "01234567-89ab-7cde-8123-456789abcdef";
-const marker = { threadId, progressToken: 987654321, "openai/subject": "private", "openai/organization": "org",
+const threadId = "opaque-client-thread";
+const marker = { threadId, turnId: "turn-1", clientContext: { tag: "example" }, progressToken: 987654321,
+  "openai/subject": "private", "openai/organization": "org",
   "openai/session": "session", "openai/userAgent": "client", "openai/userLocation": { city: "city" } };
 
 test("client hints do not change setup, discovery, listing, ping or tool responses", async () => {
@@ -270,14 +271,17 @@ test("Codex call metadata is bounded, ignored and absent from every profile resp
     assert.equal(response.result.structuredContent.id, grant.profileId);
     assert.deepEqual(response, await json(post(tool("get_me", {}), {}, grant)));
   }
+  for (const hints of [{ threadId }, { turnId: "turn-1" }, { progressToken: "x".repeat(129) }]) {
+    assert.deepEqual(await json(post(invoke(hints))), await json(post(tool("get_me", {}))));
+  }
   for (const fields of [
-    { threadId: "other" }, { threadId: {} }, { threadId: threadId + "\n" },
-    { progressToken: "x".repeat(129) }, { progressToken: 1.1 }, { progressToken: {} },
+    { progressToken: 1.1 }, { progressToken: {} },
     { account: "other" }, { profileId: "pr_second" }, { tenant: "other" }, { "openai/readOnly": "true" },
   ]) {
     const response = await json(post(invoke({ ...marker, ...fields })), 400);
     assert.equal(response.error.code, -32602);
-    assert.deepEqual(response.error.data, { reason: "mcp_metadata" });
+    assert.equal(response.error.data.reason, "mcp_metadata");
+    assert.ok(["mcp_progress", "mcp_selector", "mcp_read_only"].includes(response.error.data.detail));
     assert.ok(!JSON.stringify(response).includes(threadId));
   }
   const legacyList = request("tools/list", { _meta: marker });

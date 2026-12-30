@@ -132,14 +132,25 @@ test("legacy read-only invitations allow new choices without widening the earlie
 test("client hints never reach Graph or diagnostics, and rejected calls record only their category", async t => {
   const { connect, db, requests } = setup(t);
   const read = await connect("read-only");
-  const hints = { "openai/session":"private-session", "openai/userAgent":"client", "openai/userLocation":{city:"private"} };
+  const hints = { threadId:"opaque-thread", turnId:"private-turn", "openai/session":"private-session",
+    "openai/userAgent":"client", "openai/userLocation":{city:"private"} };
   assert.deepEqual(await read("get_me", {}, hints), await read("get_me"));
   assert.deepEqual(await read("microsoft365_discover", {}, hints), await read("microsoft365_discover"));
-  for (const invalid of [null, {...hints, "openai/readOnly":"false"}]) {
-    await assert.rejects(read("get_me", {}, invalid), /400/);
-    assert.equal(db.sql.exec("SELECT reason FROM broker_attempts ORDER BY id DESC LIMIT 1").one().reason, "mcp_metadata");
-  }
   assert.equal(requests.length, 0);
+  const input = {path:"/v1.0/me/messages"};
+  assert.equal((await read("microsoft365_execute", input, hints)).status, 200);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "https://graph.microsoft.com/v1.0/me/messages");
+  assert.doesNotMatch(JSON.stringify([...requests[0].headers]), /opaque-thread|private-turn|private-session/);
+  for (const [invalid, reason] of [
+    [null, "mcp_metadata"], [{...hints, "openai/readOnly":"false"}, "mcp_read_only"],
+    [{...hints, progressToken:{}}, "mcp_progress"], [{...hints, tenant:"private-tenant"}, "mcp_selector"],
+    [{...hints, "io.modelcontextprotocol/clientCapabilities":false}, "mcp_protocol"],
+  ]) {
+    await assert.rejects(read("get_me", {}, invalid), /400/);
+    assert.equal(db.sql.exec("SELECT reason FROM broker_attempts ORDER BY id DESC LIMIT 1").one().reason, reason);
+  }
+  assert.equal(requests.length, 1);
 });
 
 test("an uninvited identity never reaches the scope picker or Graph", async t => {
