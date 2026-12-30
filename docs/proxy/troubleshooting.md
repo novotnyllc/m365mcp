@@ -65,6 +65,9 @@ The table `broker_signals` counts by reason. [Monitor](operate.md#monitor) says 
 | --- | --- |
 | `client` | The client's details could not be read or were invalid |
 | `redirect` | The return address was not one the client declared |
+| `mcp_metadata` | The client supplied invalid MCP metadata or omitted required protocol metadata |
+| `mcp_params` | The MCP request parameters do not match the method |
+| `mcp_tool` | The requested tool is unavailable on this connection. Refresh the tool list |
 | `client_request` | Another parameter was missing or wrong, or the sign-in page was opened in a frame, by `fetch()` or as a prefetch |
 | `admission` | A limit on sign-ins or lookups was reached |
 | `identity` | The person is not invited, is a guest, comes from an organization that is not enrolled or is not the person who started |

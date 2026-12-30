@@ -8,6 +8,7 @@ import { canChange, type Connection } from "./connection.ts";
 import type { Programs } from "./loader.ts";
 import { about, call, filesExtension, toolError, tools } from "./tools.ts";
 
+type InvalidReason = "mcp_metadata" | "mcp_params" | "mcp_tool";
 const current = "2026-07-28";
 const legacy = ["2025-11-25", "2025-06-18"];
 const supported = [current, ...legacy];
@@ -29,7 +30,10 @@ const metadata = z.strictObject({
   "openai/locale": z.string().max(35).optional(),
   progressToken: z.union([z.string().min(1).max(128), z.int()]).optional(),
 });
-const callMetadata = metadata.extend({ threadId: z.uuid().optional() });
+// Hosts add namespaced hints (including location and session IDs). Never use them to select a grant.
+const callFields = metadata.extend({ threadId: z.uuid().optional() });
+const callMetadata = callFields.catchall(z.unknown()).refine(value =>
+  Object.keys(value).every(key => Object.hasOwn(callFields.shape, key) || key.includes("/")));
 const raw = z.custom<Record<string, unknown>>(value => !!value && typeof value === "object" && !Array.isArray(value));
 const rpc = JSONRPCRequestSchema.extend({
   id: JSONRPCRequestSchema.shape.id.optional(),
@@ -37,7 +41,7 @@ const rpc = JSONRPCRequestSchema.extend({
 });
 const empty = z.strictObject({ _meta: metadata.optional() });
 const initialize = InitializeRequestParamsSchema.strict().extend(empty.shape);
-const invocation = z.strictObject({ _meta: callMetadata.optional(), name: z.string(), arguments: raw.optional() });
+const invocation = z.strictObject({ _meta: raw.optional(), name: z.string(), arguments: raw.optional() });
 // This draft has no named revision yet, so any other revision is unknown.
 const downloads = z.object({ extensions: z.object({
   [filesExtension]: z.object({ download: z.looseObject({}), revision: z.undefined().optional() }),
@@ -61,6 +65,7 @@ function accepts(headers: Headers) {
 // SDK v1 handles the legacy envelopes. Modern HTTP carries metadata on each request, without a session.
 export async function mcp(
   request: Request, grant: Connection, programs?: Pick<Programs, "enabled" | "run">,
+  report?: (reason: InvalidReason) => void,
 ) {
   const { headers } = request;
   // Someone with two accounts in one client needs a different name to say for each.
@@ -86,10 +91,14 @@ export async function mcp(
       (typeof id === "string" && Buffer.byteLength(JSON.stringify(id)) > 128)) {
     return error(400, -32600, "Invalid request ID");
   }
-  const invalid = () => error(400, -32602, "Invalid parameters", id);
+  const invalid = (reason: InvalidReason = "mcp_params") => {
+    report?.(reason);
+    return error(400, -32602, "Invalid parameters", id, { reason });
+  };
   const mismatch = () => error(400, -32020, "Header mismatch", id);
-  const meta = (method === "tools/call" ? callMetadata : metadata).safeParse(params._meta ?? {});
-  if (!meta.success) return invalid();
+  const { _meta = {} } = params;
+  const meta = (method === "tools/call" ? callMetadata : metadata).safeParse(_meta);
+  if (!meta.success) return invalid("mcp_metadata");
   const version = headers.get("mcp-protocol-version");
   const declared = meta.data[versionField];
   const modern = version === current;
@@ -112,7 +121,7 @@ export async function mcp(
     if (!/^\d{4}-\d{2}-\d{2}$/.test(version)) return mismatch();
     return error(400, -32022, "Unsupported protocol version", id, { supported, requested: version });
   }
-  if (modern && (!declared || !meta.data[capabilitiesField])) return invalid();
+  if (modern && (!declared || !meta.data[capabilitiesField])) return invalid("mcp_metadata");
   if (!modern && declared !== undefined) return mismatch();
 
   grant.recheck();
@@ -122,7 +131,7 @@ export async function mcp(
     const { name, arguments: input = {} } = invocationParams.data;
     const result = await call(grant, name, input, request.signal, meta.data["openai/readOnly"], programs,
       modern && downloads.safeParse(meta.data[capabilitiesField]).success);
-    return result ? done(result, 2 * 1024 * 1024) : invalid();
+    return result ? done(result, 2 * 1024 * 1024) : invalid("mcp_tool");
   }
   if (!empty.safeParse(params).success) return invalid();
   if (method === "notifications/initialized" && !modern) return new Response(null, { status: 202, headers: privateHeaders });

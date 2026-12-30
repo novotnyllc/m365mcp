@@ -142,7 +142,10 @@ export class Broker {
         requireValid(!name.startsWith('mcp-') || forwarded.has(name));
         if (forwarded.has(name)) headers.set(name, value);
       }
-      return await options.handle(new Request(request, { headers }), grant);
+      return await options.handle(new Request(request, { headers }), grant, reason => {
+        outcome.reason = reason;
+        this.#authority.signals.count(reason);
+      });
     } catch (error) {
       if (error instanceof Denied) outcome.reason = error.reason;
       if (!browser.release && error instanceof Denied) return challenge(issuer, endpoint);

@@ -13,7 +13,7 @@ const redirect = "http://127.0.0.1:28822/callback";
 const cookie = page => page.headers.getSetCookie()[0].split(";")[0];
 const location = page => new URL(page.headers.get("location"));
 
-function setup(t) {
+function setup(t, scopes) {
   const [tid, oid, ...ids] = Array.from({length:5}, () => crypto.randomUUID());
   const apps = {"read-only":ids[0], standard:ids[1], elevated:ids[2]};
   const microsoft = provider(null, { tid, oid, clientId:ids });
@@ -30,7 +30,7 @@ function setup(t) {
   const env = {
     ISSUER:issuer, ENTRA_CLIENT_ID:apps.elevated, ENTRA_READ_CLIENT_ID:apps["read-only"], ENTRA_STANDARD_CLIENT_ID:apps.standard, ENTRA_OIDC:microsoft.assertion, ...microsoft.pins,
     BROKER_KEYS:JSON.stringify({active:"a", keys:{a:opaque()}}),
-    BROKER_POLICY:JSON.stringify({version:"test", tenants:{[tid]:{invited:[oid],label:"Sample tenant",scopes:delegatedScopes}}}),
+    BROKER_POLICY:JSON.stringify({version:"test", tenants:{[tid]:{invited:[oid],label:"Sample tenant",scopes}}}),
   };
   const app = createApplication(db, env);
   const verifier = opaque();
@@ -54,6 +54,8 @@ function setup(t) {
     assert.match(html, /Outlook, Teams, OneDrive and more/);
     assert.match(html, /Not affiliated with Microsoft/);
     assert.match(html, /without asking you again/);
+    assert.match(html, /value="mail.edit"/);
+    assert.match(html, /value="mail.send"/);
     assert.doesNotMatch(html, / checked/);
     const delegated = await app.fetch(new Request(issuer + "/oauth/consent", {
       method:"POST", headers:{ Origin:issuer, Cookie:cookie(page) },
@@ -71,11 +73,11 @@ function setup(t) {
     })}));
     assert.equal(exchanged.status,200);
     const token = (await exchanged.json()).access_token;
-    return async (name, input = {}) => {
+    return async (name, input = {}, _meta) => {
       const response = await app.fetch(new Request(resource, {
         method:"POST", headers:{Authorization:"Bearer " + token, "Content-Type":"application/json",
           Accept:"application/json, text/event-stream","Mcp-Protocol-Version":"2025-06-18"},
-        body:JSON.stringify({jsonrpc:"2.0", id:1, method:"tools/call", params:{name,arguments:input}}),
+        body:JSON.stringify({jsonrpc:"2.0", id:1, method:"tools/call", params:{name,arguments:input,_meta}}),
       }));
       assert.equal(response.status,200);
       const result = (await response.json()).result;
@@ -113,8 +115,8 @@ test("each level holds exactly its Graph scopes, with no implicit profile lookup
   assert.equal(requests.length,2);
 });
 
-test("discovery filters the same account’s APIs by the current grant", async t => {
-  const { connect, requests } = setup(t);
+test("legacy read-only invitations allow new choices without widening the earlier connection", async t => {
+  const { connect, requests } = setup(t, levelScopes["read-only"]);
   const read = await connect("read-only");
   const send = await connect("elevated");
   const endpoints = async (call, query) => (await call("microsoft365_discover", { query })).endpoints;
@@ -124,6 +126,19 @@ test("discovery filters the same account’s APIs by the current grant", async t
   const sending = await endpoints(send, "sendMail");
   assert.ok(sending.some(e => e.method === "POST" && e.path === "/v1.0/me/sendMail" && e.scopes.includes("Mail.Send")));
   assert.deepEqual(await endpoints(read, "sendMail"), []);
+  assert.equal(requests.length, 0);
+});
+
+test("client hints never reach Graph or diagnostics, and rejected calls record only their category", async t => {
+  const { connect, db, requests } = setup(t);
+  const read = await connect("read-only");
+  const hints = { "openai/session":"private-session", "openai/userAgent":"client", "openai/userLocation":{city:"private"} };
+  assert.deepEqual(await read("get_me", {}, hints), await read("get_me"));
+  assert.deepEqual(await read("microsoft365_discover", {}, hints), await read("microsoft365_discover"));
+  for (const invalid of [null, {...hints, "openai/readOnly":"false"}]) {
+    await assert.rejects(read("get_me", {}, invalid), /400/);
+    assert.equal(db.sql.exec("SELECT reason FROM broker_attempts ORDER BY id DESC LIMIT 1").one().reason, "mcp_metadata");
+  }
   assert.equal(requests.length, 0);
 });
 

@@ -29,6 +29,6 @@ The tests use synthetic data and need no account.
 
 ## Decide first
 
-- **Which levels to offer.** Microsoft enforces [Read-only, Standard or Elevated](permissions.md#the-levels). Offer Read-only first and add the others when the tenant's administrator accepts that writes run at once.
+- **Which applications to approve in Microsoft.** Review [Read-only, Standard and Elevated](permissions.md#the-levels) with the tenant administrator. All three appear through the choices at sign-in. Writes run immediately.
 - **Who runs it.** The operator can technically reach the access of every connected person. Read [the security overview](../security/index.md) together with the tenant administrator.
 - **Whether you need it.** [Microsoft's own options](../why.md#microsofts-current-options) may cover your case with less work.

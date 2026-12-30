@@ -325,6 +325,27 @@ test('SF5 policy updates keep a level that is still offered and never revive one
   assert.deepEqual(await (await f.call(rotated.access_token)).json(), before);
 });
 
+test('switching to membership-only invitations preserves a saved choice through restart and refresh', async t => {
+  const f = fixture(t);
+  f.upstream.fields.expires_in = 700;
+  f.tenant.scopes = ['Mail.Read'];
+  f.restart();
+  const read = await f.connect();
+  const before = await (await f.call(read.access_token)).json();
+  f.options.invitationOnly = true;
+  f.restart();
+  await f.connect('send');
+  assert.deepEqual(await (await f.call(read.access_token)).json(), before);
+  delete f.tenant.scopes;
+  f.restart();
+  const rotated = await (await f.refresh(read.refresh_token)).json();
+  const renewal = f.upstream.calls.at(-1);
+  assert.equal(renewal.get('grant_type'), 'refresh_token');
+  assert.equal(renewal.get('client_id'), apps.read);
+  assert.deepEqual(renewal.get('scope').split(' ').sort(), [f.options.audience + '/Mail.Read', 'offline_access', 'openid', 'profile']);
+  assert.deepEqual(await (await f.call(rotated.access_token)).json(), before);
+});
+
 test('SF5 a new credential format retires earlier credentials, codes and browser state once', async t => {
   const f = fixture(t);
   const legacy = await f.connect();
@@ -351,7 +372,7 @@ test('SF5 reject old policy shapes, unknown scopes, unusable tenants and ambiguo
   for (const change of [
     { approved: [], reviewed: [], rights: [] }, { scopes: ['Mail.Read', 'openid'] }, { scopes: ['.default'] },
     { scopes: ['Mail.Read', 'Mail.Read'] }, { scopes: ['mail.read'] }, { scopes: ['Mail.Read', 'Unknown'] },
-    { scopes: [] }, { scopes: ['Files.Read', 'Mail.Send'] },
+    { scopes: undefined }, { scopes: [] }, { scopes: ['Files.Read', 'Mail.Send'] },
   ]) {
     f.policy.tenants[tid] = { ...tenant, ...change };
     assert.throws(f.restart);

@@ -28,7 +28,7 @@ Run this check regularly. It reports a password, return address, permission or t
 
 ## Grant consent
 
-An administrator grants consent for the whole organization, once for each application you want to offer there. This lets invited members connect without a Microsoft consent prompt. Each person still chooses what each client can use.
+An administrator grants consent for the whole organization, once for each application the administrator approves. This lets invited members connect without a Microsoft consent prompt. Each person still chooses what each client can use.
 
 ### In your own tenant
 
@@ -102,24 +102,34 @@ Then decide on [a limit for sign-ins at the edge](../proxy/operate.md#limit-sign
 
 ## Invite people
 
-Add a tenant to the policy after its consent verifies. The [proxy guide](../proxy/operate.md#invite-people) describes the format and how to upload it.
+After verifying Microsoft consent, put the tenant ID and each invited member’s object ID in `BROKER_POLICY`. The organization label is optional. Use lowercase IDs and preserve the other tenants and members when editing the file.
 
-For the connector, `scopes` decides which [levels](permissions.md#the-levels) the tenant offers, and every tenant needs at least all of Read-only. Print the complete list for `read-only`, `standard` or `elevated` and paste it in.
-
-```sh
-node -e 'import("./packages/graph/src/scopes.ts").then(m => console.log(JSON.stringify(m.levelScopes["read-only"])))'
+```json
+{
+  "version": "v1",
+  "tenants": {
+    "11111111-1111-4111-8111-111111111111": {
+      "label": "Example Organization",
+      "invited": ["22222222-2222-4222-8222-222222222222"]
+    }
+  }
+}
 ```
+
+To invite another member, add their object ID to `invited`. [Upload the policy](../proxy/operate.md#invite-people) and [confirm it is active](../proxy/operate.md#confirm-that-a-change-is-active).
+
+Every invited member sees the same choices. The connector requests the [level](permissions.md#the-levels) their choices need. Microsoft can prompt for consent or refuse the request if consent is missing. The connector never falls back to a different level.
 
 ## Test with one person
 
 Invite one test member first and [connect a client](connect.md).
 
-1. Test each level that this tenant's policy enables, with one connection for each. Turn on only reading for Read-only, add calendar editing for Standard, or add sending mail for Elevated. Choices of a level the policy leaves out do not appear. The Read-only application identifies the person every time, and the level's own application then grants the access.
+1. Test each level that has Microsoft consent, with one connection for each. Turn on only reading for Read-only, add calendar editing for Standard, or add sending mail for Elevated. The Read-only application identifies the person every time, and the level's own application then grants the access.
 2. Call `get_me` to confirm the account, and `microsoft365_discover` with `{}` to confirm the choices and permissions.
 3. Read something. Use the connection again after more than 15 minutes to confirm that it renews. Then disconnect and confirm that it stops working.
 4. Confirm that a guest, a member who is not invited and a member of another organization are refused.
 
-To test all three levels before you offer them, use a separate test tenant with no real data. Consent to all three applications there and put the full `elevated` list in its policy. Do not widen an ordinary tenant for a test.
+To test all three levels, use a separate test tenant with no real data. Consent to all three applications there. Do not widen an ordinary tenant for a test.
 
 The built-in [Connection check](../proxy/operate.md#connection-check) client can do this from a script.
 

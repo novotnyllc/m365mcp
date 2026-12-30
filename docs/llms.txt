@@ -31,7 +31,7 @@ npm run build:example
 - Never commit `apps/m365/private/`, storage keys, policies, or real tenant/user/application IDs.
 - Always run `scripts/setup-entra.ts` in plan-only mode first and require explicit human approval before `--apply <digest>`.
 - Require explicit human approval before `wrangler deploy`, `wrangler secret put`, tenant admin consent, or policy changes.
-- Remember that writes execute immediately when enabled; start tenants with `read-only` scopes unless the tenant administrator explicitly approves `standard` or `elevated`.
+- M365 invitations need only tenant and member IDs. Verify Entra consent separately. Users choose abilities at sign-in and writes execute immediately when enabled.
 
 ## Installation and operation
 

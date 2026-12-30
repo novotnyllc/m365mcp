@@ -11,6 +11,14 @@ This page adds what is specific to Microsoft 365.
 
 Keep a private record of the Cloudflare account, Worker name and version, Durable Object namespace, three client IDs, key IDs and policy version. Keep secret values in a secret manager.
 
+## Upgrade invitations
+
+**Before upgrading**, check whether any organization relies on a `scopes` list to prevent writes. The connector ignores legacy lists and offers every choice to invited members at their next sign-in. Check Microsoft consent and user consent settings with each administrator first. If an organization requires restrictions that Microsoft does not enforce, remove it from the invitation list before upgrading.
+
+Existing connections keep their choices during the upgrade. [Reconnect](connect.md#change-or-remove-access) to add editing or sending. Use the [new invitation format](open.md#invite-people) on the next policy edit.
+
+**Before rolling back**, restore the earlier format with its scope lists. The earlier build ends any connection whose level those lists exclude. For example, restoring a Read-only list ends new Standard and Elevated connections even when the storage format stays the same.
+
 ## Publish a version of the connector
 
 1. Build from a reviewed checkout and compare the bindings with your record.
@@ -35,8 +43,8 @@ Everyone has to connect again after this upgrade, and every sign-in starts with 
 
 1. [Register](setup.md#create-the-three-registrations) the Read-only and Standard applications. The existing application becomes Elevated and keeps its name and client ID.
 2. [Attach the Worker identity](open.md#attach-the-worker-identity) to both new applications. The Worker stays the same, so use the issuer and subject it already has. Run `--verify-registration` for all three applications.
-3. In each tenant, [grant consent](open.md#grant-consent) for Read-only and for every other level its policy offers. [Verify each consent](open.md#verify-in-each-tenant).
-4. Check that every tenant in the policy lists all permissions of Read-only. Earlier versions accepted a shorter list. The new version does not start with such a policy.
+3. In each tenant, [grant consent](open.md#grant-consent) for Read-only and for each additional level the administrator approves. [Verify each consent](open.md#verify-in-each-tenant).
+4. Check the [invitation list](open.md#invite-people) for each tenant.
 5. Set all three client IDs and deploy.
 
 These steps have not been tested on a deployed Worker.

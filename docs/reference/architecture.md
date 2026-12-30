@@ -97,7 +97,7 @@ The Worker sends each request once and never retries. A file or large result ret
 | --- | --- | --- |
 | Level check | The proxy, from the configured levels | At sign-in and renewal, the workload scopes that Entra reports for the delegated grant must equal the level's list. The application registration lists the same permissions for consent, and does not enforce this by itself |
 | Consent | A tenant administrator or, where the tenant allows it, the user | Microsoft's approval of those scopes for the organization or person |
-| Tenant policy | The operator | Invited tenants and members, and the levels each tenant offers |
+| Tenant policy | The operator | Invited tenants and members. M365 offers the same levels to everyone invited |
 | Choices | The user, for each connection | What the connector lets through, and the lowest level that covers it. The level sets the application used for sign-in and renewal, and so the permissions requested. It can hold more than the user chose |
 | The user's own access | Microsoft 365 | Graph returns only what this person can already reach |
 

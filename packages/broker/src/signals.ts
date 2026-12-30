@@ -9,6 +9,7 @@ const reasons = [
   'backend_denied', 'backend_failure',
   'client', 'redirect', 'client_request',
   'consent', 'cookie', 'spent', 'no_bearer',
+  'mcp_metadata', 'mcp_params', 'mcp_tool',
 ] as const;
 export type Reason = NonNullable<typeof reasons[number]>;
 const day = 86_400_000;
@@ -65,7 +66,7 @@ export class Signals {
       const { recent } = this.#storage.sql.exec<{ recent: number }>(
         'SELECT count(*) AS recent FROM broker_attempts WHERE at>?', now - 60_000).one();
       if (recent >= 120) return;
-      this.#storage.sql.exec('INSERT INTO broker_attempts(at,step,status,reason) VALUES (?,?,?,?)', now, step, status, reason ?? null);
+      this.#storage.sql.exec('INSERT INTO broker_attempts(at,step,status,reason) VALUES (?,?,?,?)', now, step, status, reason && reasons.includes(reason) ? reason : null);
       this.#storage.sql.exec('DELETE FROM broker_attempts WHERE id<=(SELECT max(id) FROM broker_attempts)-?', attempts);
       // Never wait here. The response already passed its final grant check.
       this.#wake((Math.floor(now / day) + keep) * day).catch(() => {});
