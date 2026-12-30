@@ -10,6 +10,7 @@ const reasons = [
   'client', 'redirect', 'client_request',
   'consent', 'cookie', 'spent', 'no_bearer',
   'mcp_metadata', 'mcp_params', 'mcp_tool',
+  'mcp_read_only', 'mcp_progress', 'mcp_selector', 'mcp_protocol',
 ] as const;
 export type Reason = NonNullable<typeof reasons[number]>;
 const day = 86_400_000;

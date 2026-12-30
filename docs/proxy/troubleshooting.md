@@ -65,7 +65,11 @@ The table `broker_signals` counts by reason. [Monitor](operate.md#monitor) says 
 | --- | --- |
 | `client` | The client's details could not be read or were invalid |
 | `redirect` | The return address was not one the client declared |
-| `mcp_metadata` | The client supplied invalid MCP metadata or omitted required protocol metadata |
+| `mcp_metadata` | The client supplied invalid MCP metadata. The response may include a more specific `error.data.detail`, recorded as the reason below |
+| `mcp_protocol` | Protocol metadata is missing or invalid |
+| `mcp_progress` | The progress token must be a string or an integer |
+| `mcp_read_only` | The client's read-only flag must be a boolean |
+| `mcp_selector` | The client tried to select an account in metadata. Use the intended connection instead |
 | `mcp_params` | The MCP request parameters do not match the method |
 | `mcp_tool` | The requested tool is unavailable on this connection. Refresh the tool list |
 | `client_request` | Another parameter was missing or wrong, or the sign-in page was opened in a frame, by `fetch()` or as a prefetch |
