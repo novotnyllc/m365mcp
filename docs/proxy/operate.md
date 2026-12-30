@@ -114,7 +114,7 @@ Cloudflare releases new versions [gradually across its network](https://develope
 
 | After | You should see |
 | --- | --- |
-| Any change to the policy | A `version` in `broker_policy` that differs from the one before the change |
+| Any change to the effective policy | A different `version` in `broker_policy`. Removing only legacy M365 `scopes` leaves it unchanged. Change the policy's `version` field too if you need a new marker |
 | Closing the policy | No rows of the kind `family`, which are the connections |
 | Activating a new key | At least one row, and only the new key's ID in the `kid` column |
 

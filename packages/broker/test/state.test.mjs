@@ -325,6 +325,22 @@ test('SF5 policy updates keep a level that is still offered and never revive one
   assert.deepEqual(await (await f.call(rotated.access_token)).json(), before);
 });
 
+test('switching to membership-only invitations preserves a saved choice through restart and refresh', async t => {
+  const f = fixture(t);
+  f.tenant.scopes = ['Mail.Read'];
+  f.restart();
+  const read = await f.connect();
+  const before = await (await f.call(read.access_token)).json();
+  f.options.invitationOnly = true;
+  f.restart();
+  await f.connect('send');
+  assert.deepEqual(await (await f.call(read.access_token)).json(), before);
+  delete f.tenant.scopes;
+  f.restart();
+  const rotated = await (await f.refresh(read.refresh_token)).json();
+  assert.deepEqual(await (await f.call(rotated.access_token)).json(), before);
+});
+
 test('SF5 a new credential format retires earlier credentials, codes and browser state once', async t => {
   const f = fixture(t);
   const legacy = await f.connect();
