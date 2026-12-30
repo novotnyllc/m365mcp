@@ -61,7 +61,7 @@ test("SDK Streamable HTTP initialization, list, and closed profile with no sessi
     await client.connect(transport);
     assert.equal(client.getServerVersion()?.name, "m365mcp");
     assert.equal(client.getServerVersion()?.title, "M365");
-    assert.equal(client.getServerVersion()?.description, "Outlook email, calendar, OneDrive, SharePoint, Teams and more from your Microsoft 365 work account.");
+    assert.equal(client.getServerVersion()?.description, "Outlook email, calendar, OneDrive, SharePoint, Teams and more from the connected Microsoft 365 account.");
     assert.equal(transport.protocolVersion, "2025-11-25");
     assert.equal(transport.sessionId, undefined);
     const { tools } = await client.listTools();
@@ -113,7 +113,7 @@ test("per-request negotiation and header/body consistency", async () => {
       const info = result._meta["io.modelcontextprotocol/serverInfo"];
       assert.equal(info.name, "m365mcp");
       assert.equal(info.title, "M365");
-      assert.equal(info.description, "Outlook email, calendar, OneDrive, SharePoint, Teams and more from your Microsoft 365 work account.");
+      assert.equal(info.description, "Outlook email, calendar, OneDrive, SharePoint, Teams and more from the connected Microsoft 365 account.");
     }
     if (!params.name) {
       assert.equal(result.cacheScope, "private");
@@ -298,7 +298,7 @@ test("instructions and tool descriptions name the account and only the services 
     return [start.result.instructions, discover.description, execute.description] as string[];
   };
   for (const text of await describe(["Mail.Read", "Calendars.Read", "Files.Read"])) {
-    assert.ok(text.startsWith("This connector provides access to the user's work in M365 (Microsoft 365): email (Outlook inbox), calendar, OneDrive files and Excel. "));
+    assert.ok(text.startsWith("This connector provides access to these services in M365 (Microsoft 365): email (Outlook inbox), calendar, OneDrive files and Excel. "));
     assert.match(text, /It is connected to the Microsoft 365 account sam@a\.example \(Example\)\. /);
     assert.doesNotMatch(text, /Teams|SharePoint|OneNote/);
   }

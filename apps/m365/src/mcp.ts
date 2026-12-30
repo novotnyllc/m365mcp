@@ -14,7 +14,7 @@ const legacy = ["2025-11-25", "2025-06-18"];
 const supported = [current, ...legacy];
 export const serverInfo = {
   name: "m365mcp", version: "1.0.0",
-  title: "M365", description: "Outlook email, calendar, OneDrive, SharePoint, Teams and more from your Microsoft 365 work account.",
+  title: "M365", description: "Outlook email, calendar, OneDrive, SharePoint, Teams and more from the connected Microsoft 365 account.",
 } satisfies z.infer<typeof ImplementationSchema>;
 const capabilities = { tools: {}, experimental: { "codex/tool-catalog-cache": { cacheable: false } } };
 const writes = "Changes run immediately, so confirm them with the user first and never retry an uncertain one. ";
