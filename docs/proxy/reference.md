@@ -13,7 +13,8 @@ Create the proxy with `new Broker(storage, env, options)` inside a Durable Objec
 | `levels` | A list of `{id, clientId, scopes}`, least access first. Each has its own Entra application. The first one also identifies people, and every tenant must allow all of its scopes |
 | `renderChoices(levels, context)` | Returns the HTML for the choices, as inputs named `choice`. The levels are those the person may use |
 | `resolve(chosen)` | Turns the submitted values into `{level, selected}`, or returns nothing to refuse them. The page appears again when nothing was chosen |
-| `handle(request, grant)` | Your MCP handler. Returns the response for the client |
+| `invitationOnly` | Optional. Set to true to offer all configured levels to every invited member. This ignores legacy tenant scope lists. The default requires and enforces those lists |
+| `handle(request, grant, report)` | Your MCP handler. Returns the response for the client. Call `report` with a fixed reason to classify a refused request |
 | `download(target, grant, signal)` | Optional. Returns a stream for a link made with `grant.link` |
 | `subtitle` | Optional. A line under the name, as text or a function of the language |
 | `choiceAssets` | Optional. `{css, js}` for the choices. They run under a one-time value in the page's content security policy |

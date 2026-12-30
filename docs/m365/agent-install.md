@@ -25,7 +25,7 @@ Follow these rules without exception:
   - Running `scripts/setup-entra.ts --apply <digest>` (show the operator the printed plan and digest first).
   - Running `wrangler deploy` or `wrangler secret put` against the operator's Cloudflare account.
   - Opening or sharing a tenant admin consent URL.
-  - Inviting users or widening `scopes` in `BROKER_POLICY`.
+  - Inviting users through `BROKER_POLICY`.
 - **Never:**
   - Commit `apps/m365/private/`, keys, policy files, or real tenant/user/app IDs to Git.
   - Run `npm install` or `npm ci` without `--ignore-scripts`.
@@ -68,7 +68,7 @@ Ask the operator for these values and confirm the signed-in Azure account:
 - `SUBSCRIPTION`: Azure subscription ID in the home Entra tenant (no Azure resources are created).
 - `ORIGIN`: HTTPS origin for the connector, without a trailing slash or path (for example `https://connector.example.com`).
 - `WORKER_NAME`: Cloudflare Worker name (for example `m365mcp`).
-- `LEVELS_TO_OFFER`: Start with `read-only` unless the tenant administrator has explicitly approved `standard` or `elevated` (writes execute immediately with no connector confirmation prompt).
+- Which applications the tenant administrator approves for Microsoft consent. All choices appear during sign-in. Writes execute immediately.
 
 Confirm the Azure session and capture `TENANT` and `OPERATOR_OID` (lowercase GUIDs):
 
@@ -163,7 +163,7 @@ node scripts/setup-entra.ts \
   --verify-registration
 ```
 
-For each level the tenant will offer, prepare the admin consent check (interactive terminal only). If it prints a consent URL, hand it to the tenant administrator to approve in a browser. If it reports `already-approved` without printing a URL (for example on a resumed setup), proceed directly to `--verify-consent`. If it stops with `Incomplete tenant consent`, follow [If consent is incomplete](open.md#if-consent-is-incomplete).
+For each level the tenant administrator approves, prepare the admin consent check (interactive terminal only). If it prints a consent URL, hand it to the tenant administrator to approve in a browser. If it reports `already-approved` without printing a URL (for example on a resumed setup), proceed directly to `--verify-consent`. If it stops with `Incomplete tenant consent`, follow [If consent is incomplete](open.md#if-consent-is-incomplete).
 
 ```sh
 node scripts/setup-entra.ts \
@@ -191,14 +191,7 @@ curl -fsS "$ORIGIN/clients/connection-check.json" > /dev/null && echo "connectio
 test "$(curl -s -o /dev/null -w '%{http_code}' "$ORIGIN/mcp")" = "401" && echo "unauthenticated 401 ok"
 ```
 
-3. Print the exact scope list for the highest level the operator approved (`read-only`, `standard`, or `elevated`; default to `read-only`):
-
-```sh
-APPROVED_LEVEL="read-only" # or "standard" / "elevated" if explicitly approved
-node -e 'import("./packages/graph/src/scopes.ts").then(m => { const s = m.levelScopes[process.argv[1]]; if (!s) process.exit(1); console.log(JSON.stringify(s)); })' "$APPROVED_LEVEL"
-```
-
-4. Update `apps/m365/private/policy.json` with the tenant ID, optional `label`, the single test member's lowercase object ID under `invited`, and the printed `scopes`. Upload after operator approval, then follow [Confirm that a change is active](../proxy/operate.md#confirm-that-a-change-is-active) to verify both 100% traffic and that the Durable Object has loaded the new policy version before starting the sign-in test:
+3. Follow [Invite people](open.md#invite-people). Update `apps/m365/private/policy.json` with the tenant ID, optional `label` and the test member's lowercase object ID under `invited`. Upload after operator approval, then follow [Confirm that a change is active](../proxy/operate.md#confirm-that-a-change-is-active) to verify both 100% traffic and that the Durable Object has loaded the new policy version before starting the sign-in test:
 
 ```sh
 npx wrangler secret put BROKER_POLICY --config "$APP/private/wrangler.jsonc" < "$APP/private/policy.json" &&

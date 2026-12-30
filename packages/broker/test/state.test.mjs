@@ -351,7 +351,7 @@ test('SF5 reject old policy shapes, unknown scopes, unusable tenants and ambiguo
   for (const change of [
     { approved: [], reviewed: [], rights: [] }, { scopes: ['Mail.Read', 'openid'] }, { scopes: ['.default'] },
     { scopes: ['Mail.Read', 'Mail.Read'] }, { scopes: ['mail.read'] }, { scopes: ['Mail.Read', 'Unknown'] },
-    { scopes: [] }, { scopes: ['Files.Read', 'Mail.Send'] },
+    { scopes: undefined }, { scopes: [] }, { scopes: ['Files.Read', 'Mail.Send'] },
   ]) {
     f.policy.tenants[tid] = { ...tenant, ...change };
     assert.throws(f.restart);

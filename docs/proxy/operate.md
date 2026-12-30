@@ -47,7 +47,7 @@ Add them to `vars` as `ENTRA_OIDC_ISSUER` and `ENTRA_OIDC_SUBJECT` and run the d
 
 ## Invite people
 
-The policy lists the organizations and people who may connect, and the permissions each organization allows.
+For **Connector for M365**, use the [M365 invitation format](../m365/open.md#invite-people) without `scopes`, then upload it as shown below. The scope controls in this section apply to servers that use the default proxy policy. The default policy lists the organizations and people who may connect and the permissions each organization allows.
 
 ```json
 {
@@ -85,7 +85,7 @@ Edit the policy and upload it. The change applies when the Durable Object starts
 | Goal | Action |
 | --- | --- |
 | Remove a person | Delete their object ID from `invited`. All their connections end |
-| Stop offering a level | Delete that level's added permissions from `scopes`. Connections at levels that need them end |
+| Stop offering a level (default proxy policy only) | Delete that level's added permissions from `scopes`. Connections at levels that need them end |
 | Remove an organization | Delete its entry |
 | Stop everything | Upload `{"version": "v1", "tenants": {}}` |
 

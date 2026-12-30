@@ -28,6 +28,8 @@ The scripts on Microsoft's page remove every grant of the application, so do not
 
 ## A tool call is refused
 
+If even `get_me` with `{}` returns JSON-RPC `-32602`, check `error.data.reason` or the [broker diagnostics](../proxy/troubleshooting.md#read-the-reason). The connector validates the call before contacting Graph. The diagnostics record a category and omit metadata values and arguments.
+
 | Error | Meaning |
 | --- | --- |
 | `turned_off` with a name | The request needs something the user left off. Only the user can turn it on, by connecting again |

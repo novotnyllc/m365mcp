@@ -60,7 +60,7 @@ These follow from the design. Plan for them. The points about consent, content a
 
 These are for the connector. A developer using the proxy has [a list of their own](../proxy/security.md).
 
-- Offer Read-only to a tenant first. Add levels only when its administrator accepts immediate writes.
+- Review application consent and user consent settings in Entra before inviting anyone. All M365 choices are visible, including immediate writes.
 - Invite named members. Keep the list short.
 - Use a client that confirms writes with the user and shows the exact request.
 - Prefer one connection for each purpose, with only what it needs turned on.

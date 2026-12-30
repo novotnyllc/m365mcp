@@ -38,7 +38,7 @@ export function workloadScope(scope: string) {
     !['openid', 'profile', 'offline_access', 'email'].includes(scope.toLowerCase());
 }
 
-export function policy(env: BrokerEnv): Policy {
+export function policy(env: BrokerEnv, sharedScopes?: string[]): Policy {
   const url = new URL(env.ISSUER);
   requireValid(url.protocol === 'https:' && url.origin === env.ISSUER && guid.test(env.ENTRA_CLIENT_ID));
   const parsed = parseUniqueJSON(env.BROKER_POLICY) as Policy;
@@ -49,8 +49,12 @@ export function policy(env: BrokerEnv): Policy {
     requireValid(tenant && Object.keys(tenant).every(k => ['label', 'invited', 'scopes'].includes(k)));
     requireValid(tenant.label === undefined || (typeof tenant.label === 'string' &&
       tenant.label.trim() && tenant.label.length <= 128 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(tenant.label)));
-    requireValid(guid.test(tid) && strings(tenant.invited) && tenant.invited.every(oid => guid.test(oid)) &&
-      strings(tenant.scopes) && tenant.scopes.every(workloadScope));
+    requireValid(guid.test(tid) && strings(tenant.invited) && tenant.invited.every(oid => guid.test(oid)));
+    if (!sharedScopes || tenant.scopes !== undefined) {
+      requireValid(strings(tenant.scopes) && tenant.scopes.every(workloadScope));
+    }
+    // Normalize old invitations before computing the policy version and checking existing grants.
+    if (sharedScopes) tenant.scopes = sharedScopes;
   }
   return parsed;
 }

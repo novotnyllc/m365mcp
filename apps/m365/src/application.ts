@@ -13,11 +13,11 @@ export function createApplication(storage: DurableObjectStorage, env: Env, progr
   const level = (id: LevelName, clientId: string) => ({ id, clientId, scopes: levelScopes[id] });
   return new Broker(storage, env, {
     name: "Connector for M365", subtitle,
-    audience: "https://graph.microsoft.com",
+    audience: "https://graph.microsoft.com", invitationOnly: true,
     levels: [level("read-only", env.ENTRA_READ_CLIENT_ID), level("standard", env.ENTRA_STANDARD_CLIENT_ID),
       level("elevated", env.ENTRA_CLIENT_ID)],
     resolve, renderChoices, choiceAssets,
-    handle: (request, grant) => mcp(request, connection(grant), programs),
+    handle: (request, grant, report) => mcp(request, connection(grant), programs, report),
     download: (target, grant, signal) => {
       const { request, size } = target as { request: unknown; size?: number };
       return graphDownload(connection(grant), request, size, signal);

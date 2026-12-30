@@ -175,7 +175,7 @@ test("writes dispatch once with selected delegated credentials, including errors
     dispatch(prepare) { sent++; return prepare("fixture-secret")(); },
   };
   const run = async (input: object, readOnly = false) => (await json(post(request("tools/call", {
-    name: "microsoft365_execute", arguments: input, _meta: { "openai/readOnly": readOnly },
+    name: "microsoft365_execute", arguments: input, _meta: { "openai/readOnly": readOnly, "openai/session": "session" },
   }), {}, actor))).result;
   const draft = { path: "/v1.0/me/messages", method: "POST", body: { subject: "Draft" } };
   const restricted = await run(draft, true);
@@ -234,7 +234,8 @@ test("display snapshots change independently of profile identity and never route
 
 test("Codex call metadata is bounded, ignored and absent from every profile response", async () => {
   const threadId = "01234567-89ab-7cde-8123-456789abcdef";
-  const marker = { threadId, progressToken: 987654321 };
+  const marker = { threadId, progressToken: 987654321, "openai/subject": "private", "openai/organization": "org",
+    "openai/session": "session", "openai/userAgent": "client", "openai/userLocation": { city: "city" } };
   const invoke = (_meta: object) => request("tools/call", { name: "get_me", arguments: {}, _meta });
   const sibling = {
     ...account, lineage: "second", profileId: "pr_second", identity: { tid: "other", oid: "other", name: "Sam" },
@@ -251,6 +252,7 @@ test("Codex call metadata is bounded, ignored and absent from every profile resp
   ]) {
     const response = await json(post(invoke({ ...marker, ...fields })), 400);
     assert.equal(response.error.code, -32602);
+    assert.deepEqual(response.error.data, { reason: "mcp_metadata" });
     assert.ok(!JSON.stringify(response).includes(threadId));
   }
   assert.equal((await json(post(request("tools/list", { _meta: marker })), 400)).error.code, -32602);

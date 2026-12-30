@@ -1,6 +1,6 @@
 import { checkPath, Denied, digest, opaque, requireValid, type Authorization } from './clients.ts';
 import { hasWorkerPins, InteractionRequired, renew, type Credential, type EntraConfig, type Identity } from './entra.ts';
-import { Signals } from './signals.ts';
+import { Signals, type Reason } from './signals.ts';
 import { guid, policy, recordFormat, subject, Vault, workloadScope, type BrokerEnv, type Policy, type RecordBinding, type Token } from './state.ts';
 
 // One Entra application and exactly the delegated permissions it grants.
@@ -27,7 +27,9 @@ export type BrokerOptions = {
   audience: string;
   // Least access first. The first level also signs people in.
   levels: readonly Level[];
-  handle(request: Request, grant: Grant): Promise<Response>;
+  // Invitations control membership only when the application offers the same levels to everyone.
+  invitationOnly?: boolean;
+  handle(request: Request, grant: Grant, report: (reason: Reason) => void): Promise<Response>;
   download?(target: unknown, grant: Grant, signal: AbortSignal): Promise<ReadableStream | null>;
   subtitle?: Summary;
   choiceAssets?: { css: string; js: string };
@@ -98,7 +100,8 @@ export class Authority {
   constructor(storage: DurableObjectStorage, env: BrokerEnv, options: BrokerOptions) {
     this.issuer = env.ISSUER;
     this.options = options;
-    this.policy = policy(env);
+    const { levels } = options;
+    this.policy = policy(env, options.invitationOnly === true ? [...new Set(levels.flatMap(level => level.scopes))] : undefined);
     this.signals = options.signals ?? new Signals(storage);
     this.#entra = {
       signals: this.signals,
@@ -113,7 +116,6 @@ export class Authority {
     requireValid(typeof env.ENTRA_OIDC?.getToken === 'function');
     requireValid(hasWorkerPins(this.#entra) || (env.ENTRA_OIDC_ISSUER === undefined &&
       env.ENTRA_OIDC_SUBJECT === undefined && Object.values(this.policy.tenants).every(t => !t.invited.length)));
-    const { levels } = options;
     const [first] = levels;
     const unique = (values: string[]) => new Set(values).size === values.length;
     requireValid(first && unique(levels.map(level => level.id)) && unique(levels.map(level => level.clientId)));
